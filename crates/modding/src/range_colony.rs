@@ -41,14 +41,18 @@ pub struct Seed {
     pub attack: Attack,
     pub step_ticks: u16,
     pub seize_ticks: u16,
+    /// Optional profile for a blind search. Omission keeps historic map bytes
+    /// and uses the engine profile at the time a new colony is started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<Growth>,
 }
 
 fn unexplored(surveyed: &bool) -> bool {
     !*surveyed
 }
 
-/// Tuning shared by every unsurveyed layout. Distances in world cells.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+/// Foraging profile. Distances in world cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Growth {
     pub smell: u16,
@@ -150,6 +154,7 @@ impl Seed {
             || self.decay == 0
             || !(1..=1200).contains(&self.step_ticks)
             || !(1..=1200).contains(&self.seize_ticks)
+            || self.growth.is_some_and(|g| self.surveyed || !g.valid())
         {
             return Err("colony root or growth settings are out of range".into());
         }

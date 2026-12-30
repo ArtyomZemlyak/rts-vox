@@ -45,6 +45,7 @@ fn campaign(local: bool) -> BlastRange {
         attack: Attack::Off,
         step_ticks: 3,
         seize_ticks: 36,
+        growth: None,
     });
     let rules = Contest {
         player: if local {

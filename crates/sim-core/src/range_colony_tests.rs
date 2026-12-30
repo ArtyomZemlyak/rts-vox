@@ -31,9 +31,46 @@ fn scene() -> RangeLayout {
         attack: Attack::Off,
         step_ticks: 2,
         seize_ticks: 24,
+        growth: None,
     });
     m
 }
+#[test]
+fn colony_growth_profile_limits_first_scent_and_survives_a_round_trip() {
+    use modding::range_colony::Growth;
+
+    let mut map = scene();
+    assert!(!map.to_ron().unwrap().contains("growth:"));
+    let local = Growth { smell: 3, range_limit: 7, fork_interval: 9, ..Growth::stock() };
+    let seed = map.colony.unwrap();
+    let authored = Seed { growth: Some(local), ..seed };
+    assert!(authored.validate(&map).is_err()); // Surveyed mode has no tips.
+    let blind = Seed { surveyed: false, ..authored };
+    let bad = Growth { range_limit: 2, ..local };
+    assert!(Seed { growth: Some(bad), ..blind }.validate(&map).is_err());
+    map.colony = Some(blind);
+    let raw = map.to_ron().unwrap();
+    let loaded = RangeLayout::from_ron(&raw).unwrap();
+    assert_eq!(loaded.colony, Some(blind));
+    let mut r = BlastRange::with_layout(cfg(), loaded).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let c = r.colony.as_ref().unwrap();
+    assert!(c.faces.is_empty());
+    assert_eq!(c.net.sensors()[0].radius, 3);
+    r.start_battle().unwrap();
+    for _ in 0..4 {
+        r.step();
+    }
+    let mut saved = restore(&r);
+    let recorded = saved.colony.as_ref().unwrap();
+    assert_eq!(recorded.net.growth_profile(), Some(local));
+    assert!(recorded.net.sensors().iter().all(|s| s.radius <= 7));
+    for _ in 0..12 {
+        step_pair(&mut r, &mut saved);
+    }
+}
+
 fn cfg() -> ExplosionConfig {
     ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap()
 }

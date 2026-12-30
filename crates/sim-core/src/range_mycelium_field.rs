@@ -153,9 +153,12 @@ pub(super) struct Field {
 
 impl Field {
     pub(super) fn new(root: Cell, reach: u32) -> Self {
+        Self::tuned(root, reach, Growth::stock())
+    }
+
+    fn tuned(root: Cell, reach: u32, tuning: Growth) -> Self {
         let [x, y, z] = root.map(|v| v as u64);
         let mut rng = Rng::new(x | y << 16 | z << 32, u64::from(reach));
-        let tuning = Growth::stock();
         let mut leaders = VecDeque::new();
         for bearing in [0, 12, 6, 18] {
             leaders.push_back(Tip {
@@ -345,13 +348,26 @@ impl Tip {
 
 impl Network {
     pub fn foraging(root: Cell, cfg: Config, reach: u32) -> Option<Self> {
-        if !(4..=1024).contains(&reach) {
+        Self::foraging_with_growth(root, cfg, reach, Growth::stock())
+    }
+
+    pub(in crate::blast) fn foraging_with_growth(
+        root: Cell,
+        cfg: Config,
+        reach: u32,
+        tuning: Growth,
+    ) -> Option<Self> {
+        if !(4..=1024).contains(&reach) || !tuning.valid() {
             return None;
         }
         let mut net = Self::new(root, cfg)?;
-        net.field = Some(Field::new(root, reach));
+        net.field = Some(Field::tuned(root, reach, tuning));
         net.restore_tips();
         Some(net)
+    }
+
+    pub(in crate::blast) fn growth_profile(&self) -> Option<Growth> {
+        self.field.as_ref().map(|f| f.tuning)
     }
 
     pub(in crate::blast) fn field_reach(&self) -> Option<u32> {

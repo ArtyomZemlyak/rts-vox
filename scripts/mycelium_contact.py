@@ -49,10 +49,19 @@ def read_settings(folder, tuning):
         require(len(values) == 1 and int(values[0]) > 0, f"missing or invalid RON field {name}")
         return int(values[0])
 
-    growth = text(tuning)
-    match = re.search(r"\bcolony\s*:\s*Some\s*\(\s*\((.*?)\)\s*\)", text(folder / "source.ron"), re.S)
+    source = text(folder / "source.ron")
+    match = re.search(r"\bcolony\s*:\s*Some\s*\(\s*\(", source)
     require(match, "missing canonical colony seed")
-    seed = match[1] + ")"
+    # Canonical Seed has no strings, but contains a tuple for the root and
+    # optionally another struct inside Some. Stop at the matching delimiter.
+    depth = 1
+    for i in range(match.end(), len(source)):
+        depth += int(source[i] == "(") - int(source[i] == ")")
+        if depth == 0:
+            break
+    require(depth == 0, "unterminated colony seed")
+    seed = source[match.end():i + 1]
+    growth = seed if re.search(r"\bgrowth\s*:\s*Some\s*\(", seed) else text(tuning)
     surveyed = re.findall(r"\bsurveyed\s*:\s*(\w+)", seed)
     require(surveyed in ([], ["true"], ["false"]), "invalid surveyed flag")
     smell, limit = number(growth, "smell"), number(growth, "range_limit")

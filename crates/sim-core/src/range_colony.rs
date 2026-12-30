@@ -383,6 +383,8 @@ impl BlastRange {
         }
         let net = if seed.surveyed {
             Network::new(seed.root, settings(seed))
+        } else if let Some(g) = seed.growth {
+            Network::foraging_with_growth(seed.root, settings(seed), seed.reach, g)
         } else {
             Network::foraging(seed.root, settings(seed), seed.reach)
         }
@@ -464,6 +466,9 @@ impl BlastRange {
         if c.pipe != expected.pipe
             || c.net.root() != seed.root
             || c.net.config() != settings(seed)
+            // Implicit profiles are frozen in the network at creation. An
+            // explicitly authored profile is also part of the map contract.
+            || seed.growth.is_some_and(|g| Some(g) != c.net.growth_profile())
             || c.net
                 .field_reach()
                 .is_some_and(|reach| seed.surveyed || reach != seed.reach)

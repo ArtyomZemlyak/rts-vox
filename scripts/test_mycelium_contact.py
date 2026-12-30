@@ -15,6 +15,19 @@ class Contact(unittest.TestCase):
         self.net = check.Tissue()
         self.net.update(0, [(0, 0, 10, 10, 10, 1, 1, -1, 1)], [(0, 0, 0, 0)], (1, 1, 1), 0)
 
+    def test_explicit_map_growth_takes_priority_over_stock(self):
+        with TemporaryDirectory() as name:
+            folder = Path(name)
+            default = folder / "stock.ron"
+            default.write_text("(smell:12,range_limit:144)", encoding="utf-8")
+            scene = folder / "source.ron"
+            prefix = "(colony:Some((root:(1,2,3),reach:80,"
+            scene.write_text(prefix + "growth:Some((smell:3,range_limit:7,)))))", encoding="utf-8")
+            self.assertEqual(check.read_settings(folder, default), dict(
+                smell=3, range_limit=7, reach=80, surveyed=False))
+            scene.write_text(prefix + ")))", encoding="utf-8")
+            self.assertEqual(check.read_settings(folder, default)["range_limit"], 144)
+
     def seen(self, xyz, kind="sensed"):
         return check.first_event(1, [dict(event=kind, xyz=xyz)], self.net, self.settings)
 
