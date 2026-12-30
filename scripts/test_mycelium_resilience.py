@@ -62,6 +62,40 @@ class Resilience(unittest.TestCase):
         self.assertEqual(alternate["inner"], dict(search=1, tips=1, safe=1, through=1))
         self.assertIsNone(graph.summarize([alternate])["outer"]["safe_pct"])
 
+    def test_coverage_excludes_the_trunk_and_counts_each_occupied_metre_once(self):
+        # The test root is off the world grid. A scout is close to two
+        # branches in projection and another scout shares a transport cell.
+        nodes = {0: (903, 99, 723, -1), 1: (1003, 86, 723, 0),
+                 2: (1005, 86, 723, 1), 3: (983, 86, 723, 0),
+                 4: (1303, 96, 723, 1), 5: (1283, 96, 723, 4),
+                 6: (1284, 96, 723, 5), 7: (953, 98, 723, 0)}
+        masks = {i: graph.SCOUT if i in (3, 5) else 0 for i in nodes}
+        bands = {i: 2 if i in (1, 2, 4, 7) else 0 for i in nodes}
+        stats = graph.surroundings(nodes, masks, bands)
+        self.assertEqual(stats["inner"], dict(nearby=1, channel=1))
+        self.assertEqual(stats["middle"], dict(nearby=1, channel=1))
+        self.assertEqual(stats["outer"], dict(nearby=0, channel=1))
+        self.assertTrue(all(x == dict(nearby=0, channel=0)
+                            for x in graph.surroundings({}, {}, {}).values()))
+
+    def test_peak_and_duration_retain_short_lived_disconnections(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            census = root / "ticks.csv"
+            census.write_text(graph.TICKS.replace(" ", ",") + "\n" +
+                              "".join(f"{t},12,12,{m},0,0,0,0,0,0,0,0,0\n"
+                                      for t, m in enumerate([12, 2, 12, 10, 8, 12, 8])),
+                              encoding="utf8")
+            self.assertEqual(graph.detachment(root, 2, None),
+                             dict(ticks=5, peak=4, first_peak=4, node_ticks=10))
+            self.assertEqual(graph.detachment(root, 2, 3),
+                             dict(ticks=2, peak=2, first_peak=3, node_ticks=2))
+            self.assertIsNone(graph.detachment(root, 0, 0)["first_peak"])
+            with census.open("a", encoding="utf8") as out:
+                out.write("7,12,12,13,0,0,0,0,0,0,0,0,0\n")
+            with self.assertRaisesRegex(ValueError, "invalid colony census"):
+                graph.detachment(root, 0, None)
+
     def test_slot_reuse_and_lost_root(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
