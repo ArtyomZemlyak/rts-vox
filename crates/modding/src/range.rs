@@ -1237,6 +1237,10 @@ pub struct RangeLayout {
     /// Local, opt-in transport network rooted above a solid terrain cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colony: Option<crate::range_colony::Seed>,
+    /// Bury the colony headquarters footing under natural soil, retaining
+    /// the nine physical bearing points. This is independent of the skin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rooted_colony: bool,
     /// Side, height and side of the world this layout is laid out in,
     /// world units (ADR-315). A layout without one keeps the stock
     /// range, so that every preset written before the size moved into

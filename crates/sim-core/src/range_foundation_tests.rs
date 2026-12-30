@@ -61,6 +61,82 @@ fn burst(r: &mut BlastRange, at: [i32; 3]) {
 }
 
 #[test]
+fn rooted_colony_cover_follows_both_seats_and_the_actual_body() {
+    use modding::range_frontier::{living_veins, Faction::*};
+
+    for (a, b) in [(Mycelium, Cybers), (Cybers, Mycelium)] {
+        let mut layout = living_veins(a, b).unwrap();
+        let [x, y, z] = layout.units[0].at;
+        layout.rooted_colony = false;
+        let stock = foundation::blocks(&layout);
+        assert!(!layout.to_ron().unwrap().contains("rooted_colony"));
+        layout.rooted_colony = true;
+        let blocks = foundation::blocks(&layout);
+        assert_eq!(blocks.len(), stock.len() + 9);
+        assert_eq!(&blocks[10..], &stock[1..]);
+        let slab = &blocks[9];
+        assert_eq!(slab.max[1], y - 1);
+        assert!(blocks[..9].iter().all(|p| p.max[1] == y && p.min[1] == y - 1));
+        let mut rotated = layout.clone();
+        rotated.unit_yaws.resize(rotated.units.len(), 0);
+        rotated.unit_yaws[0] = (layout.unit_yaw(0) + 1) % 4;
+        let turn = foundation::blocks(&rotated);
+        assert_eq!(turn[0].min[0] - x, blocks[0].min[2] - z);
+        assert_eq!(turn[0].min[2] - z, blocks[0].min[0] - x);
+
+        let terrain = RangeTerrain::new(true, Some(layout));
+        let mut col = [0; 2];
+        for dx in [0, 2] {
+            terrain.column((x + dx) as u32, z as u32, (y - 2) as u32, &mut col);
+            assert_eq!(col[0], slab.material);
+            assert_eq!(col[1] == slab.material, dx == 0);
+            assert_ne!(col[1], 0);
+        }
+    }
+}
+
+#[test]
+fn rooted_colony_remains_anchored_until_undermined() {
+    use modding::range_frontier::{living_veins, Faction::*};
+    let mut layout = living_veins(Mycelium, Cybers).unwrap();
+    layout.rooted_colony = true;
+    let footing = foundation::blocks(&layout);
+    let mut sim = BlastRange::with_layout(shell(), layout).unwrap();
+    sim.set_navigation_workers(1);
+    sim.set_physics_workers(1);
+    sim.start_battle().unwrap();
+    let origin = sim.units[0].motion.pos;
+    sim.units[0].motion.hull.vy = Fx::from_int(10);
+    sim.step();
+    assert_eq!(sim.units[0].motion.pos, origin);
+    assert_eq!(sim.units[0].motion.hull.vy, Fx::ZERO);
+
+    let slab = &footing[9];
+    for x in slab.min[0]..slab.max[0] {
+        for z in slab.min[2]..slab.max[2] {
+            for y in slab.min[1]..=slab.max[1] {
+                sim.world.queue_dig(x as u32, y as u32, z as u32);
+                if sim.world.queued() >= 8192 {
+                    sim.world.flush();
+                }
+            }
+        }
+    }
+    while sim.world.queued() > 0 {
+        sim.world.flush();
+    }
+    let mut copy = BlastRange::restore(sim.config, &sim.snapshot()).unwrap();
+    copy.set_physics_workers(1);
+    copy.set_navigation_workers(1);
+    for _ in 0..24 {
+        sim.step();
+        copy.step();
+    }
+    assert_eq!(sim.state_hash(), copy.state_hash());
+    assert!(sim.units[0].motion.pos[1] < origin[1]);
+}
+
+#[test]
 fn new_emplacements_have_complete_footings_and_hold_their_foundation() {
     for kind in RangeUnitKind::ALL
         .into_iter()
