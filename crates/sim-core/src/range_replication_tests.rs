@@ -152,6 +152,23 @@ fn replication_full_store_and_disconnected_grid_protect_the_face() {
 }
 
 #[test]
+fn replication_excessive_debits_cannot_create_new_project_credit() {
+    for paid in [5, 6, u64::MAX] {
+        let mut book = Replication::default();
+        let plan = &mut book.sides[1];
+        plan.project = Some((13, 0));
+        plan.share = 50;
+        book.credit(true, 10);
+        assert_eq!(book.project_limit(true, 13), 5);
+        book.pay_project(true, 12, 5);
+        assert_eq!(book.project_limit(true, 13), 5);
+        book.pay_project(true, 13, paid);
+        assert_eq!(book.sides[1].allowance, 0);
+        assert_eq!(book.project_limit(true, 13), 0);
+    }
+}
+
+#[test]
 fn replication_spends_only_earned_share_and_cancellation_stops_a_replacement() {
     let mut r = scene();
     assert!(r.units[3].status.alive);

@@ -71,8 +71,9 @@ fn frontier_time_limit_compares_exact_quota_shares() {
 fn frontier_coupler_needs_power_and_converts_the_available_flux_once() {
     let f = Contest::stock().fabricator;
     let rate = |g, d| {
+        let mut carry = 0;
         (0..modding::clock::HZ)
-            .map(|t| output(f, t, g, d))
+            .map(|_| output(f, &mut carry, g, d))
             .sum::<u64>()
     };
     assert_eq!(rate(0, 10), 0);
@@ -80,6 +81,78 @@ fn frontier_coupler_needs_power_and_converts_the_available_flux_once() {
     assert_eq!(rate(7, 11), f.flux_per_second * 7 / 11 / f.energy_per_mass);
     assert_eq!(rate(20, 10), f.flux_per_second / f.energy_per_mass);
     assert_eq!(rate(u64::MAX, u64::MAX), rate(1, 1));
+}
+
+#[test]
+fn frontier_short_pulses_accumulate_paid_energy_and_serialize_the_remainder() {
+    let mut f = Contest::stock().fabricator;
+    f.energy_per_mass = 1000;
+    f.flux_per_second = f.energy_per_mass;
+    let mut p = Progress::default();
+    let mut made = 0;
+    for tick in 0..modding::clock::HZ {
+        // One powered tick per second. Previously every such tick produced
+        // a full unit if aligned to the end of a second.
+        for _ in 1..modding::clock::HZ {
+            assert_eq!(output(f, &mut p.subspace, 0, 1), 0);
+        }
+        made += output(f, &mut p.subspace, 1, 1);
+        p.ticks = tick + 1;
+        if tick + 1 < modding::clock::HZ {
+            assert_eq!(made, 0);
+            assert_eq!(p.subspace, 1000 * (tick + 1));
+        }
+        let mut blob = Blob::new();
+        p.save(&mut blob, &Replication::default());
+        let mut scan = Scan::new(&blob.v);
+        assert_eq!(scan.u32(), TAG);
+        let (copy, _) = Progress::read(&mut scan).unwrap();
+        assert_eq!(copy, p);
+        assert!(scan.ok() && scan.left() == 0);
+        p = copy;
+    }
+    assert_eq!(made, 1);
+    assert_eq!(p.subspace, 0);
+}
+
+#[test]
+fn frontier_nearly_full_store_requests_one_converter_and_cannot_use_unpaid_grid_power() {
+    let mut sim = encounter(Aliens, Mycelium);
+    let hub = (0..sim.units.len())
+        .find(|&i| sim.mass_fabricator(i))
+        .unwrap();
+    let second = (0..sim.units.len())
+        .find(|&i| sim.allied(i) && sim.units[i].kind == RangeUnitKind::KilFactoryT1)
+        .unwrap();
+    sim.units[second].kind = RangeUnitKind::GrebenStorage;
+    assert!(sim.mass_fabricator(second));
+    let store = sim
+        .mining
+        .as_ref()
+        .unwrap()
+        .haul
+        .as_ref()
+        .unwrap()
+        .store(true);
+    let spare = sim.matter.economy.ledger.room(store);
+    assert!(spare > 1);
+    sim.matter.economy.ledger.generate(store, spare - 1);
+    let mut requests = vec![0; sim.units.len()];
+    let slots = sim.fabricator_requests(&mut requests);
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0] == hub || slots[0] == second);
+    assert_eq!(
+        requests.iter().sum::<u64>(),
+        sim.frontier().unwrap().0.fabricator.grid_power
+    );
+    sim.economic_power = Some((sim.tick, sim.construction_power_networks()));
+    let before = sim.frontier().unwrap();
+    sim.fabricate_subspace(&[]);
+    assert_eq!(sim.frontier().unwrap(), before);
+    assert_eq!(sim.matter.economy.ledger.room(store), 1);
+    sim.fabricate_subspace(&slots);
+    assert_eq!(sim.matter.economy.ledger.room(store), 0);
+    assert_eq!(sim.frontier().unwrap().1.player.fabricated, 1);
 }
 
 #[test]
@@ -103,14 +176,15 @@ fn frontier_real_island_factory_never_prints_ore_or_overfills() {
     assert_eq!(ledger.generate(stock, slack - 71), slack - 71);
     let before = ledger.initial();
     let mut req = vec![0; sim.units.len()];
-    sim.fabricator_requests(&mut req);
+    let slots = sim.fabricator_requests(&mut req);
+    assert_eq!(slots, [hub]);
     assert_eq!(req[hub], r.fabricator.grid_power);
     assert!(sim.construction_power_networks()[hub].unwrap().0 >= req[hub]);
     sim.economic_power = Some((sim.tick, vec![None; sim.units.len()]));
-    sim.fabricate_subspace();
+    sim.fabricate_subspace(&slots);
     assert_eq!(sim.frontier().unwrap().1, p);
     sim.economic_power = Some((sim.tick, sim.construction_power_networks()));
-    sim.fabricate_subspace();
+    sim.fabricate_subspace(&slots);
     let now = sim.frontier().unwrap().1;
     assert_eq!(
         now.player,
@@ -123,7 +197,7 @@ fn frontier_real_island_factory_never_prints_ore_or_overfills() {
     assert_eq!(sim.matter.economy.ledger.initial(), before + 71);
     assert_eq!(sim.matter.economy.ledger.room(stock), 0);
     let mut req = vec![0; sim.units.len()];
-    sim.fabricator_requests(&mut req);
+    assert!(sim.fabricator_requests(&mut req).is_empty());
     assert_eq!(req[hub], 0);
     sim.units[hub].status.alive = false;
     assert!(!sim.mass_fabricator(hub));

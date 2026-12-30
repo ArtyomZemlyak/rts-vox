@@ -1996,7 +1996,7 @@ impl BlastRange {
     pub fn construction_power_networks(&self) -> Vec<Option<(u64, u64)>> {
         self.construction_power_with_requests(&self.economic_requests())
     }
-    fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
+    pub(super) fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
         let n = self.units.len();
         let mut roots: Vec<usize> = (0..n).collect();
         let active = |id: usize| self.units[id].status.alive && !self.unit_under_construction(id);
@@ -2077,10 +2077,12 @@ impl BlastRange {
         })
     }
     fn economic_requests(&self) -> Vec<u64> {
+        self.economic_plan().0
+    }
+    fn economic_plan(&self) -> (Vec<u64>, Vec<usize>) {
         let n = self.units.len();
         let mut requests = self.production_power_requests();
         self.replication_power_requests(&mut requests);
-        if self.frontier.is_some() { self.fabricator_requests(&mut requests); }
         for id in 0..n {
             if !self.units[id].status.alive || self.unit_under_construction(id) { continue; }
             let u = &self.units[id];
@@ -2133,7 +2135,8 @@ impl BlastRange {
                 requests[id] = rules.repair_power.saturating_mul((targets.len() - 1) as u64);
             }
         }
-        requests
+        let converters = self.fabricator_requests(&mut requests);
+        (requests, converters)
     }
     fn commander_tool_in_reach(&self, id: usize, at: [i32; 3]) -> bool {
         let pos = self.units[id].motion.ground_pos().map(Fx::to_int_trunc);
@@ -2737,10 +2740,10 @@ impl BlastRange {
 
     pub(crate) fn construction_phase(&mut self) {
         self.commander_supply_phase();
-        let work_requests = self.economic_requests();
+        let (work_requests, converters) = self.economic_plan();
         self.economic_power = Some((self.tick, self.construction_power_with_requests(&work_requests)));
         self.power_local_miners();
-        if self.frontier.is_some() { self.fabricate_subspace(); }
+        if !converters.is_empty() { self.fabricate_subspace(&converters); }
         let Some(mut c) = self.mining.as_mut().and_then(|m| m.construction.take()) else {
             return;
         };

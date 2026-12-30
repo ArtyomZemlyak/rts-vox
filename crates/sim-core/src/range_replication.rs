@@ -160,7 +160,9 @@ impl Replication {
     pub(super) fn pay_project(&mut self, side: bool, site: usize, paid: u64) {
         let plan = &mut self.sides[usize::from(side)];
         if plan.project.map(|p| usize::from(p.0)) == Some(site) {
-            plan.allowance -= paid * 100;
+            // Printers and pickup drones both clamp to project_limit before
+            // transfer. Never let an oversized debit wrap into fresh credit.
+            plan.allowance = plan.allowance.saturating_sub(paid.saturating_mul(100));
         }
     }
 
