@@ -100,7 +100,7 @@ fn frontier_short_pulses_accumulate_paid_energy_and_serialize_the_remainder() {
         p.ticks = tick + 1;
         if tick + 1 < modding::clock::HZ {
             assert_eq!(made, 0);
-            assert_eq!(p.subspace, 1000 * (tick + 1));
+            assert_eq!(p.subspace, SUB_TICK * 1000 * u64::from(tick + 1));
         }
         let mut blob = Blob::new();
         p.save(&mut blob, &Replication::default());
@@ -112,6 +112,62 @@ fn frontier_short_pulses_accumulate_paid_energy_and_serialize_the_remainder() {
         p = copy;
     }
     assert_eq!(made, 1);
+    assert_eq!(p.subspace, 0);
+}
+
+#[test]
+fn frontier_independent_islands_use_available_grid_before_browning_out_miners() {
+    let mut f = Contest::stock().fabricator;
+    f.grid_power = 100;
+    f.flux_per_second = 200;
+    f.energy_per_mass = 1;
+    let sites = [0, 1, 2, 3, 4];
+    let roots = [Some(0), Some(0), Some(1), Some(2), None];
+    let reserve = |totals: &[(u64, u64)], room, carry| {
+        reserve_converters(f, carry, room, &sites, &roots, totals)
+    };
+    for totals in [[(100, 0), (100, 0), (0, 0)], [(150, 50), (100, 0), (0, 0)]] {
+        assert_eq!(reserve(&totals, 15, 0), vec![0, 2]);
+        assert_eq!(reserve(&totals, 10, 0), vec![0]);
+    }
+    assert_eq!(reserve(&[(100, 0), (100, 0), (0, 0)], 25, 0), vec![0, 2]);
+    // On a loaded island the second station may add some useful flux.
+    assert_eq!(
+        reserve(&[(150, 50), (100, 0), (0, 0)], 22, 0),
+        vec![0, 2, 1]
+    );
+    let half = 10 * SUB_TICK;
+    assert_eq!(reserve(&[(95, 0), (10, 0), (0, 0)], 10, half), vec![0]);
+    assert_eq!(reserve(&[(95, 0), (10, 0), (0, 0)], 10, 0), vec![0, 2]);
+}
+
+#[test]
+fn frontier_two_half_power_converters_preserve_fractional_ticks_through_save() {
+    let mut f = Contest::stock().fabricator;
+    f.grid_power = 100;
+    f.flux_per_second = 1;
+    f.energy_per_mass = 1;
+    let mut p = Progress::default();
+    let mut made = 0;
+    for pulse in 0..modding::clock::HZ * 2 {
+        made += output(f, &mut p.subspace, 100, 200);
+        let mut blob = Blob::new();
+        p.save(&mut blob, &Replication::default());
+        let mut scan = Scan::new(&blob.v);
+        assert_eq!(scan.u32(), TAG);
+        let (copy, _) = Progress::read(&mut scan).unwrap();
+        assert_eq!(copy, p);
+        assert!(scan.ok() && scan.left() == 0);
+        if pulse == 0 {
+            assert_eq!(copy.subspace, SUB_TICK / 2);
+        }
+        p = copy;
+    }
+    assert_eq!(made, 1);
+    assert_eq!(p.subspace, 0);
+    f.energy_per_mass = 1_000_000;
+    f.flux_per_second = 1_000_000_000_000;
+    assert_eq!(output(f, &mut p.subspace, u64::MAX, u64::MAX), 50_000);
     assert_eq!(p.subspace, 0);
 }
 

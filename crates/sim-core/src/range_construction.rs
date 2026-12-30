@@ -1996,7 +1996,12 @@ impl BlastRange {
     pub fn construction_power_networks(&self) -> Vec<Option<(u64, u64)>> {
         self.construction_power_with_requests(&self.economic_requests())
     }
-    pub(in crate::blast) fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
+    fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
+        let (assigned, totals) = self.power_islands(requests);
+        assigned.into_iter().map(|root| root.map(|root| totals[root])).collect()
+    }
+    /// Index the actual components, including distinct islands with identical wattage.
+    pub(in crate::blast) fn power_islands(&self, requests: &[u64]) -> (Vec<Option<usize>>, Vec<(u64, u64)>) {
         let n = self.units.len();
         let mut roots: Vec<usize> = (0..n).collect();
         let active = |id: usize| self.units[id].status.alive && !self.unit_under_construction(id);
@@ -2056,7 +2061,7 @@ impl BlastRange {
         for (id, &demand) in requests.iter().enumerate() {
             if let Some(root) = assigned[id] { totals[root].1 = totals[root].1.saturating_add(demand); }
         }
-        assigned.into_iter().map(|root| root.map(|root| totals[root])).collect()
+        (assigned, totals)
     }
     pub fn construction_energy_estimate(&self, matter: Amount) -> u64 {
         let rules=self.economic_rules();

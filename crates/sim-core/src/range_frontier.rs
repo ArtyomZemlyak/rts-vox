@@ -55,8 +55,8 @@ pub struct Progress {
     // Objective destruction wins over extraction on the same tick. Keep the
     // final decision even if in-flight debris strikes after the game ends.
     lost: [bool; 2],
-    // Sub-unit flux held by the only alien side, in units of energy / HZ.
-    subspace: u32,
+    // Paid energy below one mass unit, including fractional brownout ticks.
+    subspace: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,11 +124,18 @@ impl Progress {
             b.u64(a.fabricated);
         }
         // Keep integral production and older saves byte-compatible.
-        b.u8(u8::from(self.lost[0])
-            | (u8::from(self.lost[1]) << 1)
-            | (u8::from(self.subspace != 0) << 2));
-        if self.subspace != 0 {
-            b.u32(self.subspace);
+        let frac = if self.subspace == 0 {
+            0
+        } else if self.subspace.is_multiple_of(SUB_TICK) {
+            4
+        } else {
+            8
+        };
+        b.u8(u8::from(self.lost[0]) | (u8::from(self.lost[1]) << 1) | frac);
+        if frac == 4 {
+            b.u32((self.subspace / SUB_TICK) as u32);
+        } else if frac == 8 {
+            b.u64(self.subspace);
         }
         let mut raw = Blob::new();
         industry.save(&mut raw);
@@ -144,17 +151,23 @@ impl Progress {
         let player = account();
         let rival = account();
         let mask = s.u8();
-        if mask > 7 {
-            return None;
-        }
-        let subspace = if mask & 4 != 0 {
-            let amount = s.u32();
-            if amount == 0 {
-                return None;
+        let subspace = match mask & !3 {
+            0 => 0,
+            4 => {
+                let power = s.u32();
+                if power == 0 {
+                    return None;
+                }
+                u64::from(power).checked_mul(SUB_TICK)?
             }
-            amount
-        } else {
-            0
+            8 => {
+                let pending = s.u64();
+                if pending.is_multiple_of(SUB_TICK) {
+                    return None;
+                }
+                pending
+            }
+            _ => return None,
         };
         let raw = s.bounded_u8s(4096)?;
         Some((
@@ -244,7 +257,7 @@ impl BlastRange {
         let industry = Replication::read(&mut scan, self.units.len())?;
         if !scan.ok()
             || scan.left() != 0
-            || u64::from(progress.subspace) >= divisor(rules.fabricator)
+            || progress.subspace >= divisor(rules.fabricator) * SUB_TICK
             || (progress.subspace != 0 && ![rules.player, rules.rival].contains(&Faction::Aliens))
             || progress.ticks > rules.ticks()
             || progress.ticks > self.tick
@@ -324,7 +337,7 @@ impl BlastRange {
         let Some((held, cap)) = self.side_store(side) else {
             return slots;
         };
-        let mut room = cap.saturating_sub(held);
+        let room = cap.saturating_sub(held);
         if room == 0 {
             return slots;
         }
@@ -334,17 +347,8 @@ impl BlastRange {
         // full cycle from every machine. Skip cut-off stations completely.
         let max_cycle = f.flux_per_second.div_ceil(divisor(f));
         if slots.len() > 1 && room < max_cycle.saturating_mul(slots.len() as u64) {
-            let grid = self.construction_power_with_requests(requests);
-            let mut carry = state.subspace;
-            slots.retain(|&id| {
-                let Some((g, d)) = grid[id] else { return false };
-                if room == 0 || g == 0 {
-                    return false;
-                }
-                room =
-                    room.saturating_sub(output(f, &mut carry, g, d.saturating_add(f.grid_power)));
-                true
-            });
+            let (assigned, totals) = self.power_islands(requests);
+            slots = reserve_converters(f, state.subspace, room, &slots, &assigned, &totals);
         }
         for &id in &slots {
             requests[id] = requests[id].saturating_add(f.grid_power);
@@ -401,6 +405,75 @@ impl BlastRange {
     }
 }
 
+// Divisible by common power-sharing ratios and small enough that even the
+// largest validated single-unit energy cost times HZ and SUB_TICK fits u64.
+const SUB_TICK: u64 = 504_000_000_000;
+
+fn delivered_flux(f: modding::range_frontier::Fabricator, offered: u64, requested: u64) -> u128 {
+    if requested == 0 || offered == 0 {
+        return 0;
+    }
+    let num = u128::from(f.flux_per_second) * u128::from(offered.min(requested));
+    let den = u128::from(requested);
+    // Split before scaling. The unscaled numerator can already reach 104 bits.
+    (num / den) * u128::from(SUB_TICK) + (num % den) * u128::from(SUB_TICK) / den
+}
+
+/// Reserve full-rate sites before drawing additional power from a weak grid.
+/// Each new request changes every existing converter on its own island. Use
+/// their net gain, not a fresh full cycle, to predict when the store fills.
+fn reserve_converters(
+    f: modding::range_frontier::Fabricator,
+    carry: u64,
+    room: u64,
+    slots: &[usize],
+    assigned: &[Option<usize>],
+    totals: &[(u64, u64)],
+) -> Vec<usize> {
+    let mut chosen = Vec::with_capacity(slots.len());
+    let mut counts = vec![0u64; totals.len()];
+    let mut gain = u128::from(carry);
+    let scale = u128::from(divisor(f) * SUB_TICK);
+    let mut pending = Vec::new();
+    for &id in slots {
+        let Some(root) = assigned[id] else { continue };
+        let (generation, base) = totals[root];
+        if generation == 0 {
+            continue;
+        }
+        let demand = base.saturating_add(f.grid_power.saturating_mul(counts[root] + 1));
+        if demand > generation {
+            pending.push((id, root));
+            continue;
+        }
+        counts[root] += 1;
+        gain += delivered_flux(f, generation, demand);
+        chosen.push(id);
+        if gain / scale >= u128::from(room) {
+            return chosen;
+        }
+    }
+    for (id, root) in pending {
+        let (generation, base) = totals[root];
+        let combined = |n: u64| {
+            let demand = base.saturating_add(f.grid_power.saturating_mul(n));
+            u128::from(n) * delivered_flux(f, generation, demand)
+        };
+        let n = counts[root];
+        let extra = combined(n + 1).saturating_sub(combined(n));
+        if extra == 0 {
+            continue;
+        }
+        counts[root] += 1;
+        gain += extra;
+        chosen.push(id);
+        if gain / scale >= u128::from(room) {
+            break;
+        }
+    }
+    chosen
+}
+
 fn divisor(f: modding::range_frontier::Fabricator) -> u64 {
     // Validation bounds this by 1_000_000 * HZ.
     f.energy_per_mass * u64::from(modding::clock::HZ)
@@ -410,19 +483,15 @@ fn divisor(f: modding::range_frontier::Fabricator) -> u64 {
 /// absolute tick lets a blinking grid collect a whole unit for one tick.
 fn output(
     f: modding::range_frontier::Fabricator,
-    carry: &mut u32,
+    carry: &mut u64,
     offered: u64,
     requested: u64,
 ) -> u64 {
-    if requested == 0 || offered == 0 {
-        return 0;
-    }
-    let flux =
-        u128::from(f.flux_per_second) * u128::from(offered.min(requested)) / u128::from(requested);
-    let total = u64::from(*carry) + flux as u64;
-    let scale = divisor(f);
-    *carry = (total % scale) as u32;
-    total / scale
+    let flux = delivered_flux(f, offered, requested);
+    let total = u128::from(*carry) + flux;
+    let scale = u128::from(divisor(f) * SUB_TICK);
+    *carry = (total % scale) as u64;
+    (total / scale) as u64
 }
 
 #[cfg(test)]
