@@ -569,3 +569,72 @@ fn polypore_rim_assignment_follows_a_rotated_asymmetric_contact() {
     assert_eq!(weight(-Vec3::Z), Vec3::ZERO);
     assert!(weight(Vec3::Z).z > 0.47);
 }
+
+#[test]
+fn polypore_triangle_fans_limit_stairs_after_growth_bands() {
+    let unit = fixture();
+    let body = &unit.body;
+    let mut skin = Shell::extract(&unit, body);
+    skin.sculpt(&Shelf::discover(body), Vec3::ONE, foot(body));
+    check_faces(&skin, body);
+
+    // Use emitted diagonals and geometric normals. Interpolated lighting
+    // cannot improve this score. Exclude edges shared by three or more faces.
+    let mut edges = BTreeMap::<(usize, usize), Vec<Vec3>>::new();
+    for [i, j, k] in skin.skin_triangles() {
+        let [a, b, c] = [i, j, k].map(|id| skin.knots[id].point);
+        let normal = (b - a).cross(c - a).normalize();
+        for (x, y) in [(i, j), (j, k), (k, i)] {
+            edges.entry((x.min(y), x.max(y))).or_default().push(normal);
+        }
+    }
+    let (mut sampled, mut sharp) = (0usize, 0usize);
+    for adjacent in edges.values() {
+        if let [a, b] = adjacent.as_slice() {
+            sampled += 1;
+            sharp += usize::from(a.dot(*b) < 0.5);
+        }
+    }
+    eprintln!("Studio Polypore: {sharp}/{sampled} free triangle joins over 60 degrees");
+    assert!(sampled > 36_000, "the score must include the full intact rind");
+    assert!(sharp * 1000 < sampled * 35, "{sharp} sharp joins among {sampled}");
+}
+
+#[test]
+fn polypore_fairing_pins_cuts_supports_and_dents() {
+    let mut unit = fixture();
+    let pristine = unit.body.clone();
+    for y in 0..usize::from(unit.body.vol.ny) {
+        unit.body.remove(15, y, 29);
+    }
+    let cell = cells(&unit.body).max_by_key(|p| p[1]).unwrap();
+    unit.dents.insert(cell.map(|x| x as u8), 1);
+    let mut skin = Shell::extract(&unit, &pristine);
+    skin.sculpt(&Shelf::discover(&pristine), Vec3::ONE, foot(&pristine));
+    assert!(skin.knots.iter().any(|v| v.cut));
+    assert!(skin.knots.iter().any(|v| v.dent > 0.));
+    assert!(skin.knots.iter().any(|v| v.origin.y == 0.));
+
+    // Isolate one additional solver step, including the shared scratch
+    // lifetime of the original cut fans. Anchors are bit-exact.
+    let before: Vec<_> = skin.knots.iter().map(|v| v.point).collect();
+    let mut fans = vec![Vec3::ZERO; before.len()];
+    let mut motion = vec![Vec3::X; before.len()];
+    skin.fair_skin(&mut fans, &mut motion);
+    let mut moved = 0;
+    for (i, v) in skin.knots.iter().enumerate() {
+        if v.cut || v.origin.y == 0. || v.dent > 0. {
+            assert_eq!(v.point, before[i]);
+        }
+        if v.cut {
+            assert_eq!(motion[i], Vec3::X);
+        }
+        assert!(v.point.distance(before[i]) <= 0.0801);
+        if v.point.distance(before[i]) > 0.001 {
+            moved += 1;
+        }
+    }
+    assert!(moved > 100);
+    skin.protect_faces();
+    check_faces(&skin, &unit.body);
+}

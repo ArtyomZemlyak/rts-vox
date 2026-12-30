@@ -550,7 +550,7 @@ impl Shell {
 
         // A one-cell lip can see the opposite rind through all three
         // smoothing passes. Retain its incident skin fan before diffusion.
-        // The position solver has finished with delta. dress_cut clears it.
+        // fair_skin borrows only non-cut entries of delta. dress_cut clears it.
         for (v, fan) in self.knots.iter().zip(&mut delta) {
             if v.cut {
                 *fan = v.normal.normalize_or_zero();
@@ -577,6 +577,7 @@ impl Shell {
             v.pigment /= v.count;
             v.dress(shelves, team, foot);
         }
+        self.fair_skin(&mut sums, &mut delta);
         self.protect_faces();
 
         // Recompute area-weighted normals *after* raising folds and depressing
@@ -607,6 +608,73 @@ impl Shell {
             v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
         }
         self.dress_cut(&mut delta);
+    }
+
+    // Only intact skin participates. Neither the underside of a support
+    // nor the opposite bank of a wound supplies a target for this pass.
+    fn skin_triangles(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        self.faces.iter().filter(move |face| {
+            !face.core && face.corners.into_iter().all(|i| {
+                let v = &self.knots[i];
+                !v.cut && v.origin.y > 0. && v.dent == 0.
+            })
+        }).flat_map(move |face| {
+            let [a, b, c, d] = face.corners;
+            if face.use_bd(&self.knots) {
+                [[b, c, d], [b, d, a]]
+            } else {
+                [[a, b, c], [a, c, d]]
+            }
+        })
+    }
+
+    // The face-centre stencil cannot see a twist about the diagonal of
+    // a quad. After the physical folds are raised, take one bounded step
+    // towards agreement of the actual triangle normals in each vertex fan.
+    fn fair_skin(&mut self, fans: &mut [Vec3], motion: &mut [Vec3]) {
+        fans.fill(Vec3::ZERO);
+        for tri in self.skin_triangles() {
+            let [a, b, c] = tri.map(|i| self.knots[i].point);
+            let n = (b - a).cross(c - a).normalize_or_zero();
+            for i in tri {
+                fans[i] += n;
+            }
+        }
+        for (i, v) in self.knots.iter().enumerate() {
+            fans[i] = fans[i].normalize_or_zero();
+            // Cut entries still hold the undiffused rind fan for dress_cut.
+            if !v.cut {
+                motion[i] = Vec3::ZERO;
+            }
+        }
+        for tri @ [i, j, k] in self.skin_triangles() {
+            let [a, b, c] = tri.map(|index| self.knots[index].point);
+            let cross = (b - a).cross(c - a);
+            let area = cross.length();
+            if area < 1e-6 {
+                continue;
+            }
+            let n = cross / area;
+            let target = (fans[i] + fans[j] + fans[k]) / 3.;
+            // Gradient of dot(unit(cross), target), with a bounded
+            // denominator and a small area penalty for collapsing slivers.
+            let turn = (target - n * n.dot(target)) / area.max(0.65)
+                + n * (0.4 - area).max(0.);
+            let db = (c - a).cross(turn);
+            let dc = turn.cross(b - a);
+            motion[j] += db;
+            motion[k] += dc;
+            motion[i] -= db + dc;
+        }
+        for (v, &gradient) in self.knots.iter_mut().zip(motion.iter()) {
+            if v.cut || gradient == Vec3::ZERO {
+                continue;
+            }
+            // Up to 16 mm on the 200 mm Studio grid. Project back into
+            // the same envelope as dress, then recheck winding as usual.
+            let step = (gradient * (0.55 / v.count)).clamp_length_max(0.08);
+            v.point = v.origin + (v.point - v.origin + step).clamp_length_max(0.445);
+        }
     }
 
     fn protect_faces(&mut self) {
