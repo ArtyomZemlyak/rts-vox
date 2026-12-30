@@ -2,8 +2,8 @@
 import argparse
 import json
 import re
-from collections import Counter
-from math import isqrt, sqrt
+import os
+import subprocess
 from pathlib import Path
 
 try:
@@ -56,21 +56,60 @@ def checked_body(scene, grid, bake=False):
     return scene[:begin] + grid.hex() + scene[begin + len(match[1]):]
 
 
+def find_checker(path):
+    if path is None:
+        configured = os.environ.get("RTS_VOX_GEOLOGY_CHECK")
+        if configured:
+            path = Path(configured)
+        else:
+            exe = "geology-check.exe" if os.name == "nt" else "geology-check"
+            target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+            for profile in ("debug", "release"):
+                candidate = target / profile / "examples" / exe
+                if candidate.is_file():
+                    path = candidate
+                    break
+    if path is None or not path.is_file():
+        raise SystemExit("Missing geology-check. Build cargo build -p sim-cli --example geology-check "
+                         "and pass --checker PATH, or explicitly select --body-only.")
+    return path.resolve()
+
+
+def physical_audit(scene, stock, checker, base_x=None):
+    # Send the proposed bake, preserving the source until the engine accepts it.
+    command = [str(find_checker(checker)), "--living", "-", "--stock", str(stock.resolve())]
+    if base_x is not None:
+        command.extend(("--base-x", str(base_x)))
+    subprocess.run(command, input=scene.encode("utf-8"), check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bake", action="store_true", help="replace only the Studio voxel string")
     parser.add_argument("--stock", type=Path, default=ROOT / "data", help="path to stock data/")
+    parser.add_argument("--scene", type=Path, default=FIELD, help="Living Veins RON to inspect")
+    parser.add_argument("--checker", type=Path, help="built sim-cli geology-check example")
+    parser.add_argument("--body-only", action="store_true", help="skip field and placement checks")
+    parser.add_argument("--base-x", type=int, help="test a holdfast position without moving the source")
     args = parser.parse_args()
-    scene = FIELD.read_bytes().decode("utf-8")
+    if args.base_x is not None and (args.bake or args.body_only):
+        parser.error("--base-x is for a read-only field audit")
+    if not __debug__:
+        parser.error("run without -O so all recipe checks are enabled")
+    scene = args.scene.read_bytes().decode("utf-8")
     grid = holdfast()
     audit_body(grid)
     scene = checked_body(scene, grid, args.bake)
-    audit_field(scene, args.stock)
+    if args.body_only:
+        print("Body only. Field, stock and reach checks skipped.")
+    else:
+        audit_field(scene, args.stock, args.base_x)
+        physical_audit(scene, args.stock, args.checker, args.base_x)
     if args.bake:
-        FIELD.write_bytes(scene.encode("utf-8"))
+        args.scene.write_bytes(scene.encode("utf-8"))
 
 
-def audit_field(scene, stock):
+def audit_field(scene, stock, base_x=None):
     """Focused checks of authored coordinates. Engine placement is authoritative."""
     scene = re.sub(r"//.*", "", scene)
     data = re.sub(r"\s+", "", scene[:scene.index("unit_bodies")])
@@ -115,6 +154,8 @@ def audit_field(scene, stock):
         x, z = int(x), int(z)
         assert y == int(py)
         if i == 0:
+            if base_x is not None:
+                x = base_x
             w, h = NX, NZ
         else:
             src = stock / "asset-studio/foundry" / kind / "body.json"
@@ -129,7 +170,6 @@ def audit_field(scene, stock):
         actors.append(box)
         points[kind] = x, z
     gx, gz = points["GrebenStorage"]
-    cx, cz = points["Crawler"]
     reserve = rectangle(gx, gz + 400, 176, 80)
     flat(reserve)
     assert not any(overlaps(reserve, b) for b in actors)
@@ -137,13 +177,8 @@ def audit_field(scene, stock):
     lane = (kx - 520, kz - 64, kx - 160, kz + 64)
     flat(lane)
     assert not any(overlaps(lane, b) for b in actors)
-    # Coincidence of both reach circles on the east bank, before any ticks.
-    materials = (stock / "range-materials.ron").read_text(encoding="utf-8")
-    density = {int(m): int(d) for m, d in re.findall(r"id:\s*(\d+), density:\s*(\d+)", materials)}
-    rules = (stock / "range-economy.ron").read_text(encoding="utf-8")
-    def dig(kind):
-        return int(re.search(rf"kind: {kind},.*?dig_reach: (\d+)", rules)[1])
-    volume, exposed, mutual, crawler, distances = Counter(), Counter(), Counter(), Counter(), []
+    # Conservative design exclusions only. An envelope is neither a stock
+    # estimate nor a source of face coordinates for a shaped deposit.
     rects = []
     for x, bottom, z, u, top, v, mat in ores:
         box = (x, z, u, v)
@@ -151,48 +186,8 @@ def audit_field(scene, stock):
         flat(box)
         assert not any(overlaps(box, b) for b in actors + rects)
         rects.append(box)
-        exposed[mat] += (u - x) * (v - z)
-        volume[mat] += (u - x) * (v - z) * (top - bottom)
-        def dist2(px, pz):
-            return max(x - px, px - u + 1, 0)**2 + max(z - pz, pz - v + 1, 0)**2 + 1
-        distances.append((dist2(rx, rz), dist2(cx, cz), dist2(gx, gz)))
-        for a in (x, u-1):
-            for b in (z, v-1):
-                assert (a-rx)**2 + (b-rz)**2 + (y-bottom)**2 <= reach**2
-    gr, cr = dig("Commander"), dig("Crawler")
-    masses = Counter()
-    def nearest(x, z):
-        return min(((a-x)**2 + (b-z)**2, a, b)
-                   for left, _, low, right, _, high, _ in ores
-                   for a in [min(max(x, left), right-1)]
-                   for b in [min(max(z, low), high-1)])
-    _, tx, tz = nearest(gx, gz)
-    d2, x2, z2 = nearest(gx, gz + 400)
-    assert d2 < gr*gr < (x2-gx)**2 + (z2-gz)**2
-    assert nearest(cx, cz)[1:] == (tx, tz)
-    for x, bottom, z, u, top, v, mat in ores:
-        for a in range(x, u):
-            for b in range(z, v):
-                if (a-gx)**2 + (b-gz)**2 + 1 <= gr**2:
-                    mutual[mat] += 1
-                if (a-cx)**2 + (b-cz)**2 + 1 <= cr**2:
-                    crawler[mat] += 1
-                for name, i, j, r in (("Greben", gx, gz, gr), ("Crawler", cx, cz, cr),
-                                      ("South pad", gx, gz + 400, gr)):
-                    d = max(0, r*r - (a-i)**2 - (b-j)**2)
-                    masses[name] += min(top-bottom, isqrt(d)) * density[mat]
-                for r in (16, 24):
-                    if (a-tx)**2 + (b-tz)**2 <= r*r:
-                        masses[f"r{r} top layer"] += density[mat]
-                        masses[f"r{r} first 20 layers"] += min(top-bottom, 20) * density[mat]
-    assert mutual[18] > 0 and crawler[18] > 0
-    for name, counts in (("volume", volume), ("surface", exposed), ("Greben surface", mutual),
-                         ("Crawler surface", crawler)):
-        raw = sum(counts[i] * density[i] for i in counts)
-        print(f"{name}: {dict(sorted(counts.items()))} = {raw:,} raw IU")
-    print(f"Static radial bounds in raw IU, shaft centered at {(tx, tz)}: {dict(masses)}")
-    print("Nearest face (root, crawler, Greben):", [round(sqrt(min(s)), 2) for s in zip(*distances)])
-    print(f"{len(units)} occupied areas, {len(hills)} hills, {len(ores)} distinct ore blocks")
+    print(f"{len(units)} occupied areas, {len(hills)} hills, {len(ores)} disjoint ore envelopes",
+          flush=True)
 
 
 if __name__ == "__main__":

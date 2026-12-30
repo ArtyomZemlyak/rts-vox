@@ -404,6 +404,27 @@ impl Validator {
     pub fn validate(&self, layout: &RangeLayout) -> Result<(), Rejection> {
         self.prepare(layout).map(|_| ())
     }
+    /// Validate once, then inspect bounded vertical slices of pristine terrain
+    /// through the same generator that fills world columns. No world or clock.
+    /// Coordinates and y0 are world cells. A rejected slice leaves out intact.
+    pub fn checked_columns(
+        &self,
+        layout: &RangeLayout,
+    ) -> Result<impl Fn(i32, i32, i32, &mut [u16]) -> bool, Rejection> {
+        use voxel::Generator;
+        let terrain = self.prepare(layout)?;
+        let [w, h, d] = layout.size;
+        Ok(move |x: i32, z: i32, y0: i32, out: &mut [u16]| {
+            if x as u32 >= w || z as u32 >= d || y0 as u32 >= h
+                || out.len() > (h - y0 as u32) as usize
+            {
+                return false;
+            }
+            terrain.column(x as u32, z as u32, y0 as u32, out);
+            true
+        })
+    }
+
     /// Keep the validated terrain index for a scene rebuild instead of
     /// constructing the same spatial bins again after placement checks.
     pub(super) fn prepare(&self, layout: &RangeLayout) -> Result<RangeTerrain, Rejection> {
