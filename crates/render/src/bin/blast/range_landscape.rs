@@ -768,6 +768,48 @@ fn place_survey_rocks(
     }
 }
 
+// A closed boulder models an outcrop, even when its parent mound spans
+// an entire hill. Keep the physical silhouette of large mounds visible.
+// RangeMound's squared ellipse loses height as 2*r²-r⁴ near the crest.
+// Reduce pitch and roll with the radius since the tangent there is flatter.
+fn mound_outcrop(size: Vec3, short_side: u32) -> (Vec3, f32) {
+    let limit = 64.0_f32.min(short_side as f32 * 0.10);
+    let fraction = (limit / size.max_element()).min(1.);
+    let mut crest = size * fraction;
+    crest.y *= (2. * fraction).min(1.);
+    (crest, fraction)
+}
+
+fn mound_pose(
+    [x, top, z]: [i32; 3],
+    size: Vec3,
+    seed: u32,
+    short_side: u32,
+    elevation: impl FnMut(i32, i32) -> i32,
+) -> Option<Transform> {
+    let yaw = (roll(seed, 1) - 0.5) * 1.33
+        + if seed & 1 == 1 {
+            std::f32::consts::PI
+        } else {
+            0.
+        };
+    // Keep the widest ring of each scan in contact with the
+    // ground on both sides, including the low water-facing edge.
+    let sign = if seed & 2 == 0 { 1. } else { -1. };
+    let roll_x = sign * (0.12 + roll(seed, 2) * 0.23);
+    let roll_z = (roll(seed, 3) - 0.5) * 0.47;
+    let (crest, fraction) = mound_outcrop(size, short_side);
+    let mut pose = Transform {
+        translation: Vec3::new(x as f32 + 0.5, top as f32 - 0.52 * crest.y, z as f32 + 0.5),
+        rotation: Quat::from_euler(EulerRot::YXZ, yaw, roll_x * fraction, roll_z * fraction),
+        scale: crest * Vec3::new(0.97, 1.08, 0.88),
+    };
+    if fraction < 1. && (crest.y < 1. || !seat_boulder(&mut pose, elevation)) {
+        return None;
+    }
+    Some(pose)
+}
+
 fn place(
     sim: &BlastRange,
     fields: &GroundSurvey,
@@ -796,26 +838,13 @@ fn place(
             let size = Vec3::from_array(std::array::from_fn(|i| {
                 (mound.max[i] - mound.min[i]) as f32
             }));
-            let yaw = (roll(seed, 1) - 0.5) * 1.33
-                + if seed & 1 == 1 {
-                    std::f32::consts::PI
-                } else {
-                    0.
-                };
-            // Keep the widest ring of each scan in contact with the
-            // ground on both sides, including the low water-facing edge.
-            let sign = if seed & 2 == 0 { 1. } else { -1. };
-            let roll_x = sign * (0.12 + roll(seed, 2) * 0.23);
-            let roll_z = (roll(seed, 3) - 0.5) * 0.47;
-            let scale = size * Vec3::new(0.97, 1.08, 0.88);
-            let centre = Vec3::new(x as f32 + 0.5, top as f32 - 0.52 * size.y, z as f32 + 0.5);
+            let short_side = layout.size[0].min(layout.size[2]);
+            let Some(pose) = mound_pose(anchor, size, seed, short_side, |u, v| ground(sim, u, v)) else {
+                continue;
+            };
             emit(Placement {
                 anchor,
-                pose: Transform {
-                    translation: centre,
-                    rotation: Quat::from_euler(EulerRot::YXZ, yaw, roll_x, roll_z),
-                    scale,
-                },
+                pose,
                 kind: 2 + ((seed >> 5) & 1) as usize,
                 tone: [3, 4, 5, 5][(seed >> 11) as usize % 4],
             });
@@ -1465,6 +1494,31 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mound_outcrop_preserves_small_rocks_and_sits_on_large_crests() {
+        let small = Vec3::new(36., 10., 36.);
+        assert_eq!(mound_outcrop(small, 640), (small, 1.));
+        let size = Vec3::new(212., 79., 272.);
+        let (stone, ratio) = mound_outcrop(size, 640);
+        assert!((stone.z - 64.).abs() < 0.001);
+        assert!(stone.y > 8. && stone.y < 9.);
+        assert!(ratio < 0.25);
+        assert!(mound_outcrop(size, 320).0.max_element() <= 32.001);
+        let mound = modding::range::RangeMound {
+            min: [428, 48, 0],
+            max: [640, 127, 272],
+        };
+        let seed = hash(534 ^ 136_u32.rotate_left(16));
+        let pose = mound_pose([534, 127, 136], size, seed, 640, |x, z| {
+            mound.height(x, z).unwrap_or(48)
+        }).unwrap();
+        for (u, v) in FOOTPRINT {
+            let p = pose.transform_point(Vec3::new(u, -0.13, v));
+            let h = mound.height(p.x.floor() as i32, p.z.floor() as i32).unwrap();
+            assert!(p.y <= h as f32 - 0.44);
+        }
+    }
 
     #[test]
     fn ledge_tone_reads_oxidation_before_assigning_a_rust_face() {
