@@ -620,15 +620,25 @@ const CONIFERS: [Conifer; 7] = [
     },
 ];
 
-/// Nearby trees often share a crown habit, but a stand is not a monoculture.
-/// Anchor to world space so the form survives a window shift, damage to a
-/// neighbour and all three projected-size thresholds.
+/// The same integer root selects the live mesh, branch wood and far atlas.
+/// Blend the 11.2 m stands by jittering the lookup, never the physical tree.
 pub(super) fn conifer_form(root: Vec3) -> usize {
     let x = root.x.floor() as u32;
     let z = root.z.floor() as u32;
-    let grove = range_landscape::hash((x / 112).rotate_left(16) ^ (z / 112));
     let specimen = range_landscape::hash(x.rotate_left(16) ^ z);
-    let sample = if (specimen >> 24) < 126 { grove } else { specimen };
+    let sample = if specimen >> 24 < 192 {
+        // Two independent 6-bit draws per axis give a triangular offset
+        // centred on the root (sigma 5.23 m). Across a stand boundary,
+        // nearby trees can thus sample either side with one stand hash.
+        let cell = |axis: u32, bits: u32| {
+            let offset = i64::from((bits & 63) + ((bits >> 6) & 63)) - 63;
+            (i64::from(axis) + 2 * offset).div_euclid(112) as u32
+        };
+        range_landscape::hash(cell(x, specimen).rotate_left(16) ^ cell(z, specimen >> 12))
+    } else {
+        // Keep a quarter of the trees independent of the local stand.
+        specimen
+    };
     match sample % 100 {
         0..=45 => 0,
         46..=77 => 1,
@@ -6264,6 +6274,36 @@ mod tests {
                 assert!(matches!(planted_species(src, &library, None).kind.as_str(),
                                  "range_ash" | "range_birch"));
             }
+        }
+    }
+
+    #[test]
+    fn conifer_neighbours_keep_local_variety_across_stand_boundaries() {
+        // Equal-distance neighbours on both axes, inside or across what
+        // used to be hard four-cell species boundaries.
+        let mut totals = [0u32; 2];
+        let mut same = totals;
+        let mut counts = [0u32; 3];
+        let at = |x: u32, z: u32| Vec3::new(x as f32 + 0.5, 30., z as f32 + 0.5);
+        for i in 0..128 {
+            for j in 0..128 {
+                let (x, z) = (28 * i + 14, 28 * j + 14);
+                let root = at(x, z);
+                let form = conifer_form(root);
+                counts[form] += 1;
+                assert_eq!(form, conifer_form(root + Vec3::new(-0.35, 200., 0.35)));
+                for (xx, zz) in [(x + 28, z), (x, z + 28)] {
+                    let cross = usize::from(x / 112 != xx / 112 || z / 112 != zz / 112);
+                    totals[cross] += 1;
+                    same[cross] += u32::from(form == conifer_form(at(xx, zz)));
+                }
+            }
+        }
+        let rate = |k: usize| same[k] as f32 / totals[k] as f32;
+        assert!((rate(0) - rate(1)).abs() < 0.03);
+        assert!((0.42..0.55).contains(&rate(0)));
+        for (n, expected) in counts.into_iter().zip([0.46, 0.32, 0.22]) {
+            assert!((n as f32 / (128. * 128.) - expected).abs() < 0.03);
         }
     }
 
