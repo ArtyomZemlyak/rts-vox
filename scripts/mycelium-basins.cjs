@@ -30,6 +30,22 @@ function csv(root,file,heading,visit){
   assert.ok(n,file+" is empty");
 }
 
+// Read only explicit settings from the canonical export. A missing profile
+// belongs to a particular engine version; today's defaults cannot describe it.
+function scentProfile(root){
+  if(!fs.existsSync(path.join(root,"source.ron")))return null;
+  const text=read(root,"source.ron");
+  const body=/^    colony: Some\(\(\r?\n([\s\S]*?)^    \)\),/m.exec(text)?.[1];
+  if(!body || /^        surveyed: true,/m.test(body))return null;
+  const growth=/^        growth: Some\(\(\r?\n([\s\S]*?)^        \)\),/m.exec(body)?.[1];
+  if(!growth)return null;
+  const smell=Number(/^            smell: (\d+),/m.exec(growth)?.[1]);
+  const limit=Number(/^            range_limit: (\d+),/m.exec(growth)?.[1]);
+  const reach=Number(/^        reach: (\d+),/m.exec(body)?.[1]);
+  if(![smell,limit,reach].every(v=>Number.isSafeInteger(v) && v>0) || smell>limit)return null;
+  return [Math.min(smell,reach),Math.min(limit,reach)];
+}
+
 function record(root) {
   const proof=read(root,"verified.txt").trim();
   const done=/^ticks=(\d+) nodes=(\d+) mined=(\d+) delivered=(\d+).* hash=([0-9a-f]{16})$/.exec(proof);
@@ -170,7 +186,7 @@ function record(root) {
     g.length=0; // Births have been checked. The sparse node deltas carry them.
   }
   for(const b of regions) assert.deepEqual(removed[b[0]],[b[10],b[11],b[9]]);
-  return {f,regions,columns,info,ground,hash:done[5],detailed:!!graph};
+  return {f,regions,columns,info,ground,scent:scentProfile(root),hash:done[5],detailed:!!graph};
 }
 
 function main(args){
@@ -270,14 +286,19 @@ dd{margin:3px 0 0;font-size:clamp(16px,1.22vw,23px);font-weight:640;line-height:
 #deck.open{display:flex}
 .open article{flex:1}
 .open #side{display:flex}
-.open .stats{gap:22px}
+.open .stats{gap:clamp(5px,1vw,22px)}
 .controls{gap:14px;padding:13px 17px}
 .cluster{gap:2px;flex:none}
 #play{height:42px;width:42px;border-radius:50%;margin:0 4px}
 #play svg{width:20px;height:20px;fill:currentColor;stroke-width:1}
 .clock{display:flex;flex-direction:column;gap:2px}
 .clock strong{white-space:nowrap;font-size:15px;font-weight:670;letter-spacing:-.2px}
-.clock small{color:var(--muted);font-size:12px}
+.pulse{padding:0 16px 8px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;font-size:12px;color:var(--muted)}
+.pulse .gain{color:#096858}
+.pulse .gone{color:#97483d}
+.clock a{text-underline-offset:3px;text-decoration-style:dotted;width:fit-content}
+.clock a:hover{color:var(--key)}
+.clock a{color:var(--muted);font-size:12px}
 .seek{position:relative;flex:1;display:flex;align-items:center;min-width:75px}
 #slider{width:100%;margin:0;appearance:none;height:6px;border-radius:8px;background:linear-gradient(to right,var(--key) var(--p,0%),#dfe5db var(--p,0%));cursor:pointer;accent-color:var(--key)}
 #slider::-webkit-slider-thumb{appearance:none;border-radius:50%;width:16px;height:16px;border:3px solid white;background:var(--key);box-shadow:0 0 0 1px var(--key),0 2px 5px #0d443726}
@@ -291,12 +312,12 @@ dialog::backdrop{background:#1933307d}
 dialog p{margin-top:12px}
 dialog .row{justify-content:space-between}
 #hashes{font:12px/1.7 Consolas,monospace;white-space:pre-wrap}
-@media(min-width:1050px) and (min-height:670px){body{height:100vh;height:100dvh}main,#deck{min-height:0}}
+@media(min-width:1050px) and (min-height:670px){body{height:100vh;height:100dvh}main,#deck{min-height:0}#deck{min-height:440px}}
 @media(min-width:1750px){header{padding-block:20px}.map-title,.stats,.controls{padding:18px 22px}.metric{padding:0 22px 20px}.legend,.foot,dt,.metric,.tag,#sub{font-size:14px}}
 @media(max-height:780px){:root{--gap:12px}header{padding-block:10px}.controls{padding-block:10px}.stats{padding-top:12px}.map-title{padding-block:8px;min-height:50px}.metric{padding-bottom:12px}}
 @media(max-width:1200px){.stats{padding-inline:10px;gap:4px}.map-title{padding-inline:10px;gap:6px}.legend{gap:6px 13px}.tools{gap:7px}.tag{font-size:11px}.stats dt{font-size:11px}}
 @media(max-width:1049px){#deck{display:flex;flex-direction:column}.open #side{width:240px}figure{min-height:min(65vw,520px)}.controls{position:sticky;bottom:6px;z-index:3}.foot{display:none}header{flex-wrap:wrap}.tools{flex-wrap:wrap}.stats{padding:14px 16px}.stats dt{font-size:12px}}
-@media(max-width:740px){header{gap:8px}.tools{margin:0}.switch button{padding:5px 9px}.controls{gap:5px;padding:9px 6px;flex-wrap:wrap}.seek{order:-1;flex-basis:100%;height:22px}.clock{margin-right:auto}#deck .content{flex-direction:column}.open #side{width:100%;max-height:300px;border-left:none;border-top:1px solid var(--line)}#list{flex:auto}.stats dd{font-size:15px}.legend{font-size:11px}#deck.open article{flex:auto}}
+@media(max-width:740px){header{gap:8px}.clock strong{font-size:13px}.map-title{flex-wrap:wrap}.tools{margin:0}.switch button{padding:5px 9px}.controls{gap:5px;padding:9px 6px;flex-wrap:wrap}.seek{order:-1;flex-basis:100%;height:22px}.clock{margin-right:auto}#deck .content{flex-direction:column}.open #side{width:100%;max-height:300px;border-left:none;border-top:1px solid var(--line)}#list{flex:auto}.stats dd{font-size:15px}.legend{font-size:11px}#deck.open article{flex:auto}}
 </style></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -326,16 +347,17 @@ dialog .row{justify-content:space-between}
 <div class="cluster"><button id="back" title="Предыдущий такт · ←" aria-label="Предыдущий такт"><svg><use href="#prev"/></svg></button>
 <button class="solid" id="play" aria-label="Смотреть" title="Смотреть · Пробел"><svg><use href="#start"/></svg></button>
 <button id="forward" title="Следующий такт · →" aria-label="Следующий такт"><svg><use href="#next"/></svg></button></div>
-<div class="clock"><strong id="when"></strong><small id="tick"></small></div>
+<div class="clock"><strong id="when"></strong><a id="tick" title="Скопируйте ссылку на этот такт и вид карты"></a></div>
 <div class="seek"><input type="range" id="slider" min="0" step="1" aria-label="Общий такт"></div>
+<button id="find" class="edge" title="Следующее обнаружение жилы">К находке</button>
 <button id="event" class="edge" title="Следующая первая выемка на одном из участков">К добыче</button>
 <select id="speed" class="edge" aria-label="Скорость"><option value=".25">×0,25</option><option value=".5">×0,5</option><option value="1" selected>×1</option><option value="2">×2</option><option value="4">×4</option></select>
 </section>
 <div class="foot"><span>Пробел · воспроизведение　 ← → · такт　 1 / 2 / 3 · развернуть　 Esc · сравнение</span><span>Колесо · масштаб　 Перетаскивание · сдвиг</span></div></main>
 <dialog id="about"><div class="row"><h2>Как читать карту</h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
-<p>Общий такт показывает три независимых прогона. Толщина канала зависит от накопленного потока. Светлые тонкие побеги ещё ищут руду. Перемычки образуют петли. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
-<p>Цвет возраста отмечает такт первого появления в этой точке. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
-<p>Пока отростки ищут руду, скрытые жилы не видны. Нажмите «Геология», чтобы показать их пунктиром. Цвет появляется при первом контакте. Окрашенный контур показывает проекцию исходного запаса. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Высота указана по границам блока. В новых записях снятая доля считается по толщине каждого столбца. Горизонтали интерполированы между измеренными высотами при старте.</p>
+<p>Общий такт показывает три независимых прогона. Толщина канала зависит от накопленного потока. Тонкие ветви разведки ещё не переносили груз. «Поиск» считает подключённые кончики таких ветвей без выемки и груза. «Поток» считает рёбра с грузом за этот такт. Перемычки образуют петли. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
+<p>Цвет возраста отмечает появление нынешнего узла. Знаки + и − показывают, сколько узлов появилось и выбыло за такт. Перенос слота учитывается в обоих числах. В режиме «Возраст» рыжие кольца отмечают прошлые позиции выбывших узлов. Причина выбытия неизвестна. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
+<p>Пока отростки ищут руду, скрытые жилы не видны. Нажмите «Геология», чтобы показать их пунктиром. Цвет появляется при первом наблюдении или выемке. «К находке» ведёт к первой записи открытой грани каждой жилы. На этом такте кольцо отмечает её точку. Если в записи нет такой отметки, время обнаружения остаётся неизвестным. Окрашенный контур показывает проекцию исходного запаса. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Толщина указана по границам блока. Ссылка под часами сохраняет такт, выбор карты и режим. В новых записях снятая доля считается по толщине каждого столбца. В старых записях без наблюдений видна только выемка. Горизонтали интерполированы между измеренными высотами при старте.</p>
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
@@ -369,6 +391,31 @@ async function browser(payload,linkWidth) {
     side.innerHTML='<div class="side-title"><h3>Залежи</h3><button class="edge" id="toNet">К сети</button></div><div id="list"></div><div class="subtle" id="sideNote"></div>';
     const chosen=[...new Set(cases.flatMap(c=>c.regions.map(b=>b[7])))].sort();
     const ordered=times=>[...new Set(times)].sort((a,b)=>a-b);
+    // Only a positive published observation is proof of discovery. As in
+    // harvest.csv, an overlapping ore face cannot identify two different sites.
+    function sightings(c){
+      const seen=c.regions.map(()=>null);
+      if(!c.detailed)return seen;
+      for(const frame of c.f){
+        const s=frame.sense;
+        for(let k=0;k<s.length;k+=4){
+          const x=s[k],y=s[k+1],z=s[k+2],m=s[k+3];
+          if(m<0)continue;
+          let id=-1;
+          for(const b of c.regions){
+            if(b[7]!==m || x<b[1] || x>=b[4] || y<b[2] || y>=b[5] || z<b[3] || z>=b[6])continue;
+            if(id!==-1){id=-1;break}
+            id=b[0];
+          }
+          if(id>=0)seen[id]??={tick:frame.a[0],x,y,z};
+        }
+      }
+      return seen;
+    }
+    const observations=cases.map(sightings);
+    const byFind=observations.map(s=>ordered(s.filter(Boolean).map(p=>p.tick)));
+    const allFinds=ordered(byFind.flat());
+    const finds=()=>open<0?allFinds:byFind[open];
     const byCase=cases.map(c=>ordered(c.regions.map(b=>b[9]).filter(t=>t>=0)));
     const allEvents=ordered(byCase.flat());
     const events=()=>open<0?allEvents:byCase[open];
@@ -393,9 +440,14 @@ async function browser(payload,linkWidth) {
     }
     cargoLabel();
     cargo.onclick=()=>{showCargo=!showCargo;cargoLabel();dirty();};
-    put($("sub"),"Колония  ·  "+fraction.format(w/10)+" × "+metre(d)+"  ·  "+hz+" тактов/с");
-    put($("hashes"),cases.map(c=>phr(c.regions.length)+"  ·  "+c.hash).join("\n"));
+    const scent=c=>c.scent?"чутьё от "+metre(c.scent[0])+" до "+metre(c.scent[1]):"";
+    const same=cases.every(c=>scent(c)===scent(cases[0]));
+    const profile=same?scent(cases[0]):"настройки в справке";
+    put($("sub"),"Колония  ·  "+fraction.format(w/10)+" × "+metre(d)+"  ·  "+hz+" тактов/с"+(profile?"  ·  "+profile:""));
+    put($("hashes"),cases.map(c=>phr(c.regions.length)+(scent(c)?" · "+scent(c):"")+"  ·  "+c.hash).join("\n"));
+    const swatches=new Map();
     function legend(){
+      swatches.clear();
       const root=$("legend");
       root.replaceChildren();
       function mark(text,cls,style) {
@@ -404,6 +456,7 @@ async function browser(payload,linkWidth) {
         icon.style.cssText=style;
         line.append(icon,text);
         root.append(line);
+        return line;
       }
       mark("Корень","circle","width:13px;height:13px;box-shadow:inset 0 0 0 2px white;background:#075c51");
       if(mode==="tree"){
@@ -413,15 +466,16 @@ async function browser(payload,linkWidth) {
           mark("Перемычка","line","background:#86a38d;height:1px");
         } else mark("Связь с корнем","line","background:#2b9681;height:2px");
       } else if(mode==="time") {
+        mark("Выбыли за такт","circle","border-color:#a04434;background:transparent");
         mark("Раньше → позже","line","width:63px;background:linear-gradient(90deg,#41e1cc,#ffaf45);box-shadow:0 0 0 1px #426958");
       } else {
         mark("Перенос за такт","line","background:#067b6b;height:3px");
       }
       mark("Развилка","circle","");
-      mark("Рост","circle","background:#2b9883;border:2px solid white;box-shadow:0 0 0 1px #2b9883");
+      mark("Фронт","circle","background:#2b9883;border:2px solid white;box-shadow:0 0 0 1px #2b9883");
       root.append(cargo);
-      if(cases.some(c=>c.detailed))root.append(geology);
-      for(const m of chosen)mark(ore(m),"swatch","background:"+dye(m));
+      if(cases.some(c=>c.regions.length))root.append(geology);
+      for(const m of chosen)swatches.set(m,mark(ore(m),"swatch","background:"+dye(m)));
     }
     function contours(g) {
       // Linear interpolation of equal-height crossings in measured triangles.
@@ -457,6 +511,7 @@ async function browser(payload,linkWidth) {
       card.innerHTML='<div class="map-title"><h2></h2><span class="tag"></span><button class="openBtn"><svg><use href="#full"/></svg></button></div>'+
         '<div class="content"><div class="plot"><figure><canvas tabindex="0"></canvas><div class="bubble" hidden></div></figure>'+
         '<dl class="stats"><div><dt>Связано</dt><dd></dd></div><div><dt>Развилки</dt><dd></dd></div><div><dt>В пути</dt><dd></dd></div><div><dt>Доставлено</dt><dd></dd></div></dl>'+
+        '<div class="pulse" title="Поисковые кончики · появилось и выбыло узлов · рёбер с грузом за этот такт"><span></span><span><b class="gain"></b> / <b class="gone"></b></span><span></span></div>'+
         '<div class="metric"><span class="subtle">Извлечено</span><span class="bar"><i></i></span><output></output></div></div></div>';
       deck.append(card);
       const find=q=>card.querySelector(q);
@@ -469,7 +524,8 @@ async function browser(payload,linkWidth) {
       const canvas=find("canvas");
       canvas.setAttribute("aria-label","Карта сети · "+title);
       const item={
-        ...record, shift:linkWidth(record.f), index, card, canvas, plot:find("figure"), action, hint:find(".bubble"),
+        ...record, shift:linkWidth(record.f), observed:observations[index],
+        pulse:[find(".pulse span"),find(".gain"),find(".gone"),find(".pulse span:last-child")], index, card, canvas, plot:find("figure"), action, hint:find(".bubble"),
         metrics:[...card.querySelectorAll("dd")], tag:find(".tag"), bar:find(".bar i"), progress:find("output"),
         details:find(".content"), context:canvas.getContext("2d",{alpha:false}),
         oreShapes:record.columns?.map(oreShape),
@@ -487,11 +543,19 @@ async function browser(payload,linkWidth) {
         c.last=-1;
         c.sites=c.regions.map(()=>({n:0,mass:0,found:null,holes:new Map()}));
       }
+      c.gone=[];
+      c.born=0;
       for(let j=c.last+1;j<=t;j++){
-        const {n,r,h,rgb,bits,links,sense}=c.f[j];
+        const {n,r,h,rgb,bits,links}=c.f[j];
         for(let i=0;i<n.length;i+=6){
           const id=n[i], x=n[i+1], y=n[i+2], z=n[i+3], prev=c.nodes[id];
           const state=n[i+5], born=(state&1) && (!prev || !(prev.state&1) || prev.x!==x || prev.y!==y || prev.z!==z);
+          // Compare only the two adjacent published frames, even on a seek
+          // or skipped video frame. A moved live slot ends its former node.
+          if(j===t && j>0){
+            if(born)c.born++;
+            if((prev?.state&1) && (born || !(state&1)))c.gone.push(prev.x,prev.z);
+          }
           const p=prev || {role:0};
           p.x=x;p.y=y;p.z=z;p.parent=n[i+4];p.state=state;
           if(born){p.age=j;p.rgb=rgb;}
@@ -506,30 +570,30 @@ async function browser(payload,linkWidth) {
         for(const code of links||[]){
           if(code>0)c.bridges.add(code);else c.bridges.delete(-code);
         }
-        for(let i=0;i<(sense?.length||0);i+=4){
-          const x=sense[i],y=sense[i+1],z=sense[i+2],m=sense[i+3];
-          if(m<0)continue;
-          for(const b of c.regions)if(b[7]===m && x>=b[1] && x<b[4] && y>=b[2] && y<b[5] && z>=b[3] && z<b[6])
-            c.sites[b[0]].found??=j;
-        }
         for(let i=0;i<h.length;i+=5){
           const v=c.sites[h[i]];
           if(!v)continue;
-          v.found??=j;
+
           v.n++;
           v.mass+=h[i+4];
           const q=h[i+1]+w*h[i+3];
           v.holes.set(q,(v.holes.get(q)||0)+1);
         }
       }
+      for(let i=0;i<c.sites.length;i++){
+        const obs=c.observed[i];
+        c.sites[i].found=obs && obs.tick<=t ? obs.tick : null;
+      }
       c.last=t;
       // Verify parent chains independently of traffic.
       const nodes=c.nodes;
       for(const p of nodes){p.kids=0;p.dist=p.parent<0?0:-1;}
       const stack=[];
+      let searching=0;
       for(let id=1;id<nodes.length;id++){
         const p=nodes[id];
         if(p.state!==3)continue;
+        if(p.scout && (p.role&7)===1)searching++;
         nodes[p.parent].kids++;
         let q=p;
         while(q.dist<0){
@@ -544,8 +608,15 @@ async function browser(payload,linkWidth) {
       }
       const {a,b}=c.f[t];
       [a[3],b[4],a[6],a[7]].forEach((v,i)=>put(c.metrics[i],number(v)));
+      const canopy=c.f[t].canopy;
+      c.searching=searching;
+      [canopy?"Поиск "+number(searching):"Фронты "+number(b[1]),"+"+number(c.born),
+       "−"+number(c.gone.length/2),canopy?"Поток "+number(canopy[2]):""]
+        .forEach((s,i)=>put(c.pulse[i],s));
       const found=c.sites.filter(s=>s.found!==null).length;
-      put(c.tag,c.regions.length?(c.detailed?"Найдено "+found+" · ":"")+"Добыча "+b[6]+" / "+c.regions.length:"Геология");
+      const incomplete=c.sites.some(s=>s.n && s.found===null);
+      const caption=incomplete?"Отметок ":"Найдено ";
+      put(c.tag,c.regions.length?(c.detailed?caption+found+" · ":"")+"Добыча "+b[6]+" / "+c.regions.length:"Геология");
       const units=c.sites.reduce((s,v)=>s+v.n,0);
       const measured=c.known && c.total>0 && !b[7];
       const percent=measured ? units/c.total*100 : 0;
@@ -615,7 +686,7 @@ async function browser(payload,linkWidth) {
           else{ctx.lineWidth/=s;ctx.setLineDash(ctx.getLineDash().map(a=>a/s));ctx.stroke(shape.edge);}
           ctx.restore();
         };
-        if(c.detailed && site.found===null){
+        if(!site.n && site.found===null){
           if(!showGeology)return;
           ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle="#9b917f";ctx.lineWidth=1;
           drawShape();ctx.restore();
@@ -642,7 +713,7 @@ async function browser(payload,linkWidth) {
         if(r-l<5 || bottom-u<5){
           dot(ctx,cx,cz,3.4,certain && site.n===b[8]?"#f3eedf":color,color,1.1);
         }
-        if(site.n && c.f[tick].h[0]===j){
+        if(site.found===tick || (site.n && c.f[tick].h[0]===j)){
           ctx.strokeStyle=color;ctx.lineWidth=1.6;
           if(shape)drawShape();else ctx.strokeRect(l-3,u-3,r-l+6,bottom-u+6);
         }
@@ -751,6 +822,24 @@ async function browser(payload,linkWidth) {
           dot(ctx,x,z,radius,"#ffcf43","#7b530b",.8);
         }
       }
+      // A short-lived mark, never a line from a vacated slot to its reuse.
+      if(mode==="time" && c.gone.length){
+        ctx.beginPath();
+        const r=clamp(1.9+s,2.3,4);
+        for(let j=0;j<c.gone.length;j+=2){
+          const x=X(c.gone[j]),z=Z(c.gone[j+1]);
+          ctx.moveTo(x+r,z);
+          ctx.arc(x,z,r,0,Math.PI*2);
+        }
+        ctx.lineWidth=1.2;
+        ctx.strokeStyle="#a04434";
+        ctx.stroke();
+      }
+      for(const sight of c.observed)if(sight?.tick===tick){
+        const x=X(sight.x),z=Z(sight.z);
+        dot(ctx,x,z,6*fat,"#fffef7","#8a561a",1.5);
+        dot(ctx,x,z,2.5*fat,"#bf742a");
+      }
       const root=nodes[0];
       if(root?.state===3){
         dot(ctx,X(root.x),Z(root.z),6.5*fat,"white","#075c51",2);
@@ -784,6 +873,10 @@ async function browser(payload,linkWidth) {
     function fresh() {
       pending=0;
       for(const c of views)if(!c.card.hidden){seek(c,tick);draw(c);}
+      for(const [m,label] of swatches){
+        label.hidden=!showGeology && !views.some(c=>!c.card.hidden && c.regions.some((b,k)=>
+          b[7]===m && (c.sites[k].n || c.sites[k].found!==null)));
+      }
       if(open>=0)details(views[open]);
       $("slider").value=String(tick);
       $("slider").style.setProperty("--p",tick/end*100+"%");
@@ -794,6 +887,15 @@ async function browser(payload,linkWidth) {
       $("forward").disabled=tick>=end;
       $("minusBtn").disabled=cam.zoom<=1;
       $("plusBtn").disabled=cam.zoom>=32;
+      const link=new URLSearchParams({tick,mode});
+      if(open>=0){
+        link.set("veins",views[open].regions.length);
+        if(cam.zoom>1)link.set("at",[Math.floor(cam.x),Math.floor(cam.z),Math.round(cam.zoom)].join(","));
+      }
+      $("tick").href="#"+link.toString();
+      $("find").hidden=!cases.some(c=>c.detailed);
+      $("find").disabled=!finds().length;
+      $("find").title=finds().length?"Следующая впервые замеченная жила":"Нет однозначных отметок обнаружения";
       $("event").disabled=!events().length;
       $("event").title=events().length
         ? "Следующая первая выемка "+(open<0?"на любой карте":"на открытой карте")
@@ -831,9 +933,9 @@ async function browser(payload,linkWidth) {
       const list=$("list");
       for(const b of c.regions){
         const site=c.sites[b[0]], el=list.children[b[0]];
-        const hidden=c.detailed && site.found===null && !showGeology;
+        const hidden=!site.n && site.found===null && !showGeology;
         el.disabled=hidden;
-        el.title=hidden?"Жила ещё не обнаружена":"Приблизить залежь "+(b[0]+1);
+        el.title=hidden?"Нет отметки жилы":"Приблизить залежь "+(b[0]+1);
         put(el.querySelector(".kind"),hidden?"Поиск":ore(b[7]));
         el.querySelector(".num").style.background=hidden?"#817f76":dye(b[7]);
         if(hidden){
@@ -846,12 +948,15 @@ async function browser(payload,linkWidth) {
         const pct=confident?100*site.n/b[8]:0;
         put(el.querySelector("output"),confident ? fraction.format(pct)+"%" : number(site.n)+" шт.");
         el.querySelector(".bar").hidden=!confident;
+        el.querySelector("i").style.background=dye(b[7]);
         el.querySelector("i").style.width=pct+"%";
-        const suffix=site.n ? " · с "+time(b[9]) : !c.detailed?" · без выемки":site.found===null?" · поиск":" · найдена в "+time(site.found);
-        put(el.querySelector(".subtle"),"Глубина "+metre(b[5]-b[2])+suffix);
+        const seen=site.found===null?(site.n?"Обнаружение не записано":""):"Находка "+time(site.found);
+        const start=site.n?"Выемка "+time(b[9]):"Ещё не добывали";
+        put(el.querySelector(".subtle"),[seen,start].filter(Boolean).join(" · "));
+        el.title+=" · Толщина блока "+metre(b[5]-b[2]);
       }
       const extra=current.canopy;
-      put($("sideNote"),(extra?"Петли "+extra[1]+"   ·   Активные рёбра "+extra[2]+"   ·   Усиленные "+extra[3]+"\n":"")+"Фронты "+current.b[1]+"   ·   Концы ветвей "+current.b[2]+"\n"+
+      put($("sideNote"),(extra?"Перемычки "+extra[1]+"   ·   Активные рёбра "+extra[2]+"   ·   Усиленные "+extra[3]+"\n":"")+"Фронты "+current.b[1]+"   ·   Концы ветвей "+current.b[2]+"\n"+
         "Дальняя развилка "+metre(current.b[5])+"   ·   Потери "+number(current.a[8])+
         (current.b[7] ? "   ·   Вне разметки "+number(current.b[7]) : ""));
     }
@@ -874,19 +979,24 @@ async function browser(payload,linkWidth) {
           const item=document.createElement("button");
           item.innerHTML='<span class="num"></span><span class="kind"></span><output></output><span class="subtle"></span><span class="bar"><i></i></span>';
           put(item.querySelector(".num"),b[0]+1);
-          put(item.querySelector(".kind"),ore(b[7]));
-          item.querySelector(".num").style.background=item.querySelector("i").style.background=dye(b[7]);
+          item.disabled=true;
+          put(item.querySelector(".kind"),"Поиск");
           item.title="Приблизить залежь "+(b[0]+1);
-          item.onclick=()=>setCam((b[1]+b[4])/2,(b[3]+b[6])/2,.42*Math.min(w/(b[4]-b[1]),d/(b[6]-b[3])));
+          item.onclick=()=>pointAt(b);
           list.append(item);
         }
         $("toNet").onclick=fitNetwork;
       }
       reset();
     }
+    function pointAt(b){
+      setCam((b[1]+b[4])/2,(b[3]+b[6])/2,.42*Math.min(w/(b[4]-b[1]),d/(b[6]-b[3])));
+    }
     function gestures(c){
       const cv=c.canvas;
       const pos=e=>{const b=cv.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top];};
+      const pick=(x,z)=>c.hits.find(a=>(x>=a.l-5&&x<=a.r+5&&z>=a.u-5&&z<=a.bottom+5) ||
+        (a.label&&Math.hypot(x-a.label[0],z-a.label[1])<10));
       let drag;
       cv.addEventListener("pointerdown",e=>{
         if(e.button!==0 || !e.isPrimary)return;
@@ -896,20 +1006,29 @@ async function browser(payload,linkWidth) {
         c.hint.hidden=true;
       });
       cv.onlostpointercapture=()=>{drag=null;};
-      cv.onpointercancel=cv.onpointerup=()=>{drag=null;};
+      cv.onpointercancel=()=>{drag=null;};
+      cv.onpointerup=e=>{
+        if(drag?.id!==e.pointerId)return;
+        const saved=drag;drag=null;
+        if(saved.moved || open!==c.index || tick!==c.last)return;
+        const [x,z]=pos(e);
+        const hit=pick(x,z);
+        if(hit && Math.hypot(x-saved.x,z-saved.z)<5)pointAt(c.regions[hit.j]);
+      };
       cv.onpointerleave=()=>{c.hint.hidden=true;};
       cv.onpointermove=e=>{
         const [x,z]=pos(e),v=extent(c);
         if(drag && drag.id===e.pointerId){
+          if(!drag.moved && Math.hypot(x-drag.x,z-drag.z)<5)return;
+          drag.moved=true;
           setCam(drag.cx-(x-drag.x)/v.s,drag.cz-(z-drag.z)/v.s,cam.zoom);
           return;
         }
-        const h=c.hits.find(a=>(x>=a.l-5&&x<=a.r+5&&z>=a.u-5&&z<=a.bottom+5) ||
-          (a.label&&Math.hypot(x-a.label[0],z-a.label[1])<10));
+        const h=pick(x,z);
         if(!h){c.hint.hidden=true;return;}
         const b=c.regions[h.j], s=c.sites[h.j];
         const left=b[8]>=0 && b[8]-b[10]===b[12] && !c.f[tick].b[7] ? "   Осталось "+number(b[8]-s.n) : "";
-        put(c.hint,(h.hidden?"Ещё не обнаружена":ore(b[7]))+" · "+(h.j+1)+"\nГлубина "+metre(b[5]-b[2])+"\nСнято "+number(s.n)+left+"\nМасса "+number(s.mass)+" ед.");
+        put(c.hint,(h.hidden?"Нет отметки жилы":ore(b[7]))+" · "+(h.j+1)+"\nТолщина блока "+metre(b[5]-b[2])+"\nСнято "+number(s.n)+left+"\nМасса "+number(s.mass)+" ед.");
         c.hint.hidden=false;
         c.hint.style.left=clamp(x+14,5,v.width-c.hint.offsetWidth-5)+"px";
         c.hint.style.top=clamp(z+10,5,v.height-c.hint.offsetHeight-5)+"px";
@@ -956,6 +1075,10 @@ async function browser(payload,linkWidth) {
     $("play").onclick=play;
     $("forward").onclick=()=>jump(tick+1);
     $("back").onclick=()=>jump(tick-1);
+    $("find").onclick=()=>{
+      const times=finds();
+      if(times.length)jump(times.find(t=>t>tick)??times[0]);
+    };
     $("event").onclick=()=>{
       const times=events();
       if(times.length)jump(times.find(t=>t>tick)??times[0]);
@@ -1002,6 +1125,8 @@ async function browser(payload,linkWidth) {
       const t=p.get("tick");
       if(!/^\d{1,8}$/.test(t)||Number(t)>end)return;
       const index=p.has("veins")?cases.findIndex(c=>String(c.regions.length)===p.get("veins")):-1;
+      const m=Array.from(modes).find(button=>button.dataset.mode===p.get("mode"));
+      if(m && mode!==m.dataset.mode)m.click();
       jump(Number(t));
       expand(index);
       const at=p.get("at");

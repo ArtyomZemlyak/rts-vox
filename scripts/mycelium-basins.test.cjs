@@ -39,18 +39,30 @@ function fixture(t){
   return dir;
 }
 
-test('basin replay uses physical bridges, discovery and stock independently',t=>{
-  const c=record(fixture(t));
-  assert.equal(c.detailed,true);
+function functions(){
   const script=fs.readFileSync(path.join(__dirname,'mycelium-basins.cjs'),'utf8');
-  const seek=vm.runInNewContext('('+script.slice(script.indexOf('function seek(c,t)'),script.indexOf('function extent(c)'))+')',
-    {w:8,put:()=>{},number:String});
-  Object.assign(c,{last:-1,metrics:[],bar:{parentElement:{},style:{}}});
+  const fn=(a,b)=>vm.runInNewContext('('+script.slice(script.indexOf(a),script.indexOf(b))+')',
+    {w:8,put:(el,s)=>{el.text=String(s)},number:String,fraction:{format:String}});
+  return {
+    sights:fn('function sightings(c)','const observations=cases.map'),
+    seek:fn('function seek(c,t)','function extent(c)')
+  };
+}
+function replay(c){
+  const {sights,seek}=functions();
+  Object.assign(c,{last:-1,observed:sights(c),metrics:[{},{},{},{}],tag:{},progress:{},
+    pulse:[{},{},{},{}],bar:{parentElement:{},style:{}}});
+  return t=>seek(c,t);
+}
+
+test('basin replay uses physical bridges, discovery and stock independently',t=>{
+  const c=record(fixture(t)), move=replay(c);
+  assert.equal(c.detailed,true);
   for(const [tick,links,discovered,mined,age,band] of [
     [0,0,null,0,null,null],[1,1,1,0,1,0],[2,0,1,1,1,0],[3,0,1,1,3,1],
     [1,1,1,0,1,0],[0,0,null,0,null,null],[3,0,1,1,3,1]
   ]){
-    seek(c,tick);
+    move(tick);
     assert.deepEqual([c.bridges.size,c.sites[0].found,c.sites[0].n,c.nodes[1]?.age??null,c.nodes[2]?.band??null],
       [links,discovered,mined,age,band]);
   }
@@ -113,4 +125,98 @@ test('untagged edges are 14 bit, and incompatible widths fail closed',()=>{
     assert.throws(()=>linkWidth([{linkBits:16}]),/разрядность/);
     assert.throws(()=>linkWidth([{linkBits:null}]),/разрядность/);
   }
+});
+
+test('fronts, births and removals follow the displayed tick, including rewind',t=>{
+  const c=record(fixture(t)), move=replay(c);
+  for(const [tick,born,retired,searching,flow] of [[0,0,0,0,0],[1,2,0,1,0],[3,1,0,1,1],
+      [2,0,1,0,0],[0,0,0,0,0],[2,0,1,0,0],[3,1,0,1,1]]){
+    move(tick);
+    assert.deepEqual([c.born,c.gone.length/2,c.searching],[born,retired,searching]);
+    assert.equal(c.pulse[3].text,'Поток '+flow);
+    if(retired)assert.deepEqual(Array.from(c.gone),[3,2]);
+  }
+  // A live id relocated directly between adjacent snapshots.
+  c.f[2].n=[];
+  move(0);move(3);
+  assert.deepEqual([c.born,...c.gone],[1,3,2]);
+});
+test('a first harvest does not invent an observation, overlapping faces are ambiguous',t=>{
+  const c=record(fixture(t));
+  const {sights}=functions();
+  assert.equal(sights(c)[0].tick,1);
+  const other=c.regions[0].slice();other[0]=1;
+  assert.deepEqual(Array.from(sights({...c,regions:[...c.regions,other]})),[null,null]);
+  for(const f of c.f)f.sense=[];
+  replay(c)(3);
+  assert.equal(c.sites[0].found,null);
+  assert.equal(c.sites[0].n,1);
+  assert.equal(c.tag.text,'Отметок 0 · Добыча 1 / 1');
+});
+test('the report never substitutes a current default for a missing scent profile',t=>{
+  const dir=fixture(t);
+  assert.equal(record(dir).scent,null);
+  for(const cap of [48,144]){
+    const ron=['    colony: Some((', '        reach: 120,', '        growth: Some((',
+      '            smell: 12,','            range_limit: '+cap+',','        )),','    )),'];
+    fs.writeFileSync(path.join(dir,'source.ron'),ron.join('\r\n'));
+    assert.deepEqual(record(dir).scent,[12,Math.min(120,cap)]);
+  }
+});
+
+// Exercise the actual packaged page without an engine or graphics driver.
+test('offline comparison selects counts by hash, steps to real sightings and rewinds',async t=>{
+  const {main}=require('./mycelium-basins.cjs');
+  const input=fixture(t), root=fs.mkdtempSync(path.join(os.tmpdir(),'tiny-map-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  for(const n of [1,3,10]){
+    const dir=path.join(root,String(n));
+    fs.cpSync(input,dir,{recursive:true});
+    for(let id=1;id<n;id++){
+      const x=id%4,z=Math.floor(id/4);
+      fs.appendFileSync(path.join(dir,'basins.csv'),[id,x,1,z,x+1,2,z+1,18,1,-1,0,0,1].join(',')+'\n');
+    }
+  }
+  const file=path.join(root,'demo.html');
+  main([root,file,'3','10','1']);
+  const script=fs.readFileSync(file,'utf8').split('<script>')[1].split('</script>')[0];
+  const empty=()=>{};
+  const ids=new Map(),listeners={};
+  let refresh;
+  const ctx=new Proxy({getLineDash:()=>[]},{get:(o,k)=>o[k]??empty});
+  function element(){
+    const inner=new Map();
+    return {children:[],clientWidth:600,clientHeight:360,style:{setProperty:empty},classList:{toggle:empty},
+      parentElement:{},remove:empty,setAttribute:empty,addEventListener:empty,getContext:()=>ctx,
+      click(){this.onclick()},append(...v){this.children.push(...v)},replaceChildren(){this.children=[]},
+      querySelector(q){if(!inner.has(q))inner.set(q,element());return inner.get(q)},
+      querySelectorAll:()=>[element(),element(),element(),element()]};
+  }
+  const $=k=>{if(!ids.has(k))ids.set(k,element());return ids.get(k)};
+  const buttons=['tree','time','flow'].map(mode=>Object.assign(element(),{dataset:{mode}}));
+  const here={hash:'#tick=0&veins=10&mode=time'};
+  const sandbox={atob,URLSearchParams,Blob,Response,DecompressionStream,location:here,devicePixelRatio:1,
+    Path2D:class{moveTo(){} lineTo(){}},ResizeObserver:class{observe(){}},HTMLSelectElement:class{},
+    cancelAnimationFrame:empty,requestAnimationFrame(fn){refresh=fn;return 1},console,
+    window:{addEventListener:(name,fn)=>{listeners[name]=fn}},
+    document:{getElementById:$,createElement:element,querySelector:$,querySelectorAll:()=>buttons,addEventListener:empty}};
+  await vm.runInNewContext(script,sandbox);
+  assert.equal($('failure').hidden,true,$('failure').textContent);
+  assert.deepEqual($('deck').children.map(el=>el.hidden),[true,false,true]);
+  assert.equal($('list').children[0].disabled,true);
+  assert.match($('tick').href,/tick=0&mode=time&veins=10/);
+  $('find').onclick();refresh();
+  assert.equal($('slider').value,'1');
+  assert.equal($('list').children[0].disabled,false);
+  assert.equal($('list').children[1].disabled,true);
+  $('event').onclick();refresh();
+  assert.equal($('slider').value,'2');
+  assert.match($('list').children[0].querySelector('.subtle').textContent,/Находка 0:00,05.+Выемка 0:00,10/);
+  $('find').onclick();refresh();
+  assert.equal($('slider').value,'1');
+  listeners.keydown({code:'Digit3',target:{},preventDefault:empty});refresh();
+  assert.deepEqual($('deck').children.map(el=>el.hidden),[true,true,false]);
+  assert.match($('tick').href,/veins=1$/);
+  listeners.keydown({code:'Escape',target:{},preventDefault:empty});refresh();
+  assert.deepEqual($('deck').children.map(el=>el.hidden),[false,false,false]);
 });
