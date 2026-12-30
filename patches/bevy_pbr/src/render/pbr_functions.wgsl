@@ -121,8 +121,28 @@ fn camera_foliage_cutout(in: VertexOutput) {
     let d2 = dot(rel,rel);
     if d2 >= limit * limit { return; }
     let keep = smoothstep(.60 * limit, limit, sqrt(d2));
-    let noise = fract(52.9829189 * fract(dot(floor(in.position.xy), vec2(.06711056,.00583715))));
-    if keep <= noise { discard; }
+    if keep <= 0.0 { discard; }
+#ifdef VERTEX_UVS_A
+    // Dissolve small connected groups in the original spray chart. UVs
+    // stay attached through wind and camera motion. Screen-pixel stipple
+    // used to print a visible diagonal mesh over the nearest branch.
+    let st = vec2(dot(in.uv, vec2(67., 25.)), dot(in.uv, vec2(-21., 59.))) + vec2(0., 32.);
+    let cell = vec2<u32>(floor(st));
+    let f = fract(st);
+    let ids = vec4<u32>(cell.x + 257u * cell.y) + vec4<u32>(0u, 1u, 257u, 258u);
+    var bits = ids * 0x9e3779b9u;
+    bits = (bits ^ (bits >> vec4<u32>(16u))) * 0x7feb352du;
+    bits = (bits ^ (bits >> vec4<u32>(15u))) * 0x846ca68bu;
+    let corners = vec4<f32>(bits >> vec4<u32>(16u)) * (1.0 / 65536.0);
+    let row = mix(corners.xz, corners.yw, vec2(f.x));
+    // Bilinear values concentrate around 0.5. Restore the original radial
+    // coverage curve without sampling any atlas or using derivatives.
+    let a = smoothstep(0., 1., mix(row.x, row.y, f.y));
+    let threshold = 0.5 * (a + smoothstep(0., 1., a));
+    if keep <= threshold { discard; }
+#else
+    if keep <= 0.5 { discard; }
+#endif
 #endif
 #endif
 #endif

@@ -674,6 +674,21 @@ pbr_input.material.uv_transform = uv_transform;
         let roughness = lighting::perceptualRoughnessToRoughness(pbr_input.material.perceptual_roughness);
         specular_occlusion = saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
 #endif
+#ifdef VERTEX_UVS_A
+#ifndef MESHLET_MESH_MATERIAL_PASS
+#ifdef MAY_DISCARD
+        // Both sides of cutout trees use the outward cluster normal. GGX
+        // clamps a negative N.V to grazing, so an entire away-facing spray
+        // can acquire one continuous pale reflection. Only a fraction of
+        // the small facets in that cluster face the observer. Leave the
+        // diffuse lobes, transmission, colour and shadow normal untouched.
+        if mesh[in.instance_index].tag == 0x4c460018u {
+            let facing = smoothstep(-0.24, 0.28, dot(pbr_input.N, pbr_input.V));
+            pbr_input.material.reflectance *= mix(0.40, 1.0, facing);
+        }
+#endif
+#endif
+#endif
 #ifdef VERTEX_UVS_B
 #ifdef VERTEX_UVS_A
 #ifndef LIGHTMAP
