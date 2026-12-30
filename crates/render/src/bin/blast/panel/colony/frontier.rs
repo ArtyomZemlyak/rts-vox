@@ -93,8 +93,7 @@ impl Defense {
 // Read only the player's actual opening. A field may start with a single
 // Commander or a full expedition. Neither the map name nor a timer tells us
 // that a particular tool is present or that an automatic project has started.
-fn first_action(
-    player: Faction,
+fn replicator_action(
     ready: impl Iterator<Item = RangeUnitKind>,
     building_hub: impl FnOnce() -> bool,
 ) -> Option<&'static str> {
@@ -104,7 +103,6 @@ fn first_action(
     for kind in ready {
         match kind {
             Commander => commander = true,
-            Crawler if player == Faction::Aliens => return Some("Краулер · Ctrl+ПКМ по руде"),
             Crawler => return Some("Краулер · «Авто» для добычи"),
             GrebenStorage => hub = true,
             _ => {}
@@ -113,15 +111,209 @@ fn first_action(
     if !commander {
         return None;
     }
-    Some(if player == Faction::Aliens {
-        "Командир · Ctrl+ПКМ по руде"
-    } else if hub {
+    Some(if hub {
         "«Гребень» · «Авто» для роста"
     } else if building_hub() {
         "Защитите стройку «Гребня»"
     } else {
         "Командир · «Авто» для «Гребня»"
     })
+}
+
+// Later stages take priority regardless of unit slot order. In particular,
+// another hub or an unfinished project cannot hide a working drill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Landing {
+    NeedMass,
+    Place,
+    Site,
+    Resume,
+    Building,
+    LineFull,
+    OrderCrawler,
+    Queued,
+    Making,
+    AwaitExit,
+    InTransit,
+    Unload,
+    Ready,
+    Assigned,
+    DigOrder,
+    Cutting,
+    Hauling,
+}
+
+impl Landing {
+    fn text(self, controlled: Option<RangeUnitKind>) -> &'static str {
+        use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
+        match self {
+            Self::Place if controlled != Some(Commander) => "Командир · постройте «Гребень»",
+            Self::OrderCrawler if controlled != Some(GrebenStorage) => "Выберите «Гребень» для краулера",
+            Self::Ready if controlled != Some(Crawler) => "Выберите краулер · Ctrl+ПКМ над жилой",
+            Self::NeedMass => "Командир · нужна масса для «Гребня»",
+            Self::Place => "«Гребень» · ЛКМ на месте стройки",
+            Self::Site => "«Гребень» · площадка намечена",
+            Self::Resume => "Командир · ПКМ по стройке «Гребня»",
+            Self::Building => "Защитите стройку «Гребня»",
+            Self::LineFull => "Очередь «Гребня» заполнена",
+            Self::OrderCrawler => "«Стройка / Техника» · Краулер",
+            Self::Queued => "Краулер в очереди",
+            Self::Making => "Сборка краулера",
+            Self::AwaitExit => "Краулер готов · ждёт выпуска",
+            Self::InTransit => "Краулер · дождитесь остановки",
+            Self::Unload => "Краулер · ПКМ по «Гребню» для сдачи",
+            Self::Ready => "Ctrl+ПКМ по грунту над жилой",
+            Self::Assigned => "Краулер закреплён за участком",
+            Self::DigOrder => "Краулер · приказ на бурение",
+            Self::Cutting => "Краулер · бурение породы",
+            Self::Hauling => "Краулер · вывоз груза",
+        }
+    }
+
+    fn commander(cost: Option<u64>, available: u64) -> Option<Self> {
+        match cost {
+            None | Some(0) => None,
+            Some(price) if available < price => Some(Self::NeedMass),
+            _ => Some(Self::Place),
+        }
+    }
+
+    fn crawler(
+        order: sim_core::blast::battle::Order,
+        hauling: bool,
+        cutting: bool,
+        assigned: bool,
+        full: bool,
+    ) -> Self {
+        use sim_core::blast::battle::Order;
+        if hauling {
+            Self::Hauling
+        } else if cutting {
+            Self::Cutting
+        } else if assigned {
+            Self::Assigned
+        } else if full {
+            Self::Unload
+        } else if matches!(order, Order::Dig(_)) {
+            Self::DigOrder
+        } else if matches!(order, Order::Pilot { .. } | Order::Move) {
+            Self::InTransit
+        } else {
+            Self::Ready
+        }
+    }
+
+    fn production(progress: Option<(u32, u32, u64, u64)>) -> Self {
+        match progress {
+            Some((done, total, paid, price))
+                if total > 0 && done >= total && price > 0 && paid >= price => Self::AwaitExit,
+            Some((done, _, paid, _)) if done > 0 || paid > 0 => Self::Making,
+            _ => Self::Queued,
+        }
+    }
+}
+
+fn visitor_action(sim: &sim_core::blast::BlastRange, controlled: Option<usize>) -> Option<&'static str> {
+    use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
+    use sim_core::blast::battle::Order;
+
+    if sim.battle.phase != Phase::Fighting {
+        return None;
+    }
+
+    let economy = sim.mining()?.data();
+    let site = sim.construction_progress_views().find(|s| s.allied && s.kind == GrebenStorage);
+    let mut stage = site.as_ref().map(|_| Landing::Site);
+    let mut commander = None;
+    let mut hub = false;
+    let mut full_crawler = false;
+    let mut selected = None;
+    for (id, unit) in sim.units.iter().enumerate() {
+        if !unit.status.alive || !sim.allied(id) {
+            continue;
+        }
+        let Some(order) = sim.battle.actors.get(id).map(|a| a.order) else {
+            continue;
+        };
+        if unit.kind == Commander && sim.commander_tool_tip(id).is_some() {
+            if let Some(s) = &site {
+                if order == Order::Build(s.id) {
+                    stage = stage.max(Some(Landing::Building));
+                } else if s.unit.is_some() && sim.can_commander_build(id, s.id) {
+                    stage = stage.max(Some(Landing::Resume));
+                }
+            }
+            if Some(id) == controlled {
+                selected = Some(Commander);
+                commander = Some(id);
+            } else {
+                commander.get_or_insert(id);
+            }
+        } else if unit.kind == Crawler
+            && economy.digs(Crawler)
+            && unit.status.engine
+            && unit.crawler_tool_intact()
+            && !sim.unit_under_construction(id)
+            && !sim.is_rail_bound(id)
+        {
+            let Some((held, capacity)) = sim.tank_fill(id).filter(|&(_, cap)| cap > 0) else {
+                continue;
+            };
+            let job = Landing::crawler(
+                order,
+                sim.hauling(id),
+                sim.crawler_bore_cutting(id),
+                sim.unit_mining_region(id).is_some(),
+                held >= capacity,
+            );
+            if Some(id) == controlled && job == Landing::Ready {
+                selected = Some(Crawler);
+            }
+            if job == Landing::Unload {
+                full_crawler = true;
+            } else {
+                stage = stage.max(Some(job));
+            }
+        } else if economy.produces(unit.kind, Crawler) && !sim.unit_under_construction(id) {
+            hub |= unit.kind == GrebenStorage;
+            if sim.production_front(id) == Some(Crawler) {
+                stage = stage.max(Some(Landing::production(sim.production_progress(id))));
+                continue;
+            }
+            let queue = sim.production_queue(id).unwrap_or_default();
+            if queue.contains(&Crawler) {
+                stage = stage.max(Some(Landing::Queued));
+            } else if unit.kind == GrebenStorage {
+                if economy.production.as_ref().is_some_and(|p| queue.len() >= p.queue as usize) {
+                    stage = stage.max(Some(Landing::LineFull));
+                } else if sim.production_quote(id, Crawler)
+                    .is_some_and(|(cost, ticks, _)| cost > 0 && ticks > 0)
+                {
+                    if Some(id) == controlled {
+                        selected = Some(GrebenStorage);
+                    }
+                    stage = stage.max(Some(Landing::OrderCrawler));
+                }
+            }
+        }
+    }
+    if hub && full_crawler {
+        stage = stage.max(Some(Landing::Unload));
+    }
+    if hub && stage.is_none() {
+        return None; // no valid crawler quote, do not propose another hub
+    }
+    stage
+        .or_else(|| {
+            if !economy.produces(GrebenStorage, Crawler) {
+                return None;
+            }
+            Landing::commander(
+                sim.construction_cost(GrebenStorage),
+                sim.commander_accessible_matter(commander?),
+            )
+        })
+        .map(|job| job.text(selected))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,11 +347,15 @@ impl Frame {
         }
     }
 
-    fn with_opening(mut self, scene: &Scene) -> Self {
+    fn with_opening(mut self, scene: &Scene, controlled: Option<usize>) -> Self {
         let sim = &scene.sim;
         if self.outcome.is_some() || self.ore[0] != 0 || self.seconds <= 60
             || own_colony(self.rules) || sim.battle.autonomous
         {
+            return self;
+        }
+        if self.rules.player == Faction::Aliens {
+            self.opening = visitor_action(sim, controlled);
             return self;
         }
         let ready = sim.units.iter().enumerate().filter_map(|(id, unit)| {
@@ -176,7 +372,7 @@ impl Frame {
                 _ => None,
             }
         });
-        self.opening = first_action(self.rules.player, ready, || {
+        self.opening = replicator_action(ready, || {
             sim.construction_progress_views().any(|s| s.allied && s.kind == RangeUnitKind::GrebenStorage)
         });
         self
@@ -474,6 +670,7 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, base: &TextFont, da
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Instrument<'w, 's> {
     scene: Option<Res<'w, Scene>>,
+    workshop: Option<Res<'w, Workshop>>,
     nodes: Query<'w, 's, (&'static Part, &'static mut Node), Without<Slot>>,
     labels:
         Query<'w, 's, (&'static Label, &'static mut Text, &'static mut TextColor), Without<Field>>,
@@ -511,7 +708,7 @@ impl Instrument<'_, '_> {
             let height = layout(viewport, top, scanning, own_colony(rules))?;
             let mut frame = Frame::read(rules, p, paused).with_root_loss(root_lost).with_damage(damaged);
             if let Some(scene) = self.scene.as_deref().filter(|_| height == FULL) {
-                frame = frame.with_opening(scene);
+                frame = frame.with_opening(scene, self.workshop.as_deref().and_then(|w| w.controlled));
             }
             Some((frame, height))
         });
@@ -582,25 +779,61 @@ mod tests {
     #[test]
     fn frontier_first_action_follows_available_machines_and_construction() {
         use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
-        for side in [Faction::Terrans, Faction::Cybers, Faction::Aliens] {
-            let prompt = |units: &[RangeUnitKind], building| {
-                first_action(side, units.iter().copied(), || building).unwrap()
-            };
-            if side == Faction::Aliens {
-                assert_eq!(prompt(&[Commander], false), "Командир · Ctrl+ПКМ по руде");
-            } else {
-                assert!(prompt(&[Commander], false).contains("«Авто»"));
-                assert!(prompt(&[Commander], true).contains("стройку"));
-            }
-            let hub = prompt(&[Commander, GrebenStorage], false);
-            let drill = prompt(&[Commander, GrebenStorage, Crawler], false);
-            if side == Faction::Aliens {
-                assert_eq!(hub, "Командир · Ctrl+ПКМ по руде");
-                assert_eq!(drill, "Краулер · Ctrl+ПКМ по руде");
-            } else {
-                assert!(hub.contains("«Гребень»") && hub.contains("«Авто»"));
-                assert!(drill.contains("Краулер") && drill.contains("«Авто»"));
-            }
+        let prompt = |units: &[RangeUnitKind], building| {
+            replicator_action(units.iter().copied(), || building).unwrap()
+        };
+        assert!(prompt(&[Commander], false).contains("«Авто»"));
+        assert!(prompt(&[Commander], true).contains("стройку"));
+        let hub = prompt(&[Commander, GrebenStorage], false);
+        let drill = prompt(&[Commander, GrebenStorage, Crawler], false);
+        assert!(hub.contains("«Гребень»") && hub.contains("«Авто»"));
+        assert!(drill.contains("Краулер") && drill.contains("«Авто»"));
+    }
+
+    #[test]
+    fn frontier_alien_landing_requires_a_quote_and_respects_the_real_queue() {
+        use super::Landing::*;
+        assert_eq!(Landing::commander(None, 100), None);
+        assert_eq!(Landing::commander(Some(0), 100), None);
+        assert_eq!(Landing::commander(Some(100), 99), Some(NeedMass));
+        assert_eq!(Landing::commander(Some(100), 100), Some(Place));
+        use modding::range::RangeUnitKind::{Commander, GrebenStorage};
+        assert!(Place.text(None).contains("Командир · постройте"));
+        let place = Place.text(Some(Commander));
+        assert!(place.contains("Гребень") && place.contains("ЛКМ"));
+        assert!(Resume.text(Some(Commander)).contains("ПКМ"));
+        assert!(OrderCrawler.text(Some(Commander)).contains("Гребень"));
+        assert!(OrderCrawler.text(Some(GrebenStorage)).contains("Техника"));
+        assert_eq!(Landing::production(None), Queued);
+        assert_eq!(Landing::production(Some((0, 240, 0, 100))), Queued);
+        assert_eq!(Landing::production(Some((239, 240, 100, 100))), Making);
+        assert_eq!(Landing::production(Some((240, 240, 99, 100))), Making);
+        assert_eq!(Landing::production(Some((240, 240, 100, 100))), AwaitExit);
+        assert_eq!(OrderCrawler.max(LineFull), OrderCrawler);
+        assert_eq!(Queued.max(OrderCrawler), Queued);
+        assert_eq!(Site.max(Building).max(Place), Building);
+        assert_eq!(AwaitExit.max(Ready), Ready);
+    }
+
+    #[test]
+    fn frontier_alien_landing_does_not_redirect_a_working_crawler() {
+        use sim_core::blast::battle::Order;
+        use super::Landing::*;
+        let dig = Order::Dig([50, 8, 100]);
+        let state = Landing::crawler;
+        assert_eq!(state(Order::Auto, false, false, false, false), Ready);
+        assert!(Ready.text(Some(RangeUnitKind::Commander)).contains("Выберите краулер"));
+        assert!(Ready.text(Some(RangeUnitKind::Crawler)).contains("Ctrl+ПКМ по грунту"));
+        assert_eq!(state(Order::Move, false, false, false, false), InTransit);
+        assert_eq!(state(dig, false, false, false, false), DigOrder);
+        assert_eq!(state(dig, false, true, false, false), Cutting);
+        assert_eq!(state(dig, false, false, true, false), Assigned);
+        assert_eq!(state(dig, true, false, true, true), Hauling);
+        assert_eq!(state(Order::Hold, false, false, false, true), Unload);
+        for stage in [Assigned, DigOrder, Cutting, Hauling] {
+            assert_eq!(Ready.max(stage), stage);
+            assert_eq!(stage.max(Ready), stage);
+            assert!(!stage.text(Some(RangeUnitKind::Crawler)).contains("Ctrl+ПКМ"));
         }
     }
 
