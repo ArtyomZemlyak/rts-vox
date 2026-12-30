@@ -103,6 +103,20 @@ pub(crate) enum HudPart {
     RosterGroupToggle,
 }
 
+fn matter_rate_label(hundredths: Option<i64>) -> String {
+    let value = hundredths.unwrap_or_default();
+    if value == 0 {
+        return "0/с".into();
+    }
+    let sign = if value < 0 { '−' } else { '+' };
+    let n = value.unsigned_abs();
+    if n < 100 {
+        format!("{sign}0,{n:02}/с")
+    } else {
+        format!("{sign}{}/с", n / 100)
+    }
+}
+
 pub const ROSTER_PAGE_SIZE: usize = 8;
 pub fn roster_page_size(window_width: f32) -> usize {
     if window_width < 1280.0 {
@@ -2702,7 +2716,7 @@ pub fn refresh(
                 } else {
                     theme::MUTED
                 }),
-                13 => Some(match scene.matter_rate_per_sec {
+                13 => Some(match scene.matter_rate_hundredths {
                     Some(r) if r > 0 => theme::CYAN,
                     Some(r) if r < 0 => theme::DANGER,
                     _ => theme::MUTED,
@@ -2818,12 +2832,7 @@ pub fn refresh(
             }
             13 => {
                 if has_mass {
-                    match scene.matter_rate_per_sec {
-                        Some(r) if r > 0 => format!("+{r}/с"),
-                        Some(r) if r < 0 => format!("−{}/с", r.unsigned_abs()),
-                        Some(_) => "0/с".into(),
-                        None => "0/с".into(),
-                    }
+                    matter_rate_label(scene.matter_rate_hundredths)
                 } else {
                     String::new()
                 }
@@ -3360,6 +3369,21 @@ pub(crate) mod tests {
         let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
         app_with_scene(sim, Workshop::new(Some(layout), false))
     }
+    #[test]
+    fn matter_rate_labels_keep_the_header_compact_and_have_a_neutral_fallback() {
+        assert_eq!(matter_rate_label(None), "0/с");
+        assert_eq!(matter_rate_label(Some(0)), "0/с");
+        assert_eq!(matter_rate_label(Some(8)), "+0,08/с");
+        assert_eq!(matter_rate_label(Some(-13)), "−0,13/с");
+        assert_eq!(matter_rate_label(Some(100)), "+1/с");
+        assert_eq!(matter_rate_label(Some(-1_200)), "−12/с");
+        for rate in -99..=99 {
+            let label = matter_rate_label(Some(rate));
+            assert!(label.chars().count() <= "+9999/с".chars().count());
+            assert!(!label.contains(char::is_whitespace));
+        }
+    }
+
     #[test]
     fn optical_resource_rail_reads_allied_store_and_keeps_network_totals_separate() {
         let mut app = optical_app();
@@ -4847,7 +4871,7 @@ pub(crate) mod tests {
             .insert_resource(UiSnapshot {
                 view: Some(view),
                 matter_total: None,
-                matter_rate_per_sec: None,
+                matter_rate_hundredths: None,
                 energy_total: (0, 0),
                 ..default()
             })
@@ -4898,7 +4922,7 @@ pub(crate) mod tests {
             let mut snap = ui.world_mut().resource_mut::<UiSnapshot>();
             snap.matter_total = Some((98_000_000, 100_000_000));
             snap.matter_breakdown = Some((75_000_000, 75_000_000, 23_000_000, 25_000_000, 12_000_000));
-            snap.matter_rate_per_sec = Some(24);
+            snap.matter_rate_hundredths = Some(2_400);
             snap.energy_total = (100_000, 220_000);
         }
         for (part, mut rel) in ui
@@ -4942,6 +4966,22 @@ pub(crate) mod tests {
                 assert!(t.0.starts_with('−'), "deficit must show negative net rate: {}", t.0);
                 assert_eq!(col.0, theme::DANGER);
             }
+        }
+        for (rate, label, ink) in [
+            (Some(8), "+0,08/с", theme::CYAN),
+            (Some(-13), "−0,13/с", theme::DANGER),
+            (None, "0/с", theme::MUTED),
+        ] {
+            ui.world_mut().resource_mut::<UiSnapshot>().matter_rate_hundredths = rate;
+            ui.update();
+            let (_, text, color) = ui
+                .world_mut()
+                .query::<(&HudText, &Text, &TextColor)>()
+                .iter(ui.world())
+                .find(|(id, _, _)| id.0 == 13)
+                .unwrap();
+            assert_eq!(text.0, label);
+            assert_eq!(color.0, ink);
         }
         let mut mass_amber = 0usize;
         let mut energy_danger = 0usize;

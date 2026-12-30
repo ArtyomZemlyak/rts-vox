@@ -25,7 +25,8 @@ pub(super) struct UiSnapshot {
     pub matter_total: Option<(u64, u64)>,
     /// `(store_held, store_cap, cmd_held, cmd_cap, crawler_raw_held)` for HUD Mass hover pill.
     pub matter_breakdown: Option<(u64, u64, u64, u64, u64)>,
-    pub matter_rate_per_sec: Option<i64>,
+    /// Signed hundredths of one displayed mass unit per second, for text and ink.
+    pub matter_rate_hundredths: Option<i64>,
     pub(super) matter_rate_state: Option<(u64, u32, u64, f64)>,
     pub energy_local: Vec<Option<(u64, u64)>>,
     pub(super) energy_key: Option<(u64, u32, usize)>,
@@ -34,6 +35,16 @@ pub(super) struct UiSnapshot {
 
 const DISPLAY_MASS_UNIT: f64 = 100_000.0;
 const MATTER_RATE_TAU_SECS: f64 = 2.0;
+
+// Keep the continuous EMA in state. A single 420-IU packet changes it
+// by only 0.0021 units/s. Rounding the state loses the entire income.
+fn visible_matter_rate(ema: f64) -> i64 {
+    if ema.abs() < 1.0 {
+        (ema * 100.0).round() as i64
+    } else {
+        (ema.round() as i64).saturating_mul(100)
+    }
+}
 
 pub(super) fn update_matter_rate(
     state: &mut Option<(u64, u32, u64, f64)>,
@@ -61,18 +72,15 @@ pub(super) fn update_matter_rate(
             let delta_display = (held as i128 - prev_held as i128) as f64 / DISPLAY_MASS_UNIT;
             let inst_rate = delta_display / dt_sec;
             let alpha = 1.0 - (-dt_sec / MATTER_RATE_TAU_SECS).exp();
-            let mut next_ema = ema + alpha * (inst_rate - ema);
-            if next_ema.abs() < 0.05 {
-                next_ema = 0.0;
-            }
+            let next_ema = ema + alpha * (inst_rate - ema);
             *state = Some((generation, tick, held, next_ema));
-            Some(next_ema.round() as i64)
+            Some(visible_matter_rate(next_ema))
         }
         Some((_, prev_tick, prev_held, ema)) => {
             if paused && held != prev_held {
                 *state = Some((generation, prev_tick, held, ema));
             }
-            Some(ema.round() as i64)
+            Some(visible_matter_rate(ema))
         }
     }
 }
@@ -158,7 +166,7 @@ pub(super) fn publish(
     output.matter_breakdown =
         store_pair.map(|(sh, sc)| (sh, sc, cmd_held, cmd_cap, crawler_raw));
     let matter_total = output.matter_total;
-    output.matter_rate_per_sec = update_matter_rate(
+    output.matter_rate_hundredths = update_matter_rate(
         &mut output.matter_rate_state,
         scene.generation,
         scene.sim.tick,
@@ -271,19 +279,66 @@ mod tests {
             held += 2_400_000;
             rate = update_matter_rate(&mut state, 1, sec * tps, false, Some((held, 50_000_000)));
         }
-        assert_eq!(rate, Some(24));
+        assert_eq!(rate, Some(2_400));
 
         // Steady -12/s drain (-1_200_000 raw mass per second) converges toward -12.
         for sec in 11..=24 {
             held -= 1_200_000;
             rate = update_matter_rate(&mut state, 1, sec * tps, false, Some((held, 50_000_000)));
         }
-        assert_eq!(rate, Some(-12));
+        assert_eq!(rate, Some(-1_200));
 
         // Generation reset or tick rewind zeroes the rate immediately.
         assert_eq!(
             update_matter_rate(&mut state, 2, 0, false, Some((5_000_000, 50_000_000))),
             Some(0)
         );
+    }
+
+    #[test]
+    fn matter_rate_packet_stream_survives_per_tick_sampling_and_pause() {
+        let mut state = None;
+        let mut held = 0u64;
+        let ticks = 12 * sim_core::TICKS_PER_SECOND as u32;
+        let cap = 350_000_000;
+        let mut sample = |tick, pause, held| {
+            update_matter_rate(&mut state, 1, tick, pause, Some((held, cap)))
+        };
+        assert_eq!(sample(0, false, held), Some(0));
+        for tick in 1..=ticks {
+            held += 420;
+            let _ = sample(tick, false, held);
+        }
+        // 20 packets/s at 420 IU each give 0.084 displayed units/s.
+        assert_eq!(sample(ticks, false, held), Some(8));
+        assert_eq!(sample(ticks, true, held), Some(8));
+        // A paused stock edit rebases the next delta, without a false spike.
+        held += 50_000_000;
+        assert_eq!(sample(ticks, true, held), Some(8));
+        assert_eq!(sample(ticks + 1, false, held), Some(8));
+        for tick in ticks + 2..=ticks * 2 {
+            held -= 640;
+            let _ = sample(tick, false, held);
+        }
+        assert_eq!(sample(ticks * 2, false, held), Some(-13));
+        assert_eq!(sample(ticks * 3, false, held), Some(0));
+    }
+
+    #[test]
+    fn matter_rate_no_inherited_flow_after_restart_rewind_or_absent_store() {
+        let mut state = None;
+        let mut sample = |generation, tick, held: Option<u64>| {
+            update_matter_rate(&mut state, generation, tick, false, held.map(|n| (n, 500_000)))
+        };
+        assert_eq!(sample(1, 0, Some(0)), Some(0));
+        assert_eq!(sample(1, 20, Some(20_000)), Some(8));
+        assert_eq!(sample(2, 21, Some(0)), Some(0));
+        assert_eq!(sample(2, 41, Some(20_000)), Some(8));
+        assert_eq!(sample(2, 0, Some(0)), Some(0));
+        assert_eq!(sample(2, 20, Some(20_000)), Some(8));
+        assert_eq!(sample(2, 21, None), None);
+        assert_eq!(sample(2, 22, Some(450_000)), Some(0));
+        assert_eq!(visible_matter_rate(-0.004), 0);
+        assert_eq!(visible_matter_rate(0.999), 100);
     }
 }
