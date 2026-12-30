@@ -19,6 +19,7 @@ fn scene() -> RangeLayout {
     m.colony = Some(Seed {
         root: ROOT,
         reach: 42,
+        surveyed: true,
         allied: true,
         max_nodes: 160,
         search_budget: 96,

@@ -711,6 +711,11 @@ impl Assaults {
         }
     }
 
+    /// Protect physical tethers during the colony's leaf-pruning phase.
+    pub(super) fn anchors(&self) -> Vec<u32> {
+        self.active.iter().filter_map(|a| a.anchor_node.map(|i| i as u32)).collect()
+    }
+
     pub(super) fn configure(&mut self, step_ticks: u16, seize_ticks: u16) {
         self.step_ticks = step_ticks;
         self.seize_ticks = seize_ticks;

@@ -19,6 +19,10 @@ pub struct Seed {
     /// First free cell above a solid surface.
     pub root: [i32; 3],
     pub reach: u32,
+    /// Diagnostic layouts can start with a completed survey. Ordinary
+    /// colonies must discover their own veins, including on older maps.
+    #[serde(default, skip_serializing_if = "unexplored")]
+    pub surveyed: bool,
     pub allied: bool,
     pub max_nodes: u32,
     pub search_budget: u32,
@@ -31,6 +35,41 @@ pub struct Seed {
     pub attack: Attack,
     pub step_ticks: u16,
     pub seize_ticks: u16,
+}
+
+fn unexplored(surveyed: &bool) -> bool {
+    !*surveyed
+}
+
+/// Tuning shared by every unsurveyed layout. Distances in world cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Growth {
+    pub smell: u16,
+    pub range_limit: u16,
+    pub fork_interval: u16,
+    pub frond: u16,
+    pub idle_ticks: u16,
+    pub side_stride: u16,
+}
+
+impl Growth {
+    pub fn stock() -> Self {
+        let g: Self = ron::from_str(include_str!("../../../data/range-mycelium-growth.ron"))
+            .expect("mycelium growth settings");
+        assert!(g.valid());
+        g
+    }
+
+    pub fn valid(self) -> bool {
+        let g = self;
+        (1..=64).contains(&g.smell)
+            && (g.smell..=256).contains(&g.range_limit)
+            && (4..=128).contains(&g.fork_interval)
+            && (4..=128).contains(&g.frond)
+            && g.idle_ticks > 0
+            && (2..=16).contains(&g.side_stride)
+    }
 }
 
 /// Choose a reproducible resource layout before spawning any colony. N is

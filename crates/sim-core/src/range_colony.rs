@@ -60,6 +60,8 @@ pub(super) struct Colony {
     net: Network,
     pipe: ContainerId,
     faces: Vec<Cell>,
+    // Derived layout acceleration only. Never a list of known sources.
+    hints: Vec<usize>,
     scan: u32,
     mined: u64,
     pub(super) delivered: u64,
@@ -131,9 +133,7 @@ impl Colony {
         const AXIS: usize = MAX_FACES.isqrt();
         let width = grid(seed).div_ceil(AXIS as u32);
         let bin = |at: Cell| {
-            let axis = |i: usize| {
-                (at[i] + seed.reach as i32 - seed.root[i]) as u32 / width
-            };
+            let axis = |i: usize| (at[i] + seed.reach as i32 - seed.root[i]) as u32 / width;
             axis(2) as usize * AXIS + axis(0) as usize
         };
         let mut counts = [0_u16; MAX_FACES];
@@ -141,11 +141,26 @@ impl Colony {
             counts[bin(at)] += 1;
         }
         let own = counts[bin(p)];
-        if let Some((i, _)) = self.faces.iter().enumerate()
+        if let Some((i, _)) = self
+            .faces
+            .iter()
+            .enumerate()
             .filter(|&(_, &at)| counts[bin(at)] > own + 1 && !self.net.seeking(at))
             .max_by_key(|&(_, &at)| counts[bin(at)])
         {
             self.faces[i] = p;
+        }
+    }
+
+    fn index_layout(&mut self, sim: &BlastRange) {
+        if let Some(map) = sim.layout.as_ref() {
+            self.hints = map
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| mineral(b.material))
+                .map(|(i, _)| i)
+                .collect();
         }
     }
 
@@ -156,6 +171,29 @@ impl Colony {
         let Some(map) = sim.layout.as_ref() else {
             return;
         };
+        if self.net.field_reach().is_some() {
+            let sensors = self.net.sensors();
+            let len = self.hints.len();
+            for k in 0..len.min(MAX_FACES) {
+                let i = self.hints[((sim.tick as usize).wrapping_mul(MAX_FACES) + k) % len];
+                let b = &map.blocks[i];
+                // The box only accelerates a range query. Pick one visible
+                // exposed face, never a waypoint or a remote block centre.
+                let candidate = sensors
+                    .iter()
+                    .filter_map(|s| {
+                        let x = s.at[0].clamp(b.min[0], b.max[0] - 1);
+                        let z = s.at[2].clamp(b.min[2], b.max[2] - 1);
+                        let p = [x, b.max[1] - 1, z];
+                        s.contains(p).then_some(p)
+                    })
+                    .next();
+                if let Some(p) = candidate {
+                    self.consider(&sim.world, seed, p);
+                }
+            }
+            return;
+        }
         for b in &map.blocks {
             if !mineral(b.material) {
                 continue;
@@ -171,6 +209,37 @@ impl Colony {
     fn discover(&mut self, w: &World, seed: Seed) {
         self.faces.retain(|&p| face(w, seed, p));
         let n = grid(seed);
+        if self.net.field_reach().is_some() {
+            let sensors = self.net.sensors();
+            if sensors.is_empty() {
+                return;
+            }
+            // Look around moving tips as well as directly under them. This
+            // also sees generated deposits and subsequent edits absent from
+            // the authored index. The saved cursor gives every tip a turn.
+            for k in 0..32 {
+                let s = sensors[self.scan as usize % sensors.len()];
+                let width = 2 * s.radius + 1;
+                let offset = self.scan / sensors.len() as u32;
+                self.scan = (self.scan + 4099) % (n * n);
+                let [x, y, z] = s.at;
+                let p = if k % 2 == 0 {
+                    let [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][offset as usize % 4];
+                    [x + dx, y - 1, z + dz]
+                } else {
+                    let x = x + (offset % width) as i32 - s.radius as i32;
+                    let z = z + ((offset / width) % width) as i32 - s.radius as i32;
+                    if !inside(w, [x, y, z]) || !s.contains([x, y, z]) {
+                        continue;
+                    }
+                    [x, w.column_ceiling(x as u32, z as u32) as i32 - 1, z]
+                };
+                if s.contains(p) {
+                    self.consider(w, seed, p);
+                }
+            }
+            return;
+        }
         for _ in 0..32 {
             let x = seed.root[0] + (self.scan % n) as i32 - seed.reach as i32;
             let z = seed.root[2] + (self.scan / n) as i32 - seed.reach as i32;
@@ -239,6 +308,7 @@ impl Colony {
                 net,
                 pipe,
                 faces,
+                hints: Vec::new(),
                 scan,
                 mined,
                 delivered,
@@ -282,7 +352,12 @@ impl BlastRange {
         {
             return Err("colony root needs air over a solid surface".into());
         }
-        let net = Network::new(seed.root, settings(seed)).ok_or("invalid colony network")?;
+        let net = if seed.surveyed {
+            Network::new(seed.root, settings(seed))
+        } else {
+            Network::foraging(seed.root, settings(seed), seed.reach)
+        }
+        .ok_or("invalid colony network")?;
         let pipe = self
             .matter
             .economy
@@ -294,6 +369,7 @@ impl BlastRange {
             net,
             pipe,
             faces: Vec::new(),
+            hints: Vec::new(),
             scan: 0,
             mined: 0,
             delivered: 0,
@@ -301,6 +377,7 @@ impl BlastRange {
             assaults,
         });
         if init == SceneInit::Layout {
+            c.index_layout(self);
             c.exposed(self, seed);
         }
         self.colony = Some(c);
@@ -332,6 +409,9 @@ impl BlastRange {
         if c.pipe != expected.pipe
             || c.net.root() != seed.root
             || c.net.config() != settings(seed)
+            || c.net
+                .field_reach()
+                .is_some_and(|reach| seed.surveyed || reach != seed.reach)
             || c.scan >= grid(seed).pow(2)
             || c.faces
                 .iter()
@@ -361,6 +441,7 @@ impl BlastRange {
         if !c.assaults.validate(self, seed.attack, seed.allied) {
             return None;
         }
+        c.index_layout(self);
         self.colony = Some(c);
         self.publish_colony(self.tick);
         Some(())
@@ -416,9 +497,21 @@ impl BlastRange {
             .and_then(|m| m.colony)
             .expect("colony seed");
         c.discover(&self.world, seed);
+        if c.net.field_reach().is_some() {
+            c.exposed(self, seed);
+        }
         // Even below capacity a cut cell can regrow in its original slot.
         c.assaults.release_dead_anchors(&c.net);
-        c.net.grow(&self.world, &c.faces);
+        if c.net.field_reach().is_some() {
+            c.net.grow_known(
+                &self.world,
+                Some(&self.water),
+                &c.faces,
+                &c.assaults.anchors(),
+            );
+        } else {
+            c.net.grow(&self.world, &c.faces);
+        }
         c.destroy_lost_cargo(self);
         if let Some((_, amount)) = c.net.delivery() {
             let dest = self

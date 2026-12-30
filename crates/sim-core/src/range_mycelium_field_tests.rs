@@ -1,0 +1,225 @@
+//! Search and transport on the same graph, without a renderer or authored path.
+use super::super::water::Water;
+use super::*;
+use voxel::{Edit, Generator};
+const ROOT: Cell = [128, 4, 128];
+const PATCHES: [Cell; 12] = [
+    [214, 3, 128],
+    [42, 3, 128],
+    [128, 3, 42],
+    [128, 3, 214],
+    [205, 3, 172],
+    [172, 3, 205],
+    [84, 3, 205],
+    [51, 3, 172],
+    [51, 3, 84],
+    [84, 3, 51],
+    [172, 3, 51],
+    [205, 3, 84],
+];
+struct Floor(Vec<Cell>);
+impl Generator for Floor {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        if y > 3 {
+            return 0;
+        }
+        if y == 3 && self.0.contains(&[x as i32, 3, z as i32]) {
+            17
+        } else {
+            2
+        }
+    }
+}
+fn world(goals: &[Cell]) -> World {
+    World::new(256, 32, 256, 256, Box::new(Floor(goals.to_vec())))
+}
+fn network() -> Network {
+    Network::foraging(
+        ROOT,
+        Config {
+            max_nodes: 4096,
+            search_budget: 384,
+            growth_budget: 18,
+            packet_limit: 96,
+            hops_per_tick: 8,
+            reinforcement: 96,
+            decay: 1,
+        },
+        124,
+    )
+    .unwrap()
+}
+fn saved(n: &Network) -> Vec<u8> {
+    let mut b = Blob::new();
+    n.save(&mut b);
+    b.v
+}
+fn restore(n: &Network) -> Network {
+    let bytes = saved(n);
+    let mut s = Scan::new(&bytes);
+    let other = Network::load(&mut s).expect("complete exploratory frontier");
+    assert_eq!(s.left(), 0);
+    assert_eq!(&other, n);
+    other
+}
+#[test]
+fn mycelium_remote_ore_cannot_bias_the_first_fans_or_their_loops() {
+    let a = &PATCHES[..1];
+    let b = &PATCHES[1..];
+    let (wa, wb, empty) = (world(a), world(b), world(&[]));
+    let (mut left, mut right, mut third) = (network(), network(), network());
+    for _ in 0..16 {
+        left.grow(&wa, a);
+        right.grow(&wb, b);
+        third.grow(&empty, &[]);
+        assert_eq!(left, right);
+        assert_eq!(left, third);
+        assert!(left.routes.is_empty());
+        assert!(left.request().is_none());
+    }
+    let mut children = vec![0usize; left.nodes.len()];
+    for n in &left.nodes {
+        if let Some(p) = n.parent {
+            children[p as usize] += 1;
+            assert!(n.scout && n.strength == 1 && n.live && n.connected);
+        }
+    }
+    assert!(left.nodes.iter().filter(|n| n.front).count() >= 8);
+    assert!(children.iter().skip(1).filter(|&&c| c > 1).count() >= 5);
+    assert!(left.nodes.iter().map(|n| n.links.len()).sum::<usize>() > 2 * left.nodes.len());
+    let mut twin = restore(&left);
+    twin.grow(&wa, a);
+    left.grow(&wa, a);
+    assert_eq!(left, twin);
+}
+
+#[test]
+fn mycelium_local_fans_find_distinct_veins_and_only_paid_edges_thicken() {
+    for count in [1, 3, 10, 12] {
+        let mut goals = PATCHES[..count].to_vec();
+        let mut w = world(&goals);
+        let mut n = network();
+        let mut paid = 0;
+        let mut lost = 0;
+        let mut mined = 0;
+        let mut strongest = 0;
+        let mut simultaneous = 0;
+        let mut replay = None;
+        for t in 0..420 {
+            let old = n.nodes.len();
+            n.grow(&w, &goals);
+            assert!(n.nodes.len() <= old + n.cfg.growth_budget as usize);
+            if let Some(mut other) = replay.take() {
+                goals.reverse();
+                Network::grow(&mut other, &w, &goals);
+                assert_eq!(n, other);
+            }
+            if let Some(p) = n.request() {
+                let [x, y, z] = p.map(|v| v as u32);
+                assert_eq!(w.material(x, y, z), 17);
+                w.queue_edit(Edit::dig_if(x, y, z, 17));
+                w.flush();
+                assert_eq!(w.material(x, y, z), 0);
+                goals.retain(|&g| g != p);
+                assert!(n.resolve(p, 17, 420));
+                mined += 420;
+            }
+            while let Some((_, _, amount)) = n.take_stranded() {
+                lost += amount;
+            }
+            while let Some((_, amount)) = n.delivery() {
+                assert!(n.accept(amount));
+                paid += amount;
+            }
+            if t == 7 || t == 41 || t == 83 {
+                replay = Some(restore(&n));
+            }
+            let mut flow = 0;
+            for node in &n.nodes {
+                if node.flow {
+                    assert!(!node.scout && node.strength > n.cfg.reinforcement);
+                    strongest = strongest.max(node.strength);
+                    flow += 1;
+                }
+                if node.scout {
+                    assert_eq!(node.strength, 1);
+                }
+            }
+            simultaneous = simultaneous.max(flow);
+            assert_eq!(mined, paid + lost + n.cargo().map(|p| p.2).sum::<u64>());
+            if goals.is_empty() && paid == mined {
+                break;
+            }
+        }
+        assert_eq!(paid, 420 * count as u64, "missed {goals:?}, lost {lost}");
+        assert!(strongest > n.cfg.reinforcement);
+        if count > 1 {
+            assert!(simultaneous > n.cfg.hops_per_tick);
+        }
+    }
+}
+
+#[test]
+fn mycelium_water_removes_a_real_crossing_and_never_mints_a_second_packet() {
+    let goal = [150, 3, 128];
+    let w = world(&[goal]);
+    let mut n = network();
+    n.cfg.hops_per_tick = 1;
+    let mut water = Water::new();
+    for _ in 0..20 {
+        n.grow_known(&w, Some(&water), &[goal], &[]);
+        if n.request().is_some() {
+            break;
+        }
+    }
+    assert!(n.resolve(goal, 17, 420));
+    let cut = [138, 4, 128];
+    assert!(water.edit_volume(cut.map(|v| v as u32), true));
+    n.grow_known(&w, Some(&water), &[], &[]);
+    assert!(n.nodes.iter().all(|q| !q.live || q.at != cut));
+    let mut twin = restore(&n);
+    for _ in 0..60 {
+        n.grow_known(&w, Some(&water), &[], &[]);
+        twin.grow_known(&w, Some(&water), &[], &[]);
+        assert_eq!(n, twin);
+        if n.delivery().is_some() {
+            break;
+        }
+    }
+    assert_eq!(n.delivery(), Some((17, 420)));
+    assert!(n.accept(420));
+    assert!(n.cargo().next().is_none());
+}
+
+#[test]
+fn mycelium_idle_scouts_retract_and_reuse_slots_under_a_tight_budget() {
+    let w = world(&[]);
+    let mut n = network();
+    n.cfg.max_nodes = 160;
+    let mut reused = false;
+    for t in 0..72 {
+        let prev: Vec<_> = n.nodes.iter().map(|q| q.at).collect();
+        n.grow(&w, &[]);
+        assert!(n.nodes.len() <= 160);
+        reused |= n.nodes.iter().zip(&prev).any(|(q, p)| q.at != *p);
+        assert!(n.nodes.iter().all(|q| !q.live || q.connected));
+        if t % 9 == 0 {
+            n = restore(&n);
+        }
+    }
+    assert!(reused);
+    assert_eq!(&saved(&n)[..4], b"MYC2");
+    let mut bad = n.clone();
+    bad.field.as_mut().unwrap().leaders.push_back(field::Tip {
+        id: 0,
+        bearing: field::BEARINGS,
+        age: 0,
+        span: 248,
+        fork: 12,
+        depth: 0,
+    });
+    assert!(Network::load(&mut Scan::new(&saved(&bad))).is_none());
+    let classic = Network::new(ROOT, n.config()).unwrap();
+    assert_eq!(&saved(&classic)[..4], b"MYC1");
+    restore(&classic);
+}

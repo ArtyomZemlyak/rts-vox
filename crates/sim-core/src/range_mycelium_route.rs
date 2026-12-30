@@ -118,7 +118,22 @@ impl Route {
 
     // A different front may restore the same point or fill the last
     // fresh slot. Keep the derived frontier identical to a reload.
-    fn readmit(&mut self, net: &Network) {
+    pub(super) fn reindex(&mut self, nodes: &[Node], index: &BTreeMap<Cell, Id>, limit: u32) {
+        if nodes.len() == limit as usize || self.open.is_empty() {
+            return;
+        }
+        self.open.retain(|&entry| {
+            let p = key(entry.2);
+            if index.get(&p).is_some_and(|&i| !nodes[i as usize].live) {
+                self.deferred.insert(entry);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn readmit(&mut self, net: &Network) {
         if self.deferred.is_empty() {
             return;
         }
@@ -146,7 +161,7 @@ impl Route {
 
     fn expand(
         &mut self,
-        w: &World,
+        w: Surface<'_>,
         net: &Network,
         budget: &mut u32,
         slots: &Vacancies,
@@ -154,7 +169,8 @@ impl Route {
         let start = net.nodes[self.tip as usize].at;
         while *budget != 0 && self.path.is_empty() {
             *budget -= 1;
-            let Some((_, _, k)) = self.open.pop_first().or_else(|| self.deferred.pop_first()) else {
+            let Some((_, _, k)) = self.open.pop_first().or_else(|| self.deferred.pop_first())
+            else {
                 return false;
             };
             let at = key(k);
@@ -164,7 +180,7 @@ impl Route {
                 .expect("open cell must be discovered");
             mark.open = false;
             let cost = mark.cost;
-            if !supported(w, at) {
+            if !w.supported(at) {
                 continue;
             }
             if self.reached(at) {
@@ -181,7 +197,7 @@ impl Route {
             for [dx, dz] in NEIGHBOURS {
                 for dy in [0, -1, 1] {
                     let p = [at[0] + dx, at[1] + dy, at[2] + dz];
-                    if !supported(w, p) || !clear(w, at, p) {
+                    if !w.supported(p) || !w.clear(at, p) {
                         continue;
                     }
                     let dead = net.dead_at(p);
@@ -220,7 +236,7 @@ impl Route {
 
     fn extend(
         &mut self,
-        w: &World,
+        w: Surface<'_>,
         net: &mut Network,
         budget: &mut u32,
         slots: &mut Vacancies,
@@ -231,7 +247,7 @@ impl Route {
             };
             *budget -= 1;
             let at = net.nodes[self.tip as usize].at;
-            if !adjacent(at, p) || !supported(w, p) || !clear(w, at, p) {
+            if !adjacent(at, p) || !w.supported(p) || !w.clear(at, p) {
                 return false;
             }
             let previous = net.index.get(&p).copied();
@@ -251,7 +267,9 @@ impl Route {
                 // drain. Do not send cargo through it on the repair tick.
                 if previous.is_some() {
                     let [x, y, z] = p.map(|v| v as u32);
-                    if w.has_pending_edit_at(x, y, z) || w.has_pending_edit_at(x, y - 1, z) {
+                    if w.world.has_pending_edit_at(x, y, z)
+                        || w.world.has_pending_edit_at(x, y - 1, z)
+                    {
                         return false;
                     }
                 }
@@ -271,7 +289,10 @@ impl Route {
 
 impl Network {
     pub(super) fn dead_at(&self, p: Cell) -> Option<Id> {
-        self.index.get(&p).copied().filter(|&id| !self.nodes[id as usize].live)
+        self.index
+            .get(&p)
+            .copied()
+            .filter(|&id| !self.nodes[id as usize].live)
     }
 
     fn begin(&self, goal: Cell, rescue: bool) -> Route {
@@ -291,11 +312,14 @@ impl Network {
         for &p in goals {
             if self.collector(p).is_none() {
                 missing.insert(p);
-            } else if sites.contended() {
+            } else if sites.contended() || self.field.is_some() {
                 fed.insert(sites.area(p));
             }
         }
-        if let Some(last) = self.last_source.filter(|_| sites.contended()) {
+        if let Some(last) = self
+            .last_source
+            .filter(|_| sites.contended() || self.field.is_some())
+        {
             fed.insert(sites.area(last));
         }
         let stranded: BTreeSet<_> = self
@@ -341,8 +365,11 @@ impl Network {
                     .min()
                     .unwrap_or(0);
                 let area = sites.area(p);
-                let busy = sites.contended()
-                    && self.routes.iter().any(|r| !r.rescue && sites.area(r.goal) == area);
+                let busy = (sites.contended() || self.field.is_some())
+                    && self
+                        .routes
+                        .iter()
+                        .any(|r| !r.rescue && sites.area(r.goal) == area);
                 let cost = distance(self.root(), p);
                 // An uncovered area beats the second face of a working
                 // deposit. begin() attaches to the nearest connected node,
@@ -351,17 +378,29 @@ impl Network {
             }) else {
                 break;
             };
+            // One local search per deposit leaves the rest of the budget
+            // free for new fans. Successive cuts reveal their own neighbours.
+            if self.field.is_some()
+                && self
+                    .routes
+                    .iter()
+                    .any(|r| !r.rescue && sites.area(r.goal) == sites.area(goal))
+            {
+                break;
+            }
             self.routes.push(self.begin(goal, false));
         }
     }
 
     pub(super) fn advance(
         &mut self,
-        w: &World,
+        w: Surface<'_>,
         goals: &[Cell],
         sites: &Sites,
         slots: &mut Vacancies,
-    ) {
+        search_limit: u32,
+        growth_limit: u32,
+    ) -> (u32, u32) {
         // At capacity a new branch must not spend the only available slot
         // while a packet's return route is still being searched.
         let rescue = slots.available()
@@ -372,12 +411,12 @@ impl Network {
         self.choose(if rescue { &[] } else { goals }, sites);
         let mut routes = std::mem::take(&mut self.routes);
         if routes.is_empty() {
-            return;
+            return (0, 0);
         }
         let count = routes.len();
         routes.rotate_left(self.turn as usize % count);
-        let mut search = self.cfg.search_budget;
-        let mut growth = self.cfg.growth_budget;
+        let mut search = search_limit;
+        let mut growth = growth_limit;
         for (i, mut route) in routes.into_iter().enumerate() {
             let left = (count - i) as u32;
             let quota = search.div_ceil(left);
@@ -413,5 +452,6 @@ impl Network {
             self.routes = kept;
         }
         self.routes.sort_unstable_by_key(|r| key(r.goal));
+        (search_limit - search, growth_limit - growth)
     }
 }

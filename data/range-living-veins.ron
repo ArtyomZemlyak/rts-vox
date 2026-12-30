@@ -9,7 +9,7 @@
     clear_min:(48,48), clear_max:(2384,1488),
     colony:Some((
         root:(928,112,792), reach:752, allied:true,
-        max_nodes:6144, search_budget:1152, growth_budget:9,
+        max_nodes:6144, search_budget:1152, growth_budget:20,
         packet_limit:128, hops_per_tick:8, reinforcement:96, decay:1,
         attack:Seize, step_ticks:3, seize_ticks:36,
     )),

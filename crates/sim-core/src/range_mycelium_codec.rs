@@ -1,7 +1,13 @@
 //! Self-contained versioned stream. The host saves this alongside its world,
 //! dig reservations and ledger. Never reconstruct the frontier from wall time.
+use super::field::{Tip, BEARINGS, LATERALS, LEADERS};
 use super::route::{Mark, MAX_VISITED};
 use super::*;
+use fx::rng::Rng;
+use modding::range_colony::Growth;
+
+const SURVEYED: u32 = u32::from_le_bytes(*b"MYC1");
+const FORAGING: u32 = u32::from_le_bytes(*b"MYC2");
 
 fn put(b: &mut Blob, p: Cell) {
     for a in p {
@@ -29,7 +35,11 @@ fn count(s: &mut Scan<'_>, limit: usize) -> Option<usize> {
 
 impl Network {
     pub fn save(&self, b: &mut Blob) {
-        b.u32(u32::from_le_bytes(*b"MYC1"));
+        b.u32(if self.field.is_some() {
+            FORAGING
+        } else {
+            SURVEYED
+        });
         let c = self.cfg;
         for a in [
             c.max_nodes,
@@ -52,6 +62,10 @@ impl Network {
                 b.bool(flag);
             }
             b.u32s(&n.links);
+            if self.field.is_some() {
+                b.bool(n.scout);
+                b.u16(n.idle);
+            }
         }
         b.bool(self.last_source.is_some());
         if let Some(p) = self.last_source {
@@ -94,12 +108,44 @@ impl Network {
                 b.bool(m.open);
             }
         }
+        if let Some(f) = &self.field {
+            b.u32(f.reach);
+            let t = f.tuning;
+            for v in [
+                t.smell,
+                t.range_limit,
+                t.fork_interval,
+                t.frond,
+                t.idle_ticks,
+                t.side_stride,
+            ] {
+                b.u16(v);
+            }
+            b.u32(f.steps);
+            b.u32(f.sweep);
+            let (state, inc) = f.rng.state();
+            b.u64(state);
+            b.u64(inc);
+            for q in [&f.leaders, &f.laterals] {
+                b.u32(q.len() as u32);
+                for t in q {
+                    b.u32(t.id);
+                    b.u8(t.bearing);
+                    b.u16(t.age);
+                    b.u16(t.span);
+                    b.u16(t.fork);
+                    b.u8(t.depth);
+                }
+            }
+        }
     }
 
     pub fn load(s: &mut Scan<'_>) -> Option<Self> {
-        if s.u32() != u32::from_le_bytes(*b"MYC1") {
-            return None;
-        }
+        let exploring = match s.u32() {
+            FORAGING => true,
+            SURVEYED => false,
+            _ => return None,
+        };
         let cfg = Config {
             max_nodes: s.u32(),
             search_budget: s.u32(),
@@ -140,7 +186,13 @@ impl Network {
                 }
                 links.push(id);
             }
-            if strength == 0
+            let (scout, idle) = if exploring {
+                (bit(s)?, s.u16())
+            } else {
+                (false, 0)
+            };
+            if (scout && (strength != 1 || flow || i == 0))
+                || strength == 0
                 || (!live && (!links.is_empty() || connected))
                 || (!connected && (front || source || flow || parent.is_some()))
                 || (flow && parent.is_none())
@@ -152,6 +204,8 @@ impl Network {
                 at,
                 parent,
                 strength,
+                scout,
+                idle,
                 live,
                 connected,
                 front,
@@ -259,6 +313,69 @@ impl Network {
             fronts.insert(r.tip);
             net.routes.push(r);
         }
+        if exploring {
+            let reach = s.u32();
+            if !(4..=1024).contains(&reach) {
+                return None;
+            }
+            let tuning = Growth {
+                smell: s.u16(),
+                range_limit: s.u16(),
+                fork_interval: s.u16(),
+                frond: s.u16(),
+                idle_ticks: s.u16(),
+                side_stride: s.u16(),
+            };
+            if !tuning.valid() {
+                return None;
+            }
+            let mut f = Field::new(net.root(), reach);
+            f.tuning = tuning;
+            f.costs = costs;
+            f.steps = s.u32();
+            f.sweep = s.u32();
+            let (state, inc) = (s.u64(), s.u64());
+            if inc % 2 == 0 {
+                return None;
+            }
+            f.rng = Rng::from_state(state, inc);
+            f.leaders.clear();
+            for (q, limit, leader) in [
+                (&mut f.leaders, LEADERS, true),
+                (&mut f.laterals, LATERALS, false),
+            ] {
+                for _ in 0..count(s, limit)? {
+                    let t = Tip {
+                        id: s.u32(),
+                        bearing: s.u8(),
+                        age: s.u16(),
+                        span: s.u16(),
+                        fork: s.u16(),
+                        depth: s.u8(),
+                    };
+                    if t.bearing >= BEARINGS
+                        || t.age >= t.span
+                        || t.depth > 2
+                        || (t.depth == 0) != leader
+                        || (leader && u32::from(t.span) != 2 * reach)
+                        || (!leader && t.span > 2 * tuning.frond)
+                        || !net.nodes.get(t.id as usize)?.connected
+                    {
+                        return None;
+                    }
+                    fronts.insert(t.id);
+                    q.push_back(t);
+                }
+            }
+            let bounds = field::Sensor {
+                at: net.root(),
+                radius: reach,
+            };
+            if net.nodes.iter().any(|n| !bounds.contains(n.at)) {
+                return None;
+            }
+            net.field = Some(f);
+        }
         if net
             .nodes
             .iter()
@@ -313,7 +430,8 @@ impl Route {
                 return None;
             }
             if mark.open {
-                let defer = net.nodes.len() < net.cfg.max_nodes as usize && net.dead_at(p).is_some();
+                let defer =
+                    net.nodes.len() < net.cfg.max_nodes as usize && net.dead_at(p).is_some();
                 route.enqueue(start.at, p, mark.cost, defer);
             }
         }

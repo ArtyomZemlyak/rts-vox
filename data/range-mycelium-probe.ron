@@ -12,6 +12,7 @@
     )),
     colony:Some((
         root:(48,16,60), reach:120, allied:true,
+        surveyed:true,
         max_nodes:192, search_budget:160, growth_budget:4,
         packet_limit:4, hops_per_tick:8, reinforcement:48, decay:1,
         attack:Off, step_ticks:2, seize_ticks:24,

@@ -10,11 +10,17 @@ use voxel::World;
 #[path = "range_mycelium_route.rs"]
 mod route;
 use route::Route;
+#[path = "range_mycelium_field.rs"]
+mod field;
+use field::{Field, Surface};
 #[path = "range_mycelium_sites.rs"]
 mod sites;
 use sites::Sites;
 #[path = "range_mycelium_codec.rs"]
 mod codec;
+#[cfg(test)]
+#[path = "range_mycelium_field_tests.rs"]
+mod field_tests;
 #[cfg(test)]
 #[path = "range_mycelium_tests.rs"]
 mod tests;
@@ -65,6 +71,9 @@ pub struct Node {
     pub at: Cell,
     pub parent: Option<Id>,
     pub strength: u16,
+    /// A physical exploratory strand, never yet used for transport.
+    pub scout: bool,
+    idle: u16,
     pub live: bool,
     pub connected: bool,
     pub front: bool,
@@ -80,6 +89,8 @@ impl Node {
             at,
             parent: None,
             strength: 1,
+            scout: false,
+            idle: 0,
             live: true,
             connected: true,
             front: false,
@@ -112,6 +123,7 @@ struct Packet {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
     cfg: Config,
+    field: Option<Field>,
     nodes: Vec<Node>,
     index: BTreeMap<Cell, Id>,
     routes: Vec<Route>,
@@ -153,8 +165,8 @@ impl Vacancies {
             return slots;
         }
         slots.clear(0); // Skip leading occupied words, including the permanent root.
-        // A carrier can have died during refresh, before the host debits the
-        // loss. Keep its old address until the last packet or claim is gone.
+                        // A carrier can have died during refresh, before the host debits the
+                        // loss. Keep its old address until the last packet or claim is gone.
         for id in net
             .packets
             .iter()
@@ -246,12 +258,15 @@ fn distance(a: Cell, b: Cell) -> u32 {
 }
 
 impl Network {
+    /// Low-level network with an already surveyed list of receivers.
+    /// Use foraging() to start with no knowledge of a map.
     pub fn new(root: Cell, config: Config) -> Option<Self> {
         if !valid(root) || !config.valid() {
             return None;
         }
         Some(Self {
             cfg: config,
+            field: None,
             nodes: vec![Node::new(root)],
             index: BTreeMap::from([(root, 0)]),
             routes: Vec::new(),
@@ -373,6 +388,8 @@ impl Network {
                 let here = &mut self.nodes[packet.id as usize];
                 let Some(parent) = here.parent else { break };
                 here.flow = true;
+                here.scout = false;
+                here.idle = 0;
                 here.strength = here.strength.saturating_add(self.cfg.reinforcement);
                 packet.id = parent;
             }
@@ -404,6 +421,7 @@ impl Network {
         self.routes.clear();
         self.blocked.clear();
         self.reconnect();
+        self.restore_tips();
         true
     }
 
@@ -419,6 +437,9 @@ impl Network {
         }
         let mut costs = vec![u32::MAX; self.nodes.len()];
         if !self.nodes[0].live {
+            if let Some(field) = self.field.as_mut() {
+                field.costs.clone_from(&costs);
+            }
             return costs;
         }
         let mut queue = BTreeSet::from([(0_u32, key(self.root()), 0_u32)]);
@@ -447,17 +468,20 @@ impl Network {
                 }
             }
         }
+        if let Some(field) = self.field.as_mut() {
+            field.costs.clone_from(&costs);
+        }
         costs
     }
 
-    fn refresh(&mut self, world: &World) {
+    fn refresh(&mut self, ground: Surface<'_>) {
         let mut changed = false;
         for i in 0..self.nodes.len() {
             if !self.nodes[i].live {
                 continue;
             }
             let at = self.nodes[i].at;
-            if !supported(world, at) {
+            if !ground.supported(at) {
                 self.sever(i as Id);
                 changed = true;
                 continue;
@@ -465,7 +489,7 @@ impl Network {
             let mut k = 0;
             while k < self.nodes[i].links.len() {
                 let j = self.nodes[i].links[k] as usize;
-                if i < j && !clear(world, at, self.nodes[j].at) {
+                if i < j && !ground.clear(at, self.nodes[j].at) {
                     self.nodes[i].links.remove(k);
                     self.nodes[j].links.retain(|&id| id != i as Id);
                     changed = true;
@@ -483,10 +507,11 @@ impl Network {
             self.routes.clear();
             self.blocked.clear();
             self.reconnect();
+            self.restore_tips();
         }
     }
 
-    fn append(&mut self, world: &World, at: Cell, id: Id) {
+    fn append(&mut self, ground: Surface<'_>, at: Cell, id: Id) {
         let reuse = (id as usize) < self.nodes.len();
         if reuse {
             let old = &self.nodes[id as usize];
@@ -494,13 +519,17 @@ impl Network {
             self.index.remove(&old.at);
         }
         let mut node = Node::new(at);
-        node.strength = self.cfg.reinforcement;
+        if self.field.is_some() {
+            node.scout = true;
+        } else {
+            node.strength = self.cfg.reinforcement;
+        }
         for [dx, dz] in NEIGHBOURS {
             for dy in -1..=1 {
                 let p = [at[0] + dx, at[1] + dy, at[2] + dz];
                 if let Some(&other) = self.index.get(&p) {
                     let n = &mut self.nodes[other as usize];
-                    if n.live && clear(world, at, p) {
+                    if n.live && ground.clear(at, p) {
                         n.links.push(id);
                         if reuse {
                             // The codec requires ascending, reciprocal links.
@@ -518,6 +547,7 @@ impl Network {
             self.nodes.push(node);
         }
         self.index.insert(at, id);
+        self.link_new(id);
     }
 
     fn collector(&self, target: Cell) -> Option<Id> {
@@ -569,8 +599,36 @@ impl Network {
     /// One serial step. Supply a spatially distributed shortlist of at most
     /// 256 exposed solid cells. Material eligibility belongs to the host.
     pub fn grow(&mut self, world: &World, targets: &[Cell]) {
+        if self.field.is_some() {
+            let sensors = self.sensors();
+            let visible: Vec<_> = targets
+                .iter()
+                .take(MAX_TARGETS)
+                .copied()
+                .filter(|&p| {
+                    valid(p)
+                        && (self.seeking(p)
+                            || self.collector(p).is_some()
+                            || sensors.iter().any(|s| s.contains(p)))
+                })
+                .collect();
+            self.grow_known(world, None, &visible, &[]);
+        } else {
+            self.grow_known(world, None, targets, &[]);
+        }
+    }
+
+    /// The host has already filtered these faces by physical discovery.
+    pub(super) fn grow_known(
+        &mut self,
+        world: &World,
+        water: Option<&super::water::Water>,
+        targets: &[Cell],
+        anchors: &[Id],
+    ) {
+        let ground = Surface::new(world, water, self);
         self.offer = None;
-        self.refresh(world);
+        self.refresh(ground);
         self.waiting.retain(|&p| solid(world, p));
         if !self.nodes[0].live {
             return;
@@ -589,16 +647,46 @@ impl Network {
             .collect();
         goals.sort_unstable_by_key(|&p| key(p));
         goals.dedup();
+        if self.field.is_some() {
+            self.retire(&goals, anchors);
+        }
         let sites = Sites::new(self.root(), &goals);
         let old = self.nodes.len();
         let full = old == self.cfg.max_nodes as usize;
         let mut slots = Vacancies::for_pass(self);
         if !full || slots.available() {
-            self.advance(world, &goals, &sites, &mut slots);
+            // A minimum search and extension share stays with exploration
+            // even while an already discovered deposit keeps exposing faces.
+            let mut search = self.cfg.search_budget;
+            let mut growth = self.cfg.growth_budget;
+            let rescue = self.packets.iter().any(|p| {
+                let n = &self.nodes[p.id as usize];
+                n.live && !n.connected
+            });
+            if self.field.is_some() && !rescue {
+                let reserved = if growth == 1 {
+                    u32::from(self.turn.is_multiple_of(2))
+                } else {
+                    growth.div_ceil(2)
+                };
+                search -= reserved.min(search / 2);
+                growth -= reserved;
+            }
+            let (used_search, used_growth) =
+                self.advance(ground, &goals, &sites, &mut slots, search, growth);
+            if self.field.is_some() && !rescue {
+                self.explore(
+                    ground,
+                    &mut slots,
+                    (self.cfg.growth_budget - used_growth)
+                        .min(self.cfg.search_budget - used_search),
+                );
+            }
         }
-        if self.nodes.len() != old || slots.changed {
+        if self.field.is_none() && (self.nodes.len() != old || slots.changed) {
             self.reconnect();
         }
+        self.restore_tips();
         for route in &self.routes {
             self.nodes[route.tip as usize].front = true;
         }

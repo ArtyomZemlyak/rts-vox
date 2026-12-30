@@ -1,0 +1,8 @@
+// Local detection radius starts at smell and grows with distance actually
+// explored. All lengths are in decimetres. One in side_stride advances
+// goes to a secondary or tertiary tip while there are tips of both kinds.
+(
+    smell: 12, range_limit: 144,
+    fork_interval: 15, frond: 19,
+    idle_ticks: 104, side_stride: 3,
+)
