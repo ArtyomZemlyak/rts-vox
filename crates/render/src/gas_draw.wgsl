@@ -3482,6 +3482,60 @@ fn evaluate_terrain_pom(
     return TerrainPom(pom_pos,self_shadow,cavity_ao);
 }
 
+// Only the winning ore hit owns this finish. Three oblique joint sets
+// share a folded bed through the top, cut walls and underside (world dm).
+fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,height:f32)->TerrainPbr {
+    let uv=pos.xz+pos.y*vec2(.37,-.61);
+    let fold=(noise2_grad(uv*.058).x-.5)*octave_fade(.071,fp);
+    let chip=(noise2_grad(uv*.235+vec2(7.8,3.2)).x-.5)*octave_fade(.29,fp);
+    let planes=mat3x3(vec3(.048,.079,-.036),vec3(.054,-.024,.091),vec3(-.148,.116,.127));
+    let phase=pos*planes+fold*vec3(.51,-.68,.83)+chip*vec3(.09,.13,-.28);
+    let u=fract(phase)-.5;
+    // Integrate the narrow joints over the pixel, round both changes of
+    // slope and lose fine chips first. fp includes grazing foreshortening.
+    let pitch=fp*vec3(.115,.136,.286);
+    let fade=vec3(1.)-smoothstep(vec3(.16),vec3(.50),pitch);
+    let radius=clamp(.5*pitch,vec3(.009),vec3(.245));
+    let gap=.5-abs(u);
+    let width=vec3(.043,.026,.031);
+    let cracks=fade*(1.-smoothstep(width-radius,width+radius,gap))*min(vec3(1.),width/radius);
+    let joint=max(cracks.x,max(cracks.y*.87,cracks.z*.65));
+    let facet=fade*sign(u)*smoothstep(vec3(0.),radius,min(gap,abs(u)));
+    let slope=planes*(facet*vec3(5.6,3.1,.90));
+    let lamina=(.5-2.*abs(u.x))*fade.x;
+    let grade=saturate(.47+.84*lamina+.52*fold+.43*chip+.32*(height-.5));
+    let fresh=smoothstep(.34,.98,grade)*(1.-joint);
+
+    // A ragged collar of host soil on the INSIDE of the mineral. Never
+    // substitute a neighbour's material or cover newly excavated air.
+    var rim=0.;
+    if n.y>.60 && fp<6. {
+        var step_xz=vec2(3.4+3.6*fold+1.9*chip,1.6*fold);
+        for(var k=0u;k<4u;k++) {
+            let q=vec3<i32>(floor(pos+vec3(step_xz.x,-.18,step_xz.y)));
+            let other=raw_material(q);
+            if natural_ground(other) && !ore_material(other) {rim+=.49;}
+            step_xz=vec2(-step_xz.y,step_xz.x);
+        }
+        rim*=smoothstep(.60,.91,n.y)*(1.-smoothstep(2.,6.,fp));
+    }
+    let exposure=clamp(.82+.44*fold+.30*chip+.24*lamina-rim,.16,1.);
+    // 17 -> 14 ironstone, 18 -> 9 magnetite, 19 -> 11 green schist.
+    var matrix=vec3(.118,.041,.019);
+    var vein=vec3(.438,.189,.055);
+    if code==9u {matrix=vec3(.050,.075,.099); vein=vec3(.325,.460,.552);}
+    if code==11u {matrix=vec3(.032,.079,.064); vein=vec3(.094,.365,.226);}
+    let rock=mix(matrix,vein,grade)*(.78+.44*height)*(1.-.49*joint);
+    var s=src;
+    s.albedo=mix(src.albedo,rock,exposure);
+    s.normal=safe_direction(mix(src.normal,n,.42*exposure)+(slope-n*dot(slope,n))*exposure);
+    s.roughness=mix(src.roughness,.78-.46*fresh+.10*joint,exposure);
+    s.f0=mix(src.f0,.046+select(.078,.212,code==9u)*fresh,exposure);
+    s.ao*=1.-.39*joint*exposure;
+    if code==11u {s.crevice=smoothstep(.64,.98,fresh)*.55*exposure;}
+    return s;
+}
+
 fn evaluate_terrain_pbr(
     code:u32,
     pos:vec3<f32>,
@@ -3687,44 +3741,16 @@ fn evaluate_terrain_pbr(
         film=select(0.,local.film*(1.-cover),textureNumLayers(range_ground_tex)>=16u);
     }
 
-    // Geological mineral strata PBR overlays (`17` Ferrite banded ironstone on excavated cuts/walls,
-    // `18->9` dark basalt with faceted titanium-magnetite seams, `19->11` oil-shale with fractured emerald veins).
-    // Applied after `range_ground` so quarry cuts remain crisp across both skirmish and surveyed maps.
-    if code==14u {
-        // Only a physical ferrite voxel can expose a vein. Never infer it
-        // from elevation: authored ramps and sand can also sit below grade.
-        let ov=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
-        let strata_band=smoothstep(0.22,0.82,ov.y*0.76+(1.0-height_val)*0.24);
-        let iron_rib=smoothstep(0.56,0.90,ov.x*0.72+ov.z*0.22+height_val*0.24);
-        let host=albedo*vec3(1.10,0.72,0.44)+vec3(0.022,0.011,0.006);
-        let ochre_bed=vec3(0.26,0.125,0.048)*(0.62+0.72*height_val);
-        let iron_matrix=mix(host,ochre_bed,strata_band*0.78);
-        let hematite_vein=vec3(0.42,0.21,0.085);
-        albedo=mix(albedo,mix(iron_matrix,hematite_vein,iron_rib*0.64),0.84);
-        roughness=mix(0.74,0.34,iron_rib);
-        f0=mix(0.048,0.145,iron_rib);
-        ao=clamp(ao*mix(0.86,1.04,iron_rib),0.48,1.0);
-    } else if code==9u {
-        let ov=ore_vein_mask(pos,0.34,vec2(17.4,5.2));
-        let vein=smoothstep(0.54,0.90,ov.x*0.78+height_val*0.28);
-        let glint=smoothstep(0.68,0.95,ov.x*0.55+ov.z*0.55);
-        let host=(albedo*vec3(0.86,0.94,1.06)+vec3(0.012,0.016,0.022))*(0.86+0.26*ov.y);
-        let metal_ore=mix(vec3(0.18,0.25,0.33),vec3(0.38,0.50,0.60),glint);
-        albedo=mix(host,metal_ore,clamp(vein*0.76+glint*0.20,0.0,0.92));
-        roughness=mix(0.72,0.17,max(vein*0.85,glint));
-        f0=mix(0.052,0.44,max(vein*0.82,glint));
-        ao=clamp(ao*mix(0.84,1.05,vein),0.48,1.0);
-    } else if code==11u {
-        let ov=ore_vein_mask(pos,0.30,vec2(29.8,13.6));
-        let crystal=smoothstep(0.48,0.88,ov.x*0.78+(1.0-height_val)*0.32);
-        let core=smoothstep(0.60,0.93,crystal*0.86+ov.z*0.24);
-        let shale=(albedo*vec3(0.78,0.94,0.88)+vec3(0.012,0.020,0.016))*(0.86+0.28*ov.y);
-        let emerald=mix(vec3(0.045,0.24,0.165),vec3(0.125,0.52,0.36),core);
-        albedo=mix(shale,emerald,crystal*0.84);
-        roughness=mix(0.74,0.14,crystal);
-        f0=mix(0.048,0.13,crystal);
-        crevice=core;
-        ao=clamp(ao*mix(0.84,1.05,crystal),0.48,1.0);
+    // Keep weathering on the physical ore only, before stamps and water.
+    if ore_material(code) {
+        let ore=mineral_outcrop(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice,micro_shadow,film),
+            code,pos,face_n,px_fp,height_val);
+        albedo=ore.albedo;
+        n_world=ore.normal;
+        roughness=ore.roughness;
+        f0=ore.f0;
+        ao=ore.ao;
+        crevice=ore.crevice;
     }
     albedo*=stamps.albedo_mul;
     // Keep the dry compacted tread sheen. When a wet surface drains,
