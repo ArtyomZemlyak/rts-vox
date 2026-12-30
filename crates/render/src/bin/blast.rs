@@ -3589,6 +3589,13 @@ fn drain_worker_outbox_full(
     }
 }
 
+// Catalogue images and newly streamed meshes can take several renders to
+// settle after a side change. Never leave a numbered step behind while
+// capture() is still waiting. Realtime already excludes --capture.
+fn awaiting_movie_frame(all_frames: bool, frame: u32, last_capture: u32) -> bool {
+    all_frames && frame > last_capture
+}
+
 fn advance(
     mut commands: Commands,
     mut scene: ResMut<Scene>,
@@ -3980,7 +3987,10 @@ fn advance(
     let single_step = laboratory
         .as_ref()
         .is_some_and(|l| l.active() && l.step_requested);
-    if scene.out.is_some() && scene.frame >= scene.finish {
+    if scene.out.is_some()
+        && (scene.frame >= scene.finish
+            || (!scene.paused && awaiting_movie_frame(scene.all_frames, scene.frame, scene.last_capture)))
+    {
         if let Some(w) = sim_worker.as_deref_mut() {
             drain_worker_outbox_full(
                 w,

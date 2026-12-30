@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn offline_movie_waits_for_camera_even_during_ownership_change() {
+    assert!(!awaiting_movie_frame(false, 276, 275));
+    let (mut frame, mut last) = (0, 0);
+    let mut saved = Vec::new();
+    for render in 1..=483 {
+        if !awaiting_movie_frame(true, frame, last) {
+            frame += 1;
+        }
+        if (276..279).contains(&render) {
+            assert_eq!(frame, 276);
+            continue;
+        }
+        if last != frame {
+            last = frame;
+            saved.push(frame);
+        }
+    }
+    assert_eq!(saved, (1..=480).collect::<Vec<_>>());
+}
+
 fn crater() -> (BlastRange, GasInput, Vec<usize>) {
     let mut layout =
         RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
