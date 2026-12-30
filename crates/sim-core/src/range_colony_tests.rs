@@ -612,3 +612,40 @@ fn colony_full_shortlist_does_not_starve_an_observed_contact() {
     assert_eq!(r.matter.economy.stock(0), bank + amount);
     assert!(view.cargo.is_empty());
 }
+
+#[test]
+fn colony_thin_one_probe_discovers_two_distinct_sites_and_keeps_exploring() {
+    use modding::range_colony::Growth;
+    let mut map = scene();
+    // Both first sites are within the same sensor, in separate 16 dm
+    // scheduling districts. A third is in reach but outside that sensor.
+    let piles = [[24, 15, 60], [72, 15, 60], [88, 15, 60]];
+    map.blocks = piles.map(|at| RangeBlock {
+        min: at, max: at.map(|v| v+1), material: 17,
+    }).to_vec();
+    let seed = map.colony.as_mut().unwrap();
+    seed.surveyed = false;
+    seed.growth = Some(Growth { smell: 32, range_limit: 32, ..Growth::stock() });
+    seed.search_budget = 1;
+    seed.growth_budget = 1;
+    let mut r = BlastRange::with_layout(cfg(), map).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let c = r.colony.as_ref().unwrap();
+    assert_eq!(c.faces.len(), 2);
+    assert!(piles[..2].iter().all(|p| c.faces.contains(p)));
+    assert!(!c.faces.contains(&piles[2]));
+    r.start_battle().unwrap();
+    r.step();
+    let c = r.colony.as_ref().unwrap();
+    assert!(piles[..2].iter().all(|p| c.net.seeking(*p)));
+    assert_eq!(c.net.nodes().len(), 2);
+    let mut replay = restore(&r);
+    for _ in 0..6 {
+        step_pair(&mut r, &mut replay);
+    }
+    let c = r.colony.as_ref().unwrap();
+    assert!(!c.faces.contains(&piles[2]));
+    assert!(c.net.nodes().len() >= 4);
+    assert_eq!(c.mined, 0);
+}

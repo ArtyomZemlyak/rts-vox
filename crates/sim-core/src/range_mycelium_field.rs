@@ -1400,15 +1400,7 @@ impl Network {
             }
         }
         if inserted {
-            if slots.relocate && !slots.available() {
-                self.routes.clear();
-            } else if slots.changed || self.nodes.len() == self.cfg.max_nodes as usize {
-                let mut routes = std::mem::take(&mut self.routes);
-                for route in &mut routes {
-                    route.readmit(self);
-                }
-                self.routes = routes;
-            }
+            self.finish_routes(slots);
         }
     }
 }

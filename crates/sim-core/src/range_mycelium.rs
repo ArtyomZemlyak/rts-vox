@@ -815,7 +815,13 @@ impl Network {
                 } else {
                     growth.div_ceil(2)
                 };
-                search -= reserved.min(search / 2);
+                // A single search probe cannot be split. Leave it for
+                // exploration on the same turns as a lone growth step.
+                search -= if search == 1 {
+                    u32::from(self.turn.is_multiple_of(2))
+                } else {
+                    reserved.min(search / 2)
+                };
                 growth -= reserved;
             }
             let (used_search, used_growth) =
@@ -836,6 +842,9 @@ impl Network {
                         .min(self.cfg.search_budget - used_search),
                 );
             }
+        } else {
+            // Also retire stale fronts inherited from a full old save.
+            self.routes.clear();
         }
         if self.field.is_none() && (self.nodes.len() != old || slots.changed) {
             self.reconnect();

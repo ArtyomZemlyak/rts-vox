@@ -1151,3 +1151,113 @@ fn mycelium_rate_bypasses_rescue_and_surveyed_networks() {
     assert!(n.nodes[25].connected);
     assert_eq!(n.cargo().map(|p| p.2).sum::<u64>(), 420);
 }
+
+// Real exposed mineral cells on the ordinary foraging surface. The root
+// can smell both ends of separate districts. No precomputed routes or tips.
+fn thin_network(max_nodes: u32, growth_budget: u32, search_budget: u32) -> Network {
+    let mut g = modding::range_colony::Growth::stock();
+    g.smell = 32;
+    g.range_limit = 32;
+    Network::foraging_with_growth(ROOT, Config {
+        max_nodes, growth_budget, search_budget,
+        packet_limit: 8, hops_per_tick: 4, reinforcement: 96, decay: 1,
+    }, 124, g).unwrap()
+}
+
+#[test]
+fn mycelium_thin_single_steps_rotate_between_visible_live_deposits_after_reload() {
+    let goals = [[104, 3, 128], [152, 3, 128]];
+    let w = world(&goals);
+    for (growth, search, ticks) in [(1, 384, 8), (1, 1, 104), (4, 1, 12)] {
+        let mut n = thin_network(512, growth, search);
+        for &p in &goals {
+            assert_eq!(w.material(p[0] as u32, p[1] as u32, p[2] as u32), 17);
+            assert!(n.sensors().iter().any(|s| s.contains(p)));
+        }
+        let sites = Sites::new(ROOT, &goals);
+        assert_ne!(sites.area(goals[0]), sites.area(goals[1]));
+        n.grow(&w, &goals);
+        assert_eq!(n.routes.len(), 2);
+        assert_eq!(n.field.as_ref().unwrap().steps, 1);
+        let mut replay = restore(&n);
+        for t in 1..ticks {
+            n.grow(&w, &goals);
+            replay.grow(&w, &goals);
+            assert_eq!(n, replay);
+            if t == ticks / 2 {
+                replay = restore(&n);
+            }
+        }
+        assert_eq!(n.routes.len(), 2);
+        assert!(n.field.as_ref().unwrap().steps >= ticks / 2);
+        for route in &n.routes {
+            if growth == 1 {
+                assert!(!route.path.is_empty() && route.tip != 0, "{growth} {search} {:?}", route.goal);
+                assert!(n.nodes[route.tip as usize].front);
+            } else {
+                // With six probes shared, neither search can already have
+                // a complete 23-step path, but both have expanded.
+                assert!(route.seen.len() > 1);
+            }
+        }
+        restore(&n);
+    }
+}
+
+#[test]
+fn mycelium_thin_first_capacity_keeps_all_unfinished_routes_only_with_spare_ids() {
+    let goals = [[108, 3, 108], [148, 3, 108], [128, 3, 148]];
+    let w = world(&goals);
+    for spare in [0, 2] {
+        let mut n = thin_network(3 + spare, 6, 384);
+        let ground = Surface::new(&w, None, &n);
+        for k in 1..=spare {
+            let at = [ROOT[0] - k as i32, ROOT[1], ROOT[2]];
+            n.append(ground, at, k);
+            assert!(n.cut(at));
+        }
+        assert!(goals.iter().all(|&p| n.sensors().iter().any(|s| s.contains(p))));
+        // Three disjoint route fronts get one step each. The second
+        // reaches capacity. Its unused third peer must remain unexpanded.
+        n.grow(&w, &goals);
+        assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+        assert_eq!(n.nodes.iter().filter(|v| v.live).count(), 3);
+        if spare == 0 {
+            assert!(n.routes.is_empty());
+            assert!(n.nodes.iter().skip(1).all(|v| !v.front));
+        } else {
+            assert_eq!(n.routes.len(), 3);
+            assert_eq!(n.routes.iter().filter(|r| r.tip != 0).count(), 2);
+            assert_eq!(n.routes.iter().filter(|r| r.seen.len()==1).count(), 1);
+        }
+        let mut replay = restore(&n);
+        n.grow(&w, &goals);
+        replay.grow(&w, &goals);
+        assert_eq!(n, replay);
+        assert_eq!(n.nodes.iter().filter(|v| v.live).count(), n.cfg.max_nodes as usize);
+        assert!(n.routes.is_empty());
+        restore(&n);
+    }
+}
+
+#[test]
+fn mycelium_thin_explorer_consumes_the_final_new_or_recycled_id() {
+    let goals = [[104, 3, 128]];
+    let w = world(&goals);
+    for recycle in [false, true] {
+        let mut n = thin_network(2, 1, 2);
+        if recycle {
+            let at = [ROOT[0]-1, ROOT[1], ROOT[2]];
+            n.append(Surface::new(&w, None, &n), at, 1);
+            assert!(n.cut(at));
+        }
+        n.grow(&w, &goals);
+        assert_eq!(n.nodes.len(), 2);
+        assert!(n.nodes[1].live && n.nodes[1].scout);
+        assert!(n.routes.is_empty());
+        let mut replay = restore(&n);
+        n.grow(&w, &goals);
+        replay.grow(&w, &goals);
+        assert_eq!(n, replay);
+    }
+}

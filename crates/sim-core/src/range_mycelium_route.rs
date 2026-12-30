@@ -566,10 +566,24 @@ impl Network {
             return (spent, 0);
         }
         let count = routes.len();
-        routes.rotate_left(self.turn as usize % count);
+        // Sorted routes with an even count must not always offer the
+        // same one the only probe or step on odd turns. Count scheduled
+        // opportunities, preserving the ordinary and repair rotations.
+        let paired = self.field.is_some()
+            && self.cfg.growth_budget.min(self.cfg.search_budget) == 1
+            && count.is_multiple_of(2)
+            && !routes.iter().any(|r| r.rescue);
+        let rotation = if paired { self.turn / 2 } else { self.turn };
+        routes.rotate_left(rotation as usize % count);
         let mut search = search_limit - spent;
         let mut growth = growth_limit;
         for (i, mut route) in routes.into_iter().enumerate() {
+            // Relocation is fixed for this pass. Once the last new ID
+            // has gone, stop charging later routes for unusable work.
+            if self.nodes.len() == self.cfg.max_nodes as usize && !slots.available() {
+                self.routes.push(route);
+                continue;
+            }
             let left = (count - i) as u32;
             let quota = search.div_ceil(left);
             let mut room = quota;
@@ -586,24 +600,28 @@ impl Network {
             let mut room = quota;
             let keep = route.extend(w, self, &mut room, slots);
             growth -= quota - room;
-            if keep && (self.nodes.len() < self.cfg.max_nodes as usize || slots.available()) {
+            if keep {
                 self.routes.push(route);
             }
         }
-        // A later front may have spent the last vacancy. There is no room
-        // for earlier searches to grow, and the next cut invalidates them.
-        if slots.relocate && slots.changed && !slots.available() {
+        self.finish_routes(slots);
+        self.routes.sort_unstable_by_key(|r| key(r.goal));
+        (search_limit - search, growth_limit - growth)
+    }
+
+    // Available *next* tick differs from relocatable *now* on the
+    // first transition to capacity. Apply the same rule whoever took
+    // the last ID: a route, a scouting branch or a lateral connection.
+    pub(super) fn finish_routes(&mut self, slots: &Vacancies) {
+        let full = self.nodes.len() == self.cfg.max_nodes as usize;
+        if full && slots.first == slots.bits.len() {
             self.routes.clear();
-        } else if !slots.relocate
-            && (slots.changed || self.nodes.len() == self.cfg.max_nodes as usize)
-        {
+        } else if !slots.relocate && (slots.changed || full) {
             let mut kept = std::mem::take(&mut self.routes);
             for route in &mut kept {
                 route.readmit(self);
             }
             self.routes = kept;
         }
-        self.routes.sort_unstable_by_key(|r| key(r.goal));
-        (search_limit - search, growth_limit - growth)
     }
 }
