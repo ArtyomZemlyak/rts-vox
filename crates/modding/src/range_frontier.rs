@@ -54,6 +54,9 @@ pub struct Contest {
     pub machine_quota: u64,
     pub colony_quota: u64,
     pub seconds: u32,
+    /// Per-tool solid cutting capacity in thousandths. No limit in legacy layouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_permille: Option<u16>,
     pub terrans: Industry,
     pub cybers: Industry,
     pub fabricator: Fabricator,
@@ -63,6 +66,22 @@ impl Contest {
     pub fn stock() -> Self {
         ron::from_str(include_str!("../../../data/mineral-frontier.ron"))
             .expect("bundled mineral competition rules")
+    }
+
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// Fractional edits use the absolute tick, with no credit bank or slot priority.
+    /// Never return a spurious empty face for a working tool (rail borers go idle).
+    pub fn drill_limit(&self, nominal: u32, tick: u32) -> u32 {
+        let Some(factor) = self.drill_permille else {
+            return nominal;
+        };
+        let scaled = u64::from(nominal) * u64::from(factor);
+        let remainder = scaled % 1000;
+        let carry = (u64::from(tick) * remainder % 1000 + remainder) / 1000;
+        (scaled / 1000 + carry).max(1).min(u64::from(nominal)) as u32
     }
 
     pub fn faction(self, allied: bool) -> Faction {
@@ -124,6 +143,12 @@ impl Contest {
             }
         }
         let fab = self.fabricator;
+        if self
+            .drill_permille
+            .is_some_and(|n| !(1..=1000).contains(&n))
+        {
+            return Err("drill_permille must be in 1..=1000".into());
+        }
         if !(1..=86_400).contains(&self.seconds)
             || self.seconds.checked_mul(crate::clock::HZ).is_none()
             || [self.machine_quota, self.colony_quota]
@@ -208,6 +233,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frontier_pace_is_optional_and_preserves_legacy_ron() {
+        let old = Contest::stock();
+        assert_eq!(old.drill_permille, None);
+        let text = ron::to_string(&old).unwrap();
+        assert!(!text.contains("drill_permille"));
+        assert_eq!(Contest::from_ron(&text), Ok(old));
+        let new = Contest {
+            drill_permille: Some(40),
+            ..old
+        };
+        assert_eq!(Contest::from_ron(&ron::to_string(&new).unwrap()), Ok(new));
+    }
+
+    #[test]
+    fn frontier_pace_gives_each_tool_its_own_rate_at_any_tick() {
+        let mut rules = Contest::stock();
+        for full in [None, Some(1000)] {
+            rules.drill_permille = full;
+            assert_eq!(rules.drill_limit(u32::MAX, u32::MAX), u32::MAX);
+        }
+        for factor in [40, 65, 120, 200] {
+            rules.drill_permille = Some(factor);
+            assert_eq!(rules.drill_limit(0, u32::MAX), 0);
+            assert_eq!(rules.drill_limit(1, u32::MAX), 1);
+            for nominal in [768, 2048] {
+                let sum: u32 = (9999..10999).map(|t| rules.drill_limit(nominal, t)).sum();
+                assert_eq!(sum, nominal * u32::from(factor));
+            }
+        }
+    }
+
+    #[test]
     fn living_seats_keep_body_indices_and_facing() {
         for visitor in [Faction::Terrans, Faction::Cybers, Faction::Aliens] {
             let a = living_veins(visitor, Faction::Mycelium).unwrap();
@@ -232,6 +289,11 @@ mod tests {
         assert!(living_veins(Mycelium, Mycelium).is_err());
         let mut map = living_veins(Aliens, Mycelium).unwrap();
         let mut r = map.frontier.unwrap();
+        for bad in [0, 1001] {
+            r.drill_permille = Some(bad);
+            assert!(r.validate(&map).is_err());
+        }
+        r = map.frontier.unwrap();
         r.fabricator.energy_per_mass = 0;
         assert!(r.validate(&map).is_err());
         r = map.frontier.unwrap();

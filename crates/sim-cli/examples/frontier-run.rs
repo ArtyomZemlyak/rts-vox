@@ -23,9 +23,14 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
     Choose distinct factions. The default rival is Mycelium, or Terrans for Mycelium.
     Mycelium uses Living Veins. All other pairs use Proving Ground v2.
   --mode idle|player|auto   no local orders / tactical orders / CPU vs CPU
+  --mode captured|suppress  raid with confirmed captures, others idle / player
+  --pace RULES.ron          use Frontier rules with the selected CLI seats
   --every N                 progress interval in ticks
   --out DIR                 write native tNNNNNN.bin at start, checkpoint and finish
   --save-every N            also save every N ticks from start (requires --out, up to 120 extra saves)
+  --sector X Z              observe a sector from the local colony root toward this map point
+  --guide SET CLEAR         issue a real Base marker in that sector, then cancel with Hold
+                            requires --sector and start <= SET < checkpoint < CLEAR < stop
   --allow-long              required above ten seconds of simulated time
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
@@ -37,17 +42,22 @@ enum Mode {
     Idle,
     Player,
     Auto,
+    Captured,
+    Suppress,
 }
 
 struct Run {
     player: Faction,
     rival: Faction,
     mode: Mode,
+    pace: Option<PathBuf>,
     start: u32,
     stop: u32,
     checkpoint: u32,
     every: u32,
     save_every: Option<u32>,
+    sector: Option<[i32; 2]>,
+    guide: Option<(u32, u32)>,
     out: Option<PathBuf>,
     require_end: bool,
     expected: Option<u64>,
@@ -71,11 +81,14 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut player = Contest::stock().player;
     let mut rival = None;
     let mut mode = Mode::Idle;
+    let mut pace = None;
     let mut start = 0;
     let mut stop = None;
     let mut checkpoint = None;
     let mut every = HZ;
     let mut save_every = None;
+    let mut sector = None;
+    let mut guide = None;
     let mut out = None;
     let mut expected = None;
     let mut require_end = false;
@@ -89,11 +102,18 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         match flag.as_str() {
             "--player" => player = faction(&value()?)?,
             "--rival" => rival = Some(faction(&value()?)?),
+            "--pace" => {
+                if pace.replace(PathBuf::from(value()?)).is_some() {
+                    return Err("provide at most one --pace".into());
+                }
+            }
             "--mode" => {
                 mode = match value()?.as_str() {
                     "idle" => Mode::Idle,
                     "player" => Mode::Player,
                     "auto" => Mode::Auto,
+                    "captured" => Mode::Captured,
+                    "suppress" => Mode::Suppress,
                     s => return Err(format!("unknown mode {s}")),
                 }
             }
@@ -101,6 +121,14 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
             "--every" => every = number(&value()?)?,
             "--save-every" => save_every = Some(number(&value()?)?),
             "--checkpoint" => checkpoint = Some(number(&value()?)?),
+            "--sector" if sector.is_none() => {
+                let coord = |s: String| {
+                    s.parse::<i32>()
+                        .map_err(|_| format!("bad sector coordinate {s}"))
+                };
+                sector = Some([coord(value()?)?, coord(value()?)?]);
+            }
+            "--guide" if guide.is_none() => guide = Some((number(&value()?)?, number(&value()?)?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--require-end" => require_end = true,
             "--allow-long" => allow_long = true,
@@ -149,15 +177,36 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     if !(start..stop).contains(&checkpoint) {
         return Err("need start <= checkpoint < stop".into());
     }
+    if matches!(mode, Mode::Captured | Mode::Suppress) && player != Faction::Mycelium {
+        return Err("captured and suppress need the local mycelium faction".into());
+    }
+    if sector.is_some() && player != Faction::Mycelium {
+        return Err("--sector requires --player mycelium".into());
+    }
+    if let Some((set, clear)) = guide {
+        if sector.is_none()
+            || set < start
+            || set >= checkpoint
+            || clear <= checkpoint
+            || clear >= stop
+        {
+            return Err(
+                "--guide requires --sector and start <= SET < checkpoint < CLEAR < stop".into(),
+            );
+        }
+    }
     Ok(Run {
         player,
         rival,
         mode,
+        pace,
         start,
         stop,
         checkpoint,
         every,
         save_every,
+        sector,
+        guide,
         out,
         require_end,
         expected,
@@ -378,18 +427,53 @@ fn report(r: &BlastRange) {
     );
 }
 
+#[path = "mycelium/helm.rs"]
+mod helm;
+#[path = "mycelium/suppression.rs"]
+mod suppression;
+
+fn pace_rules(deployed: Contest, text: &str) -> Result<Contest, String> {
+    Ok(Contest {
+        player: deployed.player,
+        rival: deployed.rival,
+        ..Contest::from_ron(text)?
+    })
+}
+
 fn run(opt: Run) -> Result<(), String> {
-    let (field, map) = battle_maps::mineral_field(opt.player, opt.rival)?;
+    let (field, mut map) = battle_maps::mineral_field(opt.player, opt.rival)?;
+    if let Some(path) = &opt.pace {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let adjusted = pace_rules(map.frontier.ok_or("missing mineral contest")?, &text)?;
+        map.frontier = Some(adjusted);
+        map.validate()?;
+        println!(
+            "FRONTIER_PACE drill_permille={} seconds={} machine_quota={} colony_quota={}",
+            adjusted.drill_permille.unwrap_or(1000),
+            adjusted.seconds,
+            adjusted.machine_quota,
+            adjusted.colony_quota
+        );
+    }
     let rules = map.frontier.ok_or("missing mineral contest")?;
     if (rules.player, rules.rival) != (opt.player, opt.rival) {
         return Err("deployed faction mismatch".into());
     }
+    let seed = map.colony;
+    let size = map.size;
     let mut r = BlastRange::with_layout(fixture::config(), map)?;
     serial(&mut r)?;
     if opt.mode == Mode::Auto && !r.set_ai_vs_ai(true) {
         return Err("AI refused".into());
     }
     r.start_battle()?;
+    let sector = helm::Sector::new(&r, &opt, seed, size)?;
+    if opt.mode == Mode::Auto && opt.guide.is_some() {
+        println!("FRONTIER_GUIDE_NOTE manual_order_disables_allied_ai=true");
+    }
+    let mut before_clear = None;
+    let mut raid =
+        matches!(opt.mode, Mode::Captured | Mode::Suppress).then(suppression::Raid::default);
     if let Some(dir) = &opt.out {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -411,8 +495,29 @@ fn run(opt: Run) -> Result<(), String> {
         let done = t == opt.stop || r.battle.phase != Phase::Fighting;
         // Extra evidence files must never move the replay checkpoint or drop orders.
         let mark = opt.save_at(t, done);
-        if mark || (t >= opt.start && (t - opt.start) % opt.every == 0) {
+        let progress = mark || (t >= opt.start && (t - opt.start) % opt.every == 0);
+        if progress {
             report(&r);
+        }
+        if let Some(s) = &sector {
+            s.verify(&r)?;
+            if t == opt.start {
+                println!(
+                    "FRONTIER_SECTOR_START tick={t} hash={:016x}",
+                    r.state_hash()
+                );
+            }
+            if progress || s.command(t).is_some() {
+                s.report(&r)?;
+            }
+            if s.cancel_at(t) {
+                before_clear = Some(r.state_hash());
+            }
+            if done && s.needs_more(t) {
+                return Err(format!(
+                    "match ended before the cancellation could be checked at tick={t}"
+                ));
+            }
         }
         if mark {
             let bytes = r.snapshot();
@@ -427,11 +532,31 @@ fn run(opt: Run) -> Result<(), String> {
                 log.clear();
             }
         }
+        if let Some(policy) = raid.as_mut() {
+            policy.observe(&r);
+        }
         if done {
             break;
         }
-        if opt.mode == Mode::Player && t % HZ == 0 {
+        if let Some((id, order)) = sector.as_ref().and_then(|s| s.command(t)) {
+            if !r.battle_order(id, order, None) {
+                return Err(format!("tick={t} rejected colony order={order:?}"));
+            }
+            println!("FRONTIER_ORDER tick={t} actor={id} order={order:?}");
+            log.push((t, id, order));
+            count += 1;
+        }
+        if let Some(policy) = raid.as_mut() {
+            for (id, order) in policy.issue(&mut r)? {
+                log.push((t, id, order));
+                count += 1;
+            }
+        }
+        if matches!(opt.mode, Mode::Player | Mode::Suppress) && t % HZ == 0 {
             for (id, order) in orders(&r, rules) {
+                if raid.as_ref().is_some_and(|policy| policy.owns(id)) {
+                    continue;
+                }
                 if !r.battle_order(id, order, None) {
                     return Err(format!("tick={t} rejected={order:?}"));
                 }
@@ -442,7 +567,13 @@ fn run(opt: Run) -> Result<(), String> {
                 count += 1;
             }
         }
+        if let Some(policy) = &raid {
+            policy.verify_orders(&r)?;
+        }
         r.step();
+    }
+    if let Some(policy) = &raid {
+        policy.report()?;
     }
     let end = r.tick;
     let hash = r.state_hash();
@@ -459,6 +590,14 @@ fn run(opt: Run) -> Result<(), String> {
     let mut commands = log.into_iter().peekable();
     for t in start..=end {
         verify(&replay, t, rules)?;
+        if let Some(s) = &sector {
+            s.verify(&replay)?;
+            if s.cancel_at(t) && Some(replay.state_hash()) != before_clear {
+                return Err(format!(
+                    "guided interval diverged before cancellation at {t}"
+                ));
+            }
+        }
         if t == end {
             break;
         }
@@ -479,6 +618,10 @@ fn run(opt: Run) -> Result<(), String> {
             replay.state_hash(),
             opt.expected
         ));
+    }
+    if let Some((set, clear)) = opt.guide {
+        let resumed = before_clear.ok_or("missing pre-cancellation hash")?;
+        println!("FRONTIER_GUIDE set={set} restored={start} before_clear={resumed:016x} clear={clear} verified_until={end} marker=off");
     }
     if opt.require_end && outcome.is_none() {
         return Err(format!("tick={end} battle unfinished"));
@@ -510,6 +653,51 @@ mod tests {
 
     fn parse(words: &[&str]) -> Result<Run, String> {
         options(words.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn frontier_pace_keeps_the_actual_seats_and_accepts_legacy_rules() {
+        let cmd = [
+            "--pace", "ab.ron", "--mode", "suppress", "--player", "mycelium", "--rival", "cybers",
+        ];
+        let opt = parse(&cmd).unwrap();
+        assert_eq!(opt.pace, Some(PathBuf::from("ab.ron")));
+        assert!(parse(&["--pace"]).is_err());
+        assert!(parse(&["--pace", "a", "--pace", "b"]).is_err());
+        let rules = Contest {
+            player: opt.player,
+            rival: opt.rival,
+            ..Contest::stock()
+        };
+        let text = include_str!("../../../data/mineral-frontier.ron");
+        assert_eq!(pace_rules(rules, text), Ok(rules));
+        assert!(pace_rules(rules, "(unknown:true)").is_err());
+    }
+
+    #[test]
+    fn frontier_guide_requires_a_marker_across_the_replay_boundary() {
+        let words = ["--player", "mycelium", "--sector", "580", "420"];
+        let opt = parse(&words).unwrap();
+        assert_eq!(opt.sector, Some([580, 420]));
+        assert_eq!(opt.guide, None);
+        let mut guided = words.to_vec();
+        guided.extend(["--guide", "1", "40"]);
+        assert_eq!(parse(&guided).unwrap().guide, Some((1, 40)));
+        for pair in [["30", "45"], ["1", "30"], ["1", "60"]] {
+            let mut bad = words.to_vec();
+            bad.extend(["--guide", pair[0], pair[1]]);
+            assert!(parse(&bad).is_err());
+        }
+        assert!(parse(&["--player", "mycelium", "--guide", "1", "40"]).is_err());
+        assert!(parse(&["--player", "aliens", "--sector", "580", "420"]).is_err());
+    }
+
+    #[test]
+    fn frontier_suppression_is_opt_in_and_uses_the_colony_seat() {
+        for mode in ["captured", "suppress"] {
+            assert!(parse(&["--mode", mode, "--player", "mycelium", "--rival", "cybers"]).is_ok());
+            assert!(parse(&["--mode", mode, "--player", "cybers", "--rival", "mycelium"]).is_err());
+        }
     }
 
     // Parse and deploy the actual RON layouts, without building a voxel world.

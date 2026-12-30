@@ -1411,7 +1411,9 @@ impl BlastRange {
                 let Some(m) = self.mining.as_mut() else { continue };
                 if m.tank(id).is_some() || m.haul.is_none() { continue; }
                 let pool = (m.data.dig_edits_in_flight as usize).min(self.world.max_edits_per_tick.saturating_sub(1));
-                let mut left = pool.saturating_sub(m.reserved.len()).min(k.dig_edits_per_tick as usize);
+                let rate = self.layout.as_ref().and_then(|l| l.frontier.as_ref())
+                    .map_or(k.dig_edits_per_tick, |c| c.drill_limit(k.dig_edits_per_tick, self.tick));
+                let mut left = pool.saturating_sub(m.reserved.len()).min(rate as usize);
                 let width = 2*r+1;
                 let cells = (width*width) as usize;
                 let at = self.units[id].at;
@@ -1485,6 +1487,7 @@ impl BlastRange {
         for (id, to) in approaches {
             self.units[id].motion.queue_move(&self.world, to);
         }
+        let pace = self.layout.as_ref().and_then(|l| l.frontier.as_ref());
         let Self {
             mining,
             units,
@@ -1668,7 +1671,8 @@ impl BlastRange {
                 continue;
             }
             let mut room = ledger.room(tank) - m.inflight[id];
-            let mut rate = rate;
+            // Keep reclaim's first claim on the tool. Pace only solid excavation.
+            let mut rate = pace.map_or(rate, |c| rate.min(c.drill_limit(k.dig_edits_per_tick, *tick)));
             let mut face_pending = false;
             let drill_origin = match k.kind {
                 modding::range::RangeUnitKind::Crawler => {

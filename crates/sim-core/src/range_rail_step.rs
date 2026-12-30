@@ -2595,6 +2595,12 @@ impl BlastRange {
                                 let debris_ref = &self.matter.debris;
                                 let economy_ref = &self.matter.economy;
                                 let by_tag = RAIL_BORER_DIG_TAG | u32::from(train.id);
+                                let nominal = rails.tuning.borer_edits_per_tick;
+                                let rate = self
+                                    .layout
+                                    .as_ref()
+                                    .and_then(|l| l.frontier.as_ref())
+                                    .map_or(nominal, |c| c.drill_limit(nominal, self.tick));
                                 let queued = bore_horizontal_gallery(
                                     &mut self.world,
                                     nose,
@@ -2605,7 +2611,7 @@ impl BlastRange {
                                     rails.tuning.lane_pitch_cells,
                                     rails.tuning.borer_reach_cells as i32,
                                     rails.tuning.borer_min_rock_roof_cells,
-                                    rails.tuning.borer_edits_per_tick as usize,
+                                    rate as usize,
                                     by_tag,
                                     rails.tuning.bed_material,
                                     rails.tuning.rail_material,
