@@ -94,6 +94,12 @@ fn mycelium_probe_existing_snapshot_cpu() {
     assert!((1..=240).contains(&steps));
     let mut samples = Vec::new();
     let mut counts = [0usize; 5];
+    let mut bounds = Vec::new();
+    let mut near = 0usize;
+    let mut changed_faces = 0usize;
+    let mut near_faces = 0usize;
+    let mut project_us = Vec::new();
+    let project = env::var("MYCELIUM_PROJECT").is_ok_and(|s| s == "1");
     let mut tick = 0;
     for frame in 0..=steps {
         if frame != 0 {
@@ -122,6 +128,8 @@ fn mycelium_probe_existing_snapshot_cpu() {
             continue;
         }
         samples.push(elapsed);
+        let mut projection = std::time::Duration::ZERO;
+        let root = veins::pos(view.root);
         for (page, batch) in colony.patches.iter().enumerate() {
             let Some((entity, handle)) = &batch.live else {
                 continue;
@@ -129,16 +137,42 @@ fn mycelium_probe_existing_snapshot_cpu() {
             counts[0] += 1;
             let mesh = meshes.get(handle).unwrap();
             counts[1] += mesh.count_vertices();
-            if old.get(page) != Some(&batch.key) {
+            let aabb = ecs.get::<Aabb>(*entity).unwrap();
+            let radius = aabb.half_extents.length();
+            let local = Vec3::from(aabb.center).distance(root) - radius <= 120.;
+            near += usize::from(local);
+            bounds.push(2. * radius);
+            let changed = old.get(page) != Some(&batch.key);
+            if changed {
                 counts[2] += 1;
                 counts[3] += mesh.count_vertices();
             }
             if let Some(plan) = ecs.get::<ray_proxy::Plan>(*entity) {
                 counts[4] += plan.faces();
+                if changed {
+                    changed_faces += plan.faces();
+                    if local {
+                        near_faces += plan.faces();
+                    }
+                    // Bounds above are a locality diagnostic, never culling.
+                    // Charge all changed plans, including ones a real camera
+                    // could reject. Do not change the timed snapshot.
+                    if project {
+                        let start = Instant::now();
+                        drop(std::hint::black_box(plan.build(mesh).unwrap()));
+                        projection += start.elapsed();
+                    }
+                }
             }
         }
+        project_us.push(projection.as_micros());
     }
     samples.sort_unstable();
+    project_us.sort_unstable();
+    bounds.sort_unstable_by(f32::total_cmp);
+    let diagonal = bounds.get(bounds.len() / 2).copied().unwrap_or_default();
+    eprintln!("mycelium locality diameter_p50_dm={diagonal:.2} root12_pages={} changed_faces={} root12_changed_faces={} project={project} projection_us_p50={} p95={}",
+        near / steps, changed_faces / steps, near_faces / steps, project_us[(steps-1)/2], project_us[(steps*95).div_ceil(100)-1]);
     let [pages, vertices, changed, rewritten, faces] = counts.map(|v| v / steps);
     eprintln!("mycelium whole={whole} steps={steps} verify={check} through={tick} avg_pages={pages} touched={changed} vertices={vertices} republished={rewritten} planned_faces={faces} snapshot_us_p50={} p95={}",
         samples[(steps - 1)/2], samples[(steps*95).div_ceil(100)-1]);
