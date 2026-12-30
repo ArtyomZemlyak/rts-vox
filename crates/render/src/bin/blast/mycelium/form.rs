@@ -115,11 +115,20 @@ impl Skin {
         }
     }
 
-    /// A ground strand in section. The crown carries sap, the ochre shoulders
-    /// flatten into a darker adhesive skirt. Shared rings are mirror symmetric
-    /// so reversing a branch at an allocation boundary cannot open a seam.
+    #[cfg(test)]
     pub(super) fn mantle(
         &mut self, ends: [(Vec3, f32, Vec3); 2], joints: [Option<Vec3>; 2],
+    ) {
+        self.mantle_profile(ends, joints, [false; 2]);
+    }
+
+    /// Same ring layout for the low search film and the keeled carrier.
+    /// Each endpoint chooses its own profile, including at a transition.
+    pub(super) fn mantle_profile(
+        &mut self,
+        ends: [(Vec3, f32, Vec3); 2],
+        joints: [Option<Vec3>; 2],
+        scout: [bool; 2],
     ) {
         let Some(axis) = (ends[1].0-ends[0].0).try_normalize() else { return };
         let base = self.xyz.len() as u32;
@@ -134,6 +143,18 @@ impl Skin {
             (1.50, -0.49,  1., -0.15, 0.09),
             (0.,   -0.65,  0., -1.,   0.),
         ];
+        // An unpaid sheet gathers into a shallow off-centre fold.
+        // Keep its light dorsal pigment continuous to the rolled lip.
+        // The dark outermost points and sole retain their exact positions.
+        const FILM: [(f32, f32, f32, f32, f32); 7] = [
+            (0.,    0.61,  0.,   1.,   1.),
+            (0.34,  0.54,  0.23, 0.97, 0.99),
+            (0.71,  0.41,  0.43, 0.90, 0.97),
+            (1.03,  0.20,  0.60, 0.80, 0.91),
+            (1.26, -0.04,  0.82, 0.57, 0.58),
+            (1.50, -0.49,  1.,  -0.15, 0.04),
+            (0.,   -0.65,  0.,  -1.,   0.),
+        ];
         const N: u32 = 2 * (HALF.len() as u32 - 1);
         for (k, (p, r, tint)) in ends.into_iter().enumerate() {
             let axis = joints[k].unwrap_or(axis);
@@ -144,16 +165,24 @@ impl Skin {
             let fed = ((r-0.74)/0.64).clamp(0., 1.);
             let fold = (p.x*0.43+p.z*0.27).sin();
             let crest = tint.lerp(LIGHT, fed*0.60);
+            let profile = if scout[k] { &FILM } else { &HALF };
+            // Reverse both lean and side when this ring is traversed in
+            // reverse. Neighbouring pages then share the exact same seam.
+            let lean = if scout[k] {
+                (side.x*fold + side.z*(r-0.59)*8.).clamp(-1., 1.)
+            } else { 0. };
             for j in 0..N {
-                let (d, y, nx, ny, blend) = HALF[j.min(N-j) as usize];
+                let (d, y, nx, ny, blend) = profile[j.min(N-j) as usize];
                 let x = if j <= N/2 { 1. } else { -1. };
                 let n = (side*(nx*x)+up*ny).normalize();
                 let height = if ny > 0. {
                     y + (1.-d*2.2).max(0.)*0.19*fed + fold*0.061*(1.-d)
+                        + lean*x*0.065*d*(1.50-d)
                 } else { y };
+                let shift = if ny > 0. { lean*0.15*(1.50-d) } else { 0. };
                 let width = d*(1.+0.078*d*fold);
                 let color = if d == 0. { crest } else { tint };
-                let i = self.vertex(p+(side*(width*x)+up*height)*r, n, UMBER.lerp(color, blend));
+                let i = self.vertex(p+(side*(width*x + shift)+up*height)*r, n, UMBER.lerp(color, blend));
                 self.section[i as usize] = [d/1.5, r];
             }
         }
@@ -509,6 +538,48 @@ mod tests {
                 let normal = (b-a).cross(c-a);
                 if face[0] == 150 { assert!(normal.y > 0.); }
                 if face[0] == 151 { assert!(normal.y < 0.); }
+            }
+        }
+    }
+
+    #[test]
+    fn mycelium_scout_film_reverses_without_a_seam_or_wider_edges() {
+        let base = Vec3::new(432.5, 8.4, 65.5);
+        for dir in [Vec3::X, Vec3::Z, Vec3::new(1., 1., -1.), Vec3::new(-1., -1., 0.)] {
+            let axis = dir.normalize();
+            let side = axis.cross(Vec3::Y).normalize();
+            let up = side.cross(axis);
+            let a = (base, 0.59, IVORY);
+            let b = (base + dir, 0.93, GOLD);
+            let mut old = Skin::default();
+            let mut wet = Skin::default();
+            old.mantle([a, b], [None; 2]);
+            wet.mantle_profile([a, b], [None; 2], [true, false]);
+            check_closed(&wet);
+            assert_eq!(old.indices, wet.indices);
+            assert_eq!(old.xyz.len(), wet.xyz.len());
+            for j in [5, 6, 7] {
+                assert_eq!(old.xyz[j], wet.xyz[j]);
+            }
+            assert_eq!(old.xyz[12..], wet.xyz[12..]);
+            assert_eq!(old.normals[12..], wet.normals[12..]);
+            assert_eq!(old.colors[12..], wet.colors[12..]);
+            let lateral = |j: usize| (Vec3::from(wet.xyz[j]) - base).dot(side);
+            let roof = (Vec3::from(old.xyz[0]) - base).dot(up);
+            for j in 0..12 {
+                assert!((lateral(7)..=lateral(5)).contains(&lateral(j)));
+                assert!((Vec3::from(wet.xyz[j]) - base).dot(up) < roof);
+            }
+            assert!(wet.colors[3][1] > old.colors[3][1]);
+            let mut both = Skin::default();
+            both.mantle_profile([a, b], [Some(axis); 2], [true, false]);
+            both.mantle_profile([b, a], [Some(-axis); 2], [false, true]);
+            for j in 0..12 {
+                let opposite = 36 + (12 - j) % 12;
+                assert_eq!(both.xyz[j], both.xyz[opposite]);
+                assert_eq!(both.normals[j], both.normals[opposite]);
+                assert_eq!(both.colors[j], both.colors[opposite]);
+                assert_eq!(both.section[j], both.section[opposite]);
             }
         }
     }

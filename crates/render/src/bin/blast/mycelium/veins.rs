@@ -46,7 +46,9 @@ fn pigment(view: &ColonyView, i: usize) -> Vec3 {
     if n.scout {
         let [x, _, z] = n.at;
         let edge = (x as f32*0.213 - z as f32*0.105).cos();
-        Vec3::new(1., 0.72, 0.028).lerp(Vec3::new(1., 0.93, 0.22), 0.51+0.37*edge)
+        // A pale lemon back picks up the scene's light across the film.
+        // Keep the amber keel and sap of working channels distinct.
+        Vec3::new(1., 0.83, 0.065).lerp(Vec3::new(1., 0.99, 0.31), 0.51+0.37*edge)
     } else {
         Vec3::new(1., 0.73, 0.062).lerp(Vec3::new(0.97, 0.44, 0.023), tier(n.strength) as f32/15.)
     }
@@ -207,7 +209,11 @@ pub(super) fn emit(
             let v = if right.is_some() { q } else { q+dir*0.073 };
             let b = pigment(view, j);
             let base = skin.xyz.len();
-            skin.mantle([(u, r, color), (v, r2, b)], [left, right]);
+            skin.mantle_profile(
+                [(u, r, color), (v, r2, b)],
+                [left, right],
+                [node.connected && node.scout, next.connected && next.scout],
+            );
             if let Some(plan) = plan.as_deref_mut() {
                 plan.record(Piece::mantle(left.is_none(), right.is_none()), skin.xyz.len() - base);
             }
@@ -451,7 +457,10 @@ pub(super) fn active(view: &ColonyView, supported: impl Fn(Cell) -> bool) -> (Sk
         let q = center(view, j);
         if n.front && supported(n.at) {
             let cells = occupied.get_or_insert_with(|| {
-                view.nodes.iter().map(|n| n.at).collect::<std::collections::HashSet<_>>()
+                // Recyclable slots retain their old coordinates. A severed
+                // living island still occupies space; a dead slot does not.
+                view.nodes.iter().filter(|n| n.live).map(|n| n.at)
+                    .collect::<std::collections::HashSet<_>>()
             });
             fringe(&mut wet, view, i, |cell, chain| {
                 (!cells.contains(&cell) || chain.iter().any(|&j| view.nodes[j].at == cell))
@@ -600,6 +609,23 @@ mod tests {
         assert_eq!(wet.xyz.len(), 152+6*STEM+2);
         assert_eq!(wet.xyz, active(&view, |_| true).0.xyz);
         assert!(active(&view, |_| false).0.xyz.is_empty());
+        // A recycled coordinate on an open floor cannot fold the fan.
+        // A neighbouring live island or a hole still clips it.
+        let mut old = view.nodes[i].clone();
+        old.at = [x+1, y, z];
+        old.front = false;
+        old.source = false;
+        old.flow = false;
+        old.parent = None;
+        old.live = false;
+        old.connected = false;
+        view.nodes.push(old);
+        assert_eq!(active(&view, |_| true).0.xyz, wet.xyz);
+        let hole = active(&view, |c| c != [x+1,y,z]).0;
+        assert_ne!(hole.xyz, wet.xyz);
+        view.nodes.last_mut().unwrap().live = true;
+        assert_eq!(active(&view, |_| true).0.xyz, hole.xyz);
+        view.nodes.pop();
         let narrow = active(&view, |cell| cell == [x,y,z]).0;
         assert_eq!(narrow.xyz.len(), wet.xyz.len());
         assert!(narrow.xyz.iter().rev().take(152).all(|&v| {
