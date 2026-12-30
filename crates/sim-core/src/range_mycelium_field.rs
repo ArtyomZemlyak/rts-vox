@@ -6,6 +6,9 @@ use super::*;
 use fx::rng::Rng;
 use modding::range_colony::Growth;
 
+#[path = "range_mycelium_lace.rs"]
+mod lace;
+
 // Only the spatial representation is fixed. Work rates are in the layout.
 // Signed integer samples on a 24-sector compass, scaled by 64.
 const COMPASS: [[i32; 2]; 24] = [
@@ -624,6 +627,17 @@ impl Network {
         } else {
             f.laterals.retain(|t| admit(t, &mut room));
         }
+        // Once freight, primary growth and live buds have been admitted,
+        // a small part of the unclaimed tissue may back up paid paths.
+        // Reconsider only joints that are actually due to fold away.
+        let allowance = if !rescue && free > 0 && !self.packets.is_empty()
+            && self.cfg.growth_budget >= 2 * LEADERS as u32
+        {
+            room.min(pinned / usize::from(f.tuning.side_stride))
+        } else {
+            0
+        };
+        let mut joints = Vec::new();
         let mut leaves = std::collections::BinaryHeap::new();
         // Withdraw one layer from many tips before folding back again
         // along a single branch. A long dead end may still free multiple
@@ -662,6 +676,9 @@ impl Network {
             }
             n.idle = n.idle.saturating_add(1);
             if children[i] == 0 && (pressure || n.idle >= timeout) {
+                if allowance > 0 && n.connected && n.links.len() > 1 {
+                    joints.push((f.costs[i], key(n.at), i));
+                }
                 leaves.push(rank(i, n, 0, false));
             }
         }
@@ -674,6 +691,9 @@ impl Network {
         } else {
             0
         };
+        if !joints.is_empty() {
+            self.backup_paths(&mut joints, &mut keep, allowance);
+        }
         while let Some((Reverse(delayed), Reverse(layer), _, _, i)) = leaves.pop() {
             if left == 0 {
                 break;
@@ -870,7 +890,8 @@ impl Network {
         // A large allowance can keep a whole generation at the edge
         // before the pool fills. Once leaders start returning, let a
         // working colony reseed the quiet inner half of its own reach.
-        let mature = mature || self.quiet_interior();
+        let inner = focus.is_none() && self.inner_lull(limit);
+        let mature = mature || inner || self.quiet_interior();
         // A mature, fully subscribed fan queue can otherwise leave paid
         // stems bare indefinitely. Only an established shoot can yield its
         // turn and only to an actual open site on a fed trunk.
@@ -902,13 +923,14 @@ impl Network {
         // One ordinary bud per cycle can try a lateral crossing. Keep
         // renewal and player guidance on their own earlier opportunity.
         let spreading = mature && f.returning(self.cfg.growth_budget);
-        if spreading
+        if spreading && !inner
             && (self.turn / u32::from(g.bud_ticks)) % u32::from(g.side_stride) == 1
             && self.cross_bud(release)
         {
             return;
         }
         let f = self.field.as_mut().unwrap();
+        let inner_radius = f.inner_radius();
         let mut choices = if spreading { g.side_stride } else { 1 };
         // Sometimes reuse a quiet shoulder before it becomes an idle
         // leaf. This is a priority among already sampled physical sites,
@@ -923,11 +945,12 @@ impl Network {
                 || n.links.len() < 2
                 || n.links.len() > 3
                 || distance(n.at, root) <= 10 * u32::from(g.smell)
+                || (inner && distance(n.at, root) > inner_radius)
             {
                 continue;
             }
             let fed = !n.scout && n.strength >= self.cfg.reinforcement;
-            if crowded_queue && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
+            if crowded_queue && !inner && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
                 continue;
             }
             let Some(parent) = n.parent else {
@@ -965,7 +988,7 @@ impl Network {
                 .map(|t| distance(self.nodes[t.id as usize].at, at))
                 .min()
                 .unwrap_or(u32::MAX);
-            let near = gap < 10 * u32::from(g.frond);
+            let near = gap < 10 * u32::from(if inner { g.fork_interval } else { g.frond });
             if crowded_queue && (crowded || near) {
                 continue;
             }
@@ -984,7 +1007,7 @@ impl Network {
             if best.is_none_or(|old| rank < old) {
                 best = Some(rank);
             }
-            if !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
+            if !inner && !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
                 // Spread renewed fans across open stretches of the same
                 // supplied tissue, within the existing bounded sample.
                 choices -= 1;
@@ -998,11 +1021,11 @@ impl Network {
                 f.laterals.remove(i);
             }
             f.lateral(id, bearing, 1);
-            if mature
+            if inner || (mature
                 && !self.nodes[id as usize].scout
-                && self.nodes[id as usize].strength >= self.cfg.reinforcement
+                && self.nodes[id as usize].strength >= self.cfg.reinforcement)
             {
-                // A supplied bud can sustain a second successive fork.
+                // Let a returning bud span the gap between established stems.
                 // Its first fork and the per-tick growth budget are unchanged.
                 if let Some(t) = f.laterals.back_mut() {
                     t.span = (t.span + g.frond * 2 / 3).min(2 * g.frond);
