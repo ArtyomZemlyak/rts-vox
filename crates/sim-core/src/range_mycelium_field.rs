@@ -217,7 +217,14 @@ impl Field {
         (side as usize * 3 / 2).clamp(LEADERS, LATERALS)
     }
 
-    fn sprout(&mut self, tip: &mut Tip, limit: usize) {
+    // Once a broad wave has had to renew a substantial share of its
+    // leaders, keep room for branching on the routes it established.
+    // This criterion also works on a field with little or no ore.
+    fn returning(&self, growth: u32) -> bool {
+        growth >= 2 * LEADERS as u32 && self.sweep >= (LEADERS / 2) as u32
+    }
+
+    fn sprout(&mut self, tip: &mut Tip, limit: usize, spread: bool) {
         if tip.age != tip.fork || tip.depth == 2 {
             return;
         }
@@ -258,7 +265,11 @@ impl Field {
                     .laterals
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| (!first || t.depth == 1) && t.age >= g.frond * 2 / 3)
+                    .filter(|(_, t)| {
+                        (!first || t.depth == 1)
+                            && t.age >= g.frond * 2 / 3
+                            && (!spread || t.age * 3 >= t.span * 2)
+                    })
                     .max_by_key(|(_, t)| {
                         (u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id))
                     });
@@ -275,7 +286,14 @@ impl Field {
             } else {
                 BEARINGS - turn
             };
+            let old = self.laterals.len();
             self.lateral(tip.id, (tip.bearing + offset) % BEARINGS, tip.depth + 1);
+            if spread && self.laterals.len() > old {
+                // A fork still earns each step separately. A secondary
+                // shoot needs more than a few cells to span a real gap.
+                let child = self.laterals.back_mut().unwrap();
+                child.span = (child.span + g.frond / 2).min(2 * g.frond);
+            }
         }
         tip.fork = tip.age + spacing;
     }
@@ -431,6 +449,26 @@ impl Network {
         }
     }
 
+    // The parent gradient strictly descends. Walk the more distant end
+    // toward the root until the paths meet or we have proved a detour
+    // at least as long as a normal frond. No world query and no new path.
+    fn spans_gap(&self, mut a: usize, mut b: usize, span: u16) -> bool {
+        let costs = &self.field.as_ref().unwrap().costs;
+        for _ in 0..span {
+            if a == b {
+                return false;
+            }
+            if costs[a] < costs[b] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let Some(parent) = self.nodes[a].parent else {
+                return false;
+            };
+            a = parent as usize;
+        }
+        true
+    }
+
     /// Trim from the ends inwards. Mark complete supply lines once, including
     /// tips, real pending/cargo claims, live anchors and current receivers.
     /// Leaf removals cannot invalidate a shortest path that survives them.
@@ -527,6 +565,7 @@ impl Network {
             true
         };
         let f = self.field.as_mut().unwrap();
+        let returning = pressure && f.returning(self.cfg.growth_budget);
         if pressure {
             // Reserve space in proportion to the work the sides can do.
             // A fresh carrier joining the paid network must not suddenly
@@ -537,6 +576,7 @@ impl Network {
             // Each additional pinned cell beyond the leading share allows
             // one more lateral cell, preserving a share for new exploration.
             let rim = (room / stride).min(shoots / 2) + pinned.saturating_sub(cap / stride);
+            let rim = if returning { rim.max(shoots * 2) } else { rim };
             let rim = rim.min(room - room / stride);
             room -= rim;
             // A lone searching front is hard to replace. Shared paths are
@@ -567,13 +607,37 @@ impl Network {
         } else {
             f.leaders.retain(|t| admit(t, &mut room));
         }
-        f.laterals.retain(|t| admit(t, &mut room));
+        if returning {
+            // A small offshoot of a rejected distant leader must not pin
+            // hundreds of cells ahead of many branches on supplied stems.
+            // First fund short, shared paths. Spend the rest in FIFO order.
+            let mut accepted = [false; LATERALS];
+            let local = 2 * usize::from(f.tuning.frond);
+            for (i, tip) in f.laterals.iter().enumerate() {
+                let mut credit = local.min(room);
+                let before = credit;
+                accepted[i] = admit(tip, &mut credit);
+                room -= before - credit;
+            }
+            let mut accepted = accepted.into_iter();
+            f.laterals
+                .retain(|t| accepted.next().unwrap() || admit(t, &mut room));
+        } else {
+            f.laterals.retain(|t| admit(t, &mut room));
+        }
         let mut leaves = std::collections::BinaryHeap::new();
         // Withdraw one layer from many tips before folding back again
         // along a single branch. A long dead end may still free multiple
         // slots, but only through a bounded number of layers per tick.
-        let rank =
-            |i: usize, n: &Node, layer: usize| (Reverse(layer), n.idle, Reverse(key(n.at)), i);
+        let rank = |i: usize, n: &Node, layer: usize, delayed: bool| {
+            (
+                Reverse(delayed),
+                Reverse(layer),
+                n.idle,
+                Reverse(key(n.at)),
+                i,
+            )
+        };
         for (i, n) in self.nodes.iter_mut().enumerate().skip(1) {
             if !n.live {
                 continue;
@@ -599,13 +663,19 @@ impl Network {
             }
             n.idle = n.idle.saturating_add(1);
             if children[i] == 0 && (pressure || n.idle >= timeout) {
-                leaves.push(rank(i, n, 0));
+                leaves.push(rank(i, n, 0, false));
             }
         }
         let layers = usize::from(f.tuning.side_stride);
         let limit = self.cfg.growth_budget as usize;
         let mut left = limit;
-        while let Some((Reverse(layer), _, _, i)) = leaves.pop() {
+        let span = f.tuning.frond.max(NEIGHBOURS.len() as u16);
+        let mut checks = if returning && !rescue {
+            limit.min(LATERALS)
+        } else {
+            0
+        };
+        while let Some((Reverse(delayed), Reverse(layer), _, _, i)) = leaves.pop() {
             if left == 0 {
                 break;
             }
@@ -613,11 +683,27 @@ impl Network {
             if keep[i] || (n.idle < timeout && !pressure) {
                 continue;
             }
+            // A tree leaf can be the only link across a real loop. Prefer
+            // to reclaim a blind end first, but never reserve a slot or
+            // prevent same-tick fallback, physical damage or cargo rescue.
+            if checks > 0 && !delayed && n.connected && n.idle < grace && n.links.len() > 1 {
+                let joined = n.links.iter().any(|&other| {
+                    if Some(other) == n.parent || checks == 0 {
+                        return false;
+                    }
+                    checks -= 1;
+                    self.spans_gap(i, other as usize, span)
+                });
+                if joined {
+                    leaves.push(rank(i, n, layer, true));
+                    continue;
+                }
+            }
             if let Some(parent) = n.parent {
                 let p = parent as usize;
                 children[p] -= 1;
                 if layer + 1 < layers && children[p] == 0 && !keep[p] {
-                    leaves.push(rank(p, &self.nodes[p], layer + 1));
+                    leaves.push(rank(p, &self.nodes[p], layer + 1, false));
                 }
             }
             self.sever(i as Id);
@@ -760,7 +846,7 @@ impl Network {
                 continue;
             }
             let fed = !n.scout && n.strength >= self.cfg.reinforcement;
-            if crowded_queue && !fed {
+            if crowded_queue && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
                 continue;
             }
             let Some(parent) = n.parent else {
@@ -881,7 +967,17 @@ impl Network {
                     .index
                     .get(&ahead)
                     .is_some_and(|&id| self.nodes[id as usize].live);
-                let favour = ceiling - 16 * dy.abs() - i32::from(busy) * 128;
+                // Let the old edge of a side fan grow into contact with
+                // another strand. Actual reciprocal links are still made
+                // only in append() after checking the ground on both sides.
+                let closing = tip.depth > 0
+                    && tip.age * 3 >= tip.span * 2
+                    && self
+                        .field
+                        .as_ref()
+                        .unwrap()
+                        .returning(self.cfg.growth_budget);
+                let favour = ceiling - 16 * dy.abs() - i32::from(busy && !closing) * 128;
                 let rank = (Reverse(favour), key(p), residual.clamp(-64, 64) as i16);
                 if best.is_none_or(|old| rank < old) {
                     best = Some(rank);
@@ -922,11 +1018,18 @@ impl Network {
                     .take(self.nodes.len() / 3)
                     .count()
                     >= self.nodes.len() / 3);
+        let spread =
+            self.nodes.len() == self.cfg.max_nodes as usize && f.returning(self.cfg.growth_budget);
+        let limit = if spread {
+            (limit + limit / usize::from(f.tuning.side_stride)).min(LATERALS)
+        } else {
+            limit
+        };
         // A larger scene budget should buy ramification, not a faster
         // straight advance. Avoid lending unused bud slots to leaders.
         let stride = u32::from(f.tuning.side_stride);
         let weaving = mature || f.graft.is_some();
-        self.bud(limit, mature);
+        self.bud(limit, mature || spread);
         let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         let leading = if broad {
             self.cfg.growth_budget.div_ceil(stride)
@@ -945,7 +1048,7 @@ impl Network {
                 break;
             }
             let f = self.field.as_mut().unwrap();
-            let side = if mature {
+            let side = if mature || spread {
                 !f.steps.is_multiple_of(stride * 2)
             } else if broad {
                 !f.steps.is_multiple_of(stride)
@@ -983,7 +1086,7 @@ impl Network {
                 continue;
             }
             let f = self.field.as_mut().unwrap();
-            f.sprout(&mut tip, limit);
+            f.sprout(&mut tip, limit, spread);
             if tip.depth == 0 {
                 f.leaders.push_back(tip);
             } else if f.laterals.len() < LATERALS {
@@ -1003,3 +1106,7 @@ impl Network {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "range_mycelium_front_tests.rs"]
+mod front_tests;
