@@ -783,7 +783,6 @@ struct MeadowSite {
     trimmed: bool,
     seed: u32,
     ecology: Vec2,
-    arched: bool,
 }
 
 /// Broad foliage needs a shelf on which to spread. The filtered dampness
@@ -817,7 +816,16 @@ const MEADOW_GUTTER: f32 = 0.011;
 /// Three splayed fans from one root system. Single shoots use a second
 /// segment per fan. Both stay within the existing per-tile triangle cap.
 fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) {
-    let MeadowSite { clump, trimmed, seed, ecology, arched } = site;
+    // Every meadow uses the same eight alpha masks and local ecology.
+    // The optional horizon layers describe the sky, not the plant mesh.
+    emit_meadow_shape::<true>(out, at, grade, site);
+}
+
+// Only regressions instantiate the old flat shape for the same seed.
+fn emit_meadow_shape<const ARCHED: bool>(
+    out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite,
+) {
+    let MeadowSite { clump, trimmed, seed, ecology } = site;
     let roll = |s| hash_u01(mix32(seed ^ s));
     let wet = ecology.x.clamp(0.,1.);
     let forest = ecology.y.clamp(0.,1.);
@@ -836,7 +844,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
     };
     let color = pigment * (0.72 + 0.41 * roll(4));
     let heading = roll(5) * std::f32::consts::TAU;
-    let tuft = arched && !spreading;
+    let tuft = ARCHED && !spreading;
     for j in 0..3 {
         // Three identical broad fans at 120 degrees leave an empty
         // triangle from the command camera. Let a dense crown and two
@@ -873,7 +881,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         // Reversing U when swapping axes keeps the original winding.
         // Pin the stem before mirroring. Keep flower spikes more upright
         // than the lateral fern fronds and the streamside sedges.
-        let bow = arched && spreading;
+        let bow = ARCHED && spreading;
         let twist = if bow || tuft { roll(58 + j) - 0.5 } else { 0. };
         let run = (if j == 0 { 0.29 } else { 0.91 }) + 0.42 * roll(67 + j);
         let (stem, reach) = if bow {
@@ -1220,7 +1228,6 @@ fn build_ring_tile(
                     trimmed: (trimmed && border < 0.5) || pressed > 0.25,
                     seed,
                     ecology,
-                    arched: fields.layers() >= 16,
                 };
                 emit_meadow(&mut out, at, super::range_scrub::plant_grade(fields,wx,wz), site);
                 out.tuft_count += 1;
@@ -1760,8 +1767,8 @@ mod tests {
         for seed in 0..512 {
             let mut geo = TileGeometry::default();
             let ecology = [Vec2::ZERO, Vec2::X, Vec2::Y][seed as usize % 3];
-            let site = MeadowSite { clump: 0.68, trimmed: false, seed, ecology, arched: false };
-            emit_meadow(&mut geo, root, grade, site);
+            let site = MeadowSite { clump: 0.68, trimmed: false, seed, ecology };
+            emit_meadow_shape::<false>(&mut geo, root, grade, site);
             assert!(matches!(geo.triangle_count(), 6 | 12));
             assert!(geo.indices.iter().all(|i| (*i as usize) < geo.positions.len()));
             let island = |[u,v]:[f32;2]| (4.*u) as usize + 4*(2.*v) as usize;
@@ -1785,7 +1792,7 @@ mod tests {
         let mut sage = 0;
         for seed in 0..1536 {
             let at = |wet, forest, slope| meadow_species(MeadowSite {
-                seed, clump: 0.66, ecology: Vec2::new(wet, forest), trimmed: false, arched: true,
+                seed, clump: 0.66, ecology: Vec2::new(wet, forest), trimmed: false,
             }, Vec2::X * slope);
             // Dry toe above the southern apron. Do not spread broad cards
             // edge-on across the fall line or drain the patches on the flat.
@@ -1824,6 +1831,45 @@ mod tests {
     }
 
     #[test]
+    fn dry_meadow_uses_one_crown_and_two_finer_stems_per_ground_site() {
+        // Sample a patch of the same stratified 0.5 m grid as build_ring_tile.
+        // Terrain light and the presence of outer horizon planes have no role.
+        let root = Vec3::new(80., 80., 80.);
+        let mut tested = 0;
+        for gz in 0..16 {
+            for gx in 0..16 {
+                let site = MeadowSite {
+                    clump: 0.43, trimmed: false, ecology: Vec2::ZERO,
+                    seed: hash2i(gx, gz, 0x6c8e_9cf5),
+                };
+                let species = meadow_species(site, Vec2::ZERO);
+                if !matches!(species, 0 | 3) {
+                    continue;
+                }
+                let mut geo = TileGeometry::default();
+                emit_meadow(&mut geo, root, Vec2::ZERO, site);
+                assert_eq!(geo.positions.len(), 12);
+                assert_eq!(geo.triangle_count(), 6);
+                assert_eq!(geo.uvs_b.len(), geo.positions.len());
+                let mut used = [0; 4];
+                for quad in geo.uvs.chunks_exact(4) {
+                    let index = (4. * quad[0][0]) as usize;
+                    used[index] += 1;
+                    assert!(quad.iter().all(|&[u,v]| (4.*u) as usize == index && v < 0.5));
+                }
+                assert_eq!(used[species as usize], 1);
+                assert_eq!([used[1], used[2]], [1, 1]);
+                for tri in geo.indices.chunks_exact(3) {
+                    let p = |i: usize| Vec3::from_array(geo.positions[tri[i] as usize]);
+                    assert!((p(1)-p(0)).cross(p(2)-p(0)).length_squared() > 0.001);
+                }
+                tested += 1;
+            }
+        }
+        assert!(tested > 90);
+    }
+
+    #[test]
     fn arched_meadow_preserves_root_contact_uv_island_and_triangle_cost() {
         let root = Vec3::new(77., 320., 65.);
         let mut shaped = [false; 4];
@@ -1834,12 +1880,11 @@ mod tests {
                 trimmed: seed % 2 == 0,
                 seed,
                 ecology: [Vec2::ZERO, Vec2::Y, Vec2::X][seed as usize % 3],
-                arched: true,
             };
             let mut fan = TileGeometry::default();
             let mut old = TileGeometry::default();
             emit_meadow(&mut fan, root, grade, site);
-            emit_meadow(&mut old, root, grade, MeadowSite { arched: false, ..site });
+            emit_meadow_shape::<false>(&mut old, root, grade, site);
             assert_eq!(fan.indices, old.indices);
             assert_eq!(fan.positions.len(), old.positions.len());
             if fan.triangle_count() == 6 {
