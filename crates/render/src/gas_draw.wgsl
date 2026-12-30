@@ -1969,11 +1969,20 @@ fn screen_contact_shadow(
     let p0_clip=p.clip_from_world*vec4(p0,1.0);
     let sun_clip=p.clip_from_world*vec4(probe_dir,0.0);
 
+    // At close range a single alpha-tested blade can be repeated every
+    // four pixels by a fixed step. Keep the two end probes, vary only
+    // the phase inside each intermediate stratum. No frame-time input.
+    // Above the 2.4 dm minimum reach, step_len <= (16/6)*px_fp.
+    let span=step_len*length(cross(probe_dir,v));
+    let separate=smoothstep(2.67*px_fp,3.50*px_fp,span);
     var sun_occ=0.0;
     var mesh_occ=0.0;
     var crevice_occ=0.0;
     for(var k=1;k<=6;k++) {
-        let t=(f32(k)-0.55+0.45*ign)*step_len;
+        let fixed=f32(k)-0.55+0.45*ign;
+        let phase=fract((2.*f32(k)-1.)*ign+0.618034*f32(k));
+        let offset=mix(fixed, f32(k)-0.825+phase, select(0.,separate,k>1 && k<6));
+        let t=offset*step_len;
         let probe=contact_shadow_probe(p0_clip+sun_clip*t,p0+probe_dir*t,pos,v,t,max_dist,thickness,fdims,full_dims,k<=4,ground_weight);
         sun_occ=max(sun_occ,probe.x);
         mesh_occ=max(mesh_occ,probe.y);
