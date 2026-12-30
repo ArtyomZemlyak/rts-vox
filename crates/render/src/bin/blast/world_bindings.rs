@@ -14,6 +14,8 @@ pub(super) mod stone;
 mod fracture;
 #[path = "world_bindings/forest_detail.rs"]
 mod forest_detail;
+#[path = "world_bindings/forest_motion.rs"]
+mod forest_motion;
 #[path = "world_bindings/needle_light.rs"]
 mod needle_light;
 #[path = "world_bindings/studio_trees.rs"]
@@ -4509,11 +4511,24 @@ pub(super) fn refresh_plant_budget() {
     PLANT_BUDGET_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[derive(Default)]
 pub(super) struct PlantAnimCache {
-    lod_key: Option<([u32; 3], [u32; 4], u32, u32, bool, bool, u64, u64, [usize; 3], usize)>,
+    lod_key: Option<forest_motion::Key>,
     crowns: forest_detail::Crowns,
     last_wind_tick: Option<i32>,
+    wind: forest_motion::WindRows,
+    proof: Option<forest_motion::Probe>,
+}
+
+impl Default for PlantAnimCache {
+    fn default() -> Self {
+        Self {
+            lod_key: None,
+            crowns: default(),
+            last_wind_tick: None,
+            wind: default(),
+            proof: forest_motion::Probe::enabled(),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -4580,6 +4595,7 @@ pub(super) fn animate(
     if plants_len == 0 {
         anim_cache.lod_key = None;
         anim_cache.last_wind_tick = None;
+        anim_cache.wind.rebuild(0);
         return;
     }
     // Use actual physical viewport height instead of hardcoded 1080.0 (`P1-5.2` / `NEW-P2-3`).
@@ -4622,44 +4638,66 @@ pub(super) fn animate(
     // Quantize wind phase to 30 Hz ticks and skip sub-pixel distant sway to eliminate 200 Hz ECS Transform churn (`NEW-P2-3`).
     let wind_tick = (sim_t * 30.0).round() as i32;
     let quantized_t = wind_tick as f32 / 30.0;
-    let cur_lod_key = (
-        cam_pos.to_array().map(f32::to_bits),
-        camera.rotation.to_array().map(f32::to_bits),
-        viewport_px.to_bits(),
-        proj_bits,
-        is_persp,
-        survey,
-        gas.prop_revision,
-        PLANT_BUDGET_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
-        batch.pine_tris,
-        plants_len,
-    );
+    let pose = forest_motion::Pose::of(camera);
+    let cur_lod_key = forest_motion::Key {
+        pose: (!survey).then_some(pose),
+        viewport_px: viewport_px.to_bits(),
+        projection: proj_bits,
+        perspective: is_persp,
+        generation: batch.generation,
+        props: gas.prop_revision,
+        owners: PLANT_BUDGET_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+        cost: batch.pine_tris,
+        count: plants_len,
+    };
     let wind_cos_thresh = |pixels: f32| -> f32 {
         let min_sin_half = (0.035 / pixels.max(1.0)).min(0.05);
         (1.0 - min_sin_half * min_sin_half).min(0.999_999)
     };
     let lod_unchanged = !cut && anim_cache.lod_key == Some(cur_lod_key);
-    if lod_unchanged && anim_cache.last_wind_tick == Some(wind_tick) {
-        return;
+    let same_tick = anim_cache.last_wind_tick == Some(wind_tick);
+    let cache = &mut *anim_cache;
+    if let Some(proof) = &mut cache.proof {
+        proof.record(
+            pose,
+            plants_len,
+            lod_unchanged,
+            same_tick,
+            cache.wind.sparse().map(|ids| ids.len()),
+        );
     }
     if lod_unchanged {
-        anim_cache.last_wind_tick = Some(wind_tick);
-        for (_, mut plant, mut pose, _, _, visibility) in &mut plants {
-            if plant.rigid || *visibility == Visibility::Hidden {
-                continue;
+        if same_tick {
+            return;
+        }
+        cache.last_wind_tick = Some(wind_tick);
+        let sway = |mut plant: Mut<Plant>, mut pose: Mut<Transform>, visibility: Visibility| {
+            if plant.rigid || visibility == Visibility::Hidden || plant.wind_tick == wind_tick {
+                return;
             }
             let pixels = pixels_at(pose.translation, plant.base_scale.x);
-            if pixels < 10.0 || plant.wind_tick == wind_tick {
-                continue;
+            if pixels < 10.0 {
+                return;
             }
             let rotation = wind(pose.translation, quantized_t, pose.scale.y) * plant.rest;
             if pose.rotation.dot(rotation).abs() < wind_cos_thresh(pixels) {
                 plant.wind_tick = wind_tick;
                 pose.rotation = rotation;
             }
+        };
+        if let Some(ids) = cache.wind.sparse() {
+            let mut selected = plants.iter_many_mut(ids);
+            while let Some((_, plant, pose, _, _, visibility)) = selected.fetch_next() {
+                sway(plant, pose, *visibility);
+            }
+        } else {
+            for (_, plant, pose, _, _, visibility) in &mut plants {
+                sway(plant, pose, *visibility);
+            }
         }
         return;
     }
+    cache.wind.rebuild(plants_len);
 
     let lod_weights = if batch.pine_tris[0] > 0 {
         batch.pine_tris
@@ -4806,7 +4844,13 @@ pub(super) fn animate(
             }
         }
 
-        if pixels < 10.0 || plant.wind_tick == wind_tick {
+        if pixels < 10.0 {
+            continue;
+        }
+        // Record eligibility even if this tick's rotation is unchanged.
+        // A stationary pair must still be considered on the next gust.
+        anim_cache.wind.include(entity);
+        if plant.wind_tick == wind_tick {
             continue;
         }
         let rotation = wind(pose.translation, quantized_t, pose.scale.y) * plant.rest;
