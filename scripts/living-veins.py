@@ -131,13 +131,24 @@ def audit_field(scene, stock, base_x=None):
     packed = re.search(r'packed:"([0-9a-f]+)"', data)[1]
     assert len(packed) == 4 * nx * nz
     assert all(0 < int(packed[i:i+3], 16) < sy and packed[i+3] == "0" for i in range(0, len(packed), 4))
-    bounds = [(ox, oz, ox + cell * nx, oz + cell * nz)]
-    bounds.extend(records(r"min:\((\d+),(\d+)\),max:\((\d+),(\d+)\),density:"))
+    forests = records(r"min:\((\d+),(\d+)\),max:\((\d+),(\d+)\),density:")
+    bounds = list(forests)
+    if "relief:[" in data:
+        # Empty cells in an extended packed grid still support actors and ore.
+        # Exclude every active node plus both sides of its interpolation span.
+        try:
+            from studio_cover import active_rectangles, field_of
+        except ModuleNotFoundError:
+            from scripts.studio_cover import active_rectangles, field_of
+        field, _ = field_of(data)
+        bounds.extend(active_rectangles(field, y))
+    else:
+        bounds.append((ox, oz, ox + cell * nx, oz + cell * nz))
     boxes = records(r"min:\((\d+),(\d+),(\d+)\),max:\((\d+),(\d+),(\d+)\)")
     ores = records(r"min:\((\d+),(\d+),(\d+)\),max:\((\d+),(\d+),(\d+)\),material:(\d+)")
     hills = [b for b in boxes if b[1] == y]
     assert len(hills) <= 16 and len(ores) + len(hills) == len(boxes)
-    assert len(ores) <= 32 and len(bounds) <= 17
+    assert len(ores) <= 32 and len(forests) <= 16
     assert all(0 <= b[i] < b[i+3] <= size for b in boxes for i, size in enumerate((sx, sy, sz)))
     bounds.extend((x, z, u, v) for x, _, z, u, _, v in hills)
 
