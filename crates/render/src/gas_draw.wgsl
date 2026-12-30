@@ -1300,15 +1300,15 @@ fn sample_planar_ground(
         let m11=planar_neighbor_material(b1.x,by,b1.y);
 
         // Reuse the current four ground samples for a broad, continuous
-    // estimate of host cover. This cannot select a mineral hit.
-    if ore_material(code) && px_fp<1.6 && normal.y>.60 {
-        let h00=select(0.,1.,natural_ground(m00) && !ore_material(m00));
-        let h10=select(0.,1.,natural_ground(m10) && !ore_material(m10));
-        let h01=select(0.,1.,natural_ground(m01) && !ore_material(m01));
-        let h11=select(0.,1.,natural_ground(m11) && !ore_material(m11));
-        *host_share=mix(mix(h00,h10,f.x),mix(h01,h11,f.x),f.y);
-    }
-    let c00=select(code,m00,terrain_splat_eligible(m00));
+        // estimate of host cover. This cannot select a mineral hit.
+        if ore_material(code) && px_fp<1.6 && normal.y>.60 {
+            let h00=select(0.,1.,natural_ground(m00) && !ore_material(m00));
+            let h10=select(0.,1.,natural_ground(m10) && !ore_material(m10));
+            let h01=select(0.,1.,natural_ground(m01) && !ore_material(m01));
+            let h11=select(0.,1.,natural_ground(m11) && !ore_material(m11));
+            *host_share=mix(mix(h00,h10,f.x),mix(h01,h11,f.x),f.y);
+        }
+        let c00=select(code,m00,terrain_splat_eligible(m00));
         let c10=select(code,m10,terrain_splat_eligible(m10));
         let c01=select(code,m01,terrain_splat_eligible(m01));
         let c11=select(code,m11,terrain_splat_eligible(m11));
