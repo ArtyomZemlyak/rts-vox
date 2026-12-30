@@ -268,6 +268,8 @@ pub struct Burst {
     /// ceiling and against neither half.
     pub(super) side: Option<bool>,
 }
+#[path = "range_fire_lane.rs"]
+mod fire_lane;
 #[path = "range_wave_energy.rs"]
 mod energy;
 /// Divide a phase quota without losing its remainder. `turn` is the offset
@@ -4262,7 +4264,7 @@ impl BlastRange {
                         && live_alive_bits == prepass_alive_bits
                         && a.order == pre.actor_order
                 });
-            let (target, target_distance) = if let Some(pre) = actor_prepass {
+            let (mut target, mut target_distance) = if let Some(pre) = actor_prepass {
                 (pre.target, pre.target_distance)
             } else {
                 let target = if kind == RangeUnitKind::NuclearSilo
@@ -4278,6 +4280,33 @@ impl BlastRange {
                 };
                 (target, target.map(distance))
             };
+            let gun = fire_lane::Gun::new(
+                kind, a.order, &b.tuning, &b.kinetic_config, &b.energy_config,
+            );
+            // The parallel pass supplies a preferred target. Only the serial
+            // phase sees all current body poses and damage. A fallback cannot
+            // reuse the old prepass aim (the target snapshot check below).
+            if let (Some(gun), Some(primary), Some(d)) = (gun, target, target_distance) {
+                let automatic = !matches!(a.order, Order::Attack(_)) || b.autonomous || !self.allied(id);
+                if automatic && gun.in_range(d)
+                    && gun.predicted(self, id, a, primary, d, &mut b.cached_target_aims, false)
+                        == fire_lane::Lane::Friendly {
+                    let candidates = (0..self.units.len())
+                        .filter(|&i| i != primary && hostile(i))
+                        .map(|i| (distance(i), i))
+                        .filter(|&(d, i)| gun.in_range(d) && (self.expedition.is_none()
+                            || !self.allied(id) || self.expedition_contact(i, d)))
+                        .collect();
+                    let fallback = fire_lane::alternate(a.target, primary, candidates, |i, d| {
+                        gun.predicted(self, id, a, i, d, &mut b.cached_target_aims, true)
+                            == fire_lane::Lane::Clear
+                    });
+                    (target, target_distance) = fallback.unzip();
+                    if target.is_none() {
+                        record_gate(&mut b.fire_trace, id, FireGate::Hold);
+                    }
+                }
+            }
             // Old saves may cache the nearest hostile alongside a ground
             // order. Drop the stale ID without invalidating the FIFO ticket.
             // Committing a different order already resets the charge.
@@ -5146,6 +5175,15 @@ impl BlastRange {
             } else {
                 muzzles.len().min(2)
             };
+            // Manual Attack retains its designation. Ground and Pilot never
+            // reach this guard. A blocked attempt spends no FIFO ticket.
+            if let (Some(gun), Some(&muzzle)) = (gun, muzzles.first()) {
+                if gun.trace(self, id, muzzle, p, false) == fire_lane::Lane::Friendly {
+                    a.charge = None;
+                    record_gate(&mut b.fire_trace, id, FireGate::Hold);
+                    continue;
+                }
+            }
             if shell {
                 let charge = *a.charge.get_or_insert(self.tick + config.charge_ticks);
                 if self.tick < charge {

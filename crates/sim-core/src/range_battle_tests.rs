@@ -7155,3 +7155,125 @@ fn shot_audit_records_real_contacts_and_never_enters_checkpoints() {
         assert!(live.battle.shot_events().is_empty());
     }
 }
+
+#[cfg(test)]
+mod direct_emplacement_lanes {
+    use super::*;
+
+    fn scene(kind: RangeUnitKind, allied: bool, flank: bool) -> BlastRange {
+        let mut l = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        l.battle = true;
+        l.size = [640, 192, 640];
+        l.blocks.clear();
+        l.shields.clear();
+        l.course = None;
+        l.clear_min = [64, 64];
+        l.clear_max = [600, 600];
+        let unit = |kind, allied, x, z| RangeUnitDef { weapon: None, kind, allied, at: [x, 16, z] };
+        l.units = vec![
+            unit(kind, allied, 132, 192),
+            unit(RangeUnitKind::Base, allied, 310, 192),
+            unit(RangeUnitKind::Tank, !allied, 490, 192),
+        ];
+        if flank {
+            l.units.push(unit(RangeUnitKind::Tank, !allied, 132, 560));
+        }
+        let mut r = BlastRange::with_layout(
+            ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap(), l,
+        ).unwrap();
+        r.set_navigation_workers(1);
+        r.set_physics_workers(1);
+        r.start_battle().unwrap();
+        for a in &mut r.battle.actors[1..] {
+            a.order = Order::Hold;
+        }
+        r.battle.trace_shots(true);
+        r
+    }
+
+    fn step(r: &mut BlastRange) {
+        r.battle.ai.next_tick = r.tick + r.battle.ai.tuning.decision_ticks;
+        r.step();
+    }
+
+    #[test]
+    fn blocked_auto_and_maintained_attack_slew_charge_and_launch_after_restore() {
+        for (kind, allied) in [(RangeUnitKind::TurretT1, true), (RangeUnitKind::TurretT2, false)] {
+            let mut r = scene(kind, allied, true);
+            let order = if allied { Order::Auto } else { Order::Attack(2) };
+            r.battle.actors[0].order = order;
+            for _ in 0..200 {
+                step(&mut r);
+                assert_eq!(r.battle.actors[0].order, order);
+                assert_eq!(r.battle.actors[0].target, Some(3));
+                if r.battle.actors[0].charge.is_some() { break; }
+            }
+            let ready = r.battle.actors[0].charge.expect("fallback should acquire a ticket");
+            let mut loaded = restore_checked(&r, "turret fallback", kind);
+            while r.tick <= ready {
+                if !allied {
+                    let request = orders::Request { actor: 0, order, destination: None };
+                    assert!(matches!(orders::validate(&r, &r.battle.actors, request, allied,
+                        orders::Replacement::Maintain), orders::Admission::Unchanged));
+                }
+                assert_eq!(r.battle.actors[0].charge, Some(ready));
+                step(&mut r);
+                step(&mut loaded);
+                if r.battle.actors[0].fired > 0 { break; }
+            }
+            assert_eq!(r.battle.actors[0].fired, 1);
+            assert!(r.battle.shot_events().iter().any(|event| matches!(event,
+                ShotAudit::Launch { owner: 0, target: Some(3), .. })));
+            assert_eq!(r.state_hash(), loaded.state_hash());
+        }
+    }
+
+    #[test]
+    fn no_clear_target_waits_and_manual_designation_never_retargets() {
+        for flank in [false, true] {
+            let mut r = scene(RangeUnitKind::TurretT1, true, flank);
+            if flank {
+                assert!(r.battle_order(0, Order::Attack(2), None));
+            }
+            for _ in 0..100 {
+                step(&mut r);
+                let gun = &r.battle.actors[0];
+                assert_eq!(gun.target, flank.then_some(2));
+                assert_eq!(gun.fired, 0);
+            }
+            // Deliberate fire at coordinates remains physical, even into one's own base.
+            assert!(r.battle_order(0, Order::Ground([310, 25, 192]), None));
+            let mut friendly = false;
+            for _ in 0..180 {
+                step(&mut r);
+                friendly |= r.battle.shot_events().iter().any(|event| matches!(event,
+                    ShotAudit::Contact { owner: 0, fired_allied: true,
+                        receiver: ContactReceiver::Body { id: 1, allied: true }, .. }));
+                if friendly { break; }
+            }
+            assert!(friendly);
+        }
+    }
+
+    #[test]
+    fn lane_tests_solids_not_the_box_and_stops_at_the_first_hostile() {
+        use fire_lane::{Gun, Lane};
+        let r = scene(RangeUnitKind::TurretT2, true, true);
+        let make = |kind, order| Gun::new(kind, order, &r.battle.tuning,
+            &r.battle.kinetic_config, &r.battle.energy_config);
+        let gun = make(RangeUnitKind::TurretT2, Order::Auto).unwrap();
+        let ray = |a: [i32; 3], p| gun.trace(&r, 0, a.map(Fx::from_int), p, false);
+        assert_eq!(ray([132, 25, 192], [490, 25, 192]), Lane::Friendly);
+        assert_eq!(ray([132, 162, 192], [490, 162, 192]), Lane::Clear);
+        assert_eq!(ray([132, 25, 192], [132, 25, 560]), Lane::Clear);
+        // Opposite bearing, same base, with the hostile tank now first.
+        let tank = aim_point(&r.units[2]);
+        assert_eq!(ray([580, tank[1], tank[2]], [250, tank[1], tank[2]]), Lane::Clear);
+        for kind in [RangeUnitKind::NuclearSilo, RangeUnitKind::ArtilleryTurretT2,
+            RangeUnitKind::ArtilleryTurretT3, RangeUnitKind::Commander,
+            RangeUnitKind::AegisVortexT1] {
+            assert!(make(kind, Order::Auto).is_none());
+        }
+        assert!(make(RangeUnitKind::TurretT1, Order::Ground([1,2,3])).is_none());
+    }
+}
