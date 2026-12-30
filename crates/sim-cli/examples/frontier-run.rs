@@ -25,6 +25,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --mode idle|player|auto   no local orders / tactical orders / CPU vs CPU
   --every N                 progress interval in ticks
   --out DIR                 write native tNNNNNN.bin at start, checkpoint and finish
+  --save-every N            also save every N ticks from start (requires --out, up to 120 extra saves)
   --allow-long              required above ten seconds of simulated time
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
@@ -46,6 +47,7 @@ struct Run {
     stop: u32,
     checkpoint: u32,
     every: u32,
+    save_every: Option<u32>,
     out: Option<PathBuf>,
     require_end: bool,
     expected: Option<u64>,
@@ -53,6 +55,16 @@ struct Run {
 
 fn faction(s: &str) -> Result<Faction, String> {
     battle_maps::faction_arg(s).ok_or_else(|| format!("unknown faction {s}"))
+}
+
+impl Run {
+    fn save_at(&self, tick: u32, done: bool) -> bool {
+        done || tick == self.start
+            || tick == self.checkpoint
+            || self
+                .save_every
+                .is_some_and(|step| tick >= self.start && (tick - self.start) % step == 0)
+    }
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
@@ -63,6 +75,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut stop = None;
     let mut checkpoint = None;
     let mut every = HZ;
+    let mut save_every = None;
     let mut out = None;
     let mut expected = None;
     let mut require_end = false;
@@ -86,6 +99,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
             }
             "--start" => start = number(&value()?)?,
             "--every" => every = number(&value()?)?,
+            "--save-every" => save_every = Some(number(&value()?)?),
             "--checkpoint" => checkpoint = Some(number(&value()?)?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--require-end" => require_end = true,
@@ -121,6 +135,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     if stop > 10 * HZ && !allow_long {
         return Err("pass --allow-long for runs over ten game seconds".into());
     }
+    if let Some(step) = save_every {
+        if step == 0 || out.is_none() {
+            return Err("--save-every needs a positive interval and --out".into());
+        }
+        // The endpoints and the single checkpoint are written independently.
+        let interior = (stop - start - 1) / step;
+        if interior > 120 {
+            return Err("increase --save-every to write at most 120 extra snapshots".into());
+        }
+    }
     let checkpoint = checkpoint.unwrap_or(start + (stop - start) / 2);
     if !(start..stop).contains(&checkpoint) {
         return Err("need start <= checkpoint < stop".into());
@@ -133,6 +157,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         stop,
         checkpoint,
         every,
+        save_every,
         out,
         require_end,
         expected,
@@ -280,8 +305,13 @@ impl Hubs {
     fn summary(&self, side: &str) -> String {
         format!(
             "{side}_hubs={} {side}_fabricators={} {side}_active_miners={} {side}_active_fabricators={} {side}_hub_sites={} {side}_hub_build_iu={}/{}",
-            self.built, self.fabricators, self.mining, self.fabricating,
-            self.sites, self.delivered, self.required
+            self.built,
+            self.fabricators,
+            self.mining,
+            self.fabricating,
+            self.sites,
+            self.delivered,
+            self.required
         )
     }
 }
@@ -379,7 +409,8 @@ fn run(opt: Run) -> Result<(), String> {
     for t in 0..=opt.stop {
         verify(&r, t, rules)?;
         let done = t == opt.stop || r.battle.phase != Phase::Fighting;
-        let mark = t == opt.start || t == opt.checkpoint || done;
+        // Extra evidence files must never move the replay checkpoint or drop orders.
+        let mark = opt.save_at(t, done);
         if mark || (t >= opt.start && (t - opt.start) % opt.every == 0) {
             report(&r);
         }
@@ -580,6 +611,31 @@ mod tests {
             assert_eq!(run.expected, Some(0xabc));
             assert!(run.require_end);
         }
+    }
+
+    #[test]
+    fn extra_saves_follow_start_and_preserve_the_replay_boundary() {
+        let run = parse(&[
+            "--start",
+            "7",
+            "--checkpoint",
+            "16",
+            "--stop",
+            "60",
+            "--out",
+            "captures",
+            "--save-every",
+            "12",
+        ])
+        .unwrap();
+        assert_eq!(run.checkpoint, 16);
+        let marks: Vec<_> = (0..=60).filter(|&t| run.save_at(t, t == 60)).collect();
+        assert_eq!(marks, [7, 16, 19, 31, 43, 55, 60]);
+        assert!(run.save_at(3, true));
+        assert!(parse(&["--save-every", "1"]).is_err());
+        assert!(parse(&["--save-every", "0", "--out", "captures"]).is_err());
+        assert!(parse(&["--save-every", "1", "--out", "captures", "--stop", "122"]).is_err());
+        assert!(parse(&["--save-every", "1", "--out", "captures", "--stop", "121"]).is_ok());
     }
 
     #[test]
