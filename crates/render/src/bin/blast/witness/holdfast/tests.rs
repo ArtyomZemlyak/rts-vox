@@ -75,7 +75,7 @@ fn check_faces(shell: &Shell, body: &UnitBody) {
     for v in &shell.knots {
         assert!(v.point.distance(v.origin) <= 0.4451);
         assert!(v.tint.is_finite() && v.tint.min_element() >= 0. && v.tint.max_element() <= 1.);
-        if v.cut || v.origin.y == 0. {
+        if v.origin.y == 0. {
             assert_eq!(v.point, v.origin);
         }
     }
@@ -96,6 +96,14 @@ fn check_faces(shell: &Shell, body: &UnitBody) {
         let owner = (centre - f.normal * 0.5).floor().as_ivec3();
         let air = (centre + f.normal * 0.5).floor().as_ivec3();
         assert!(present(body, owner) && !present(body, air));
+        if f.wound {
+            // A face stays inside the convex hull of its unique live owner.
+            // Check every moved corner, including shared lips and concavities.
+            for p in [a, b, c, d] {
+                let inside = p - owner.as_vec3();
+                assert!(inside.min_element() >= 0. && inside.max_element() <= 1.);
+            }
+        }
     }
 }
 
@@ -290,4 +298,83 @@ fn polypore_dry_centre_cool_band_and_pale_front_survive_distance() {
         }
     }
     assert!(upper > base * 1.7 && base > 0.);
+}
+
+
+#[test]
+fn polypore_fracture_never_creeps_into_missing_material() {
+    // Every 2x2x2 neighbourhood including opposing cuts and loose chips.
+    let q = IVec3::splat(3);
+    for mask in 1u16..255 {
+        let owns = |p: IVec3| {
+            let c = q - p;
+            mask & (1 << (c.x + c.y * 2 + c.z * 4)) != 0
+        };
+        let mut knot = Knot { cut: true, point: q.as_vec3(), origin: q.as_vec3(), ..default() };
+        knot.fray(&owns);
+        assert!(knot.point.distance(knot.origin) < 0.445);
+        for i in 0..8 {
+            let owner = q - IVec3::new(i & 1, (i >> 1) & 1, i >> 2);
+            if owns(owner) {
+                let d = knot.point - owner.as_vec3();
+                assert!(d.min_element() >= 0. && d.max_element() <= 1., "{mask} {d:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn polypore_loose_chips_share_tissue_frame_and_exposed_faces_with_wreck() {
+    use sim_core::{
+        burst::chunk::{Chunk, Shape},
+        damage::{Frame, V3},
+    };
+    let unit = fixture();
+    let template = &unit.body;
+    let growth = Growth::default();
+    let pitch = f32::from(template.mm) / voxel::unit::WORLD_MM as f32;
+    // Two actual overhang fragments, retained as a sparse list and a full
+    // detached body. Check a non-axis-aligned physical frame as well.
+    for chips in [vec![[10u8, 15, 26]], vec![[8, 16, 26], [9, 16, 26], [10, 16, 26]]] {
+        let mut body = template.clone();
+        body.vol.cols.fill(0);
+        let mut shape = Shape::default();
+        for &c in &chips {
+            let [x,y,z] = c.map(usize::from);
+            assert!(template.vol.get(x,y,z));
+            assert_eq!(template.finish_at(x, y, z), if x == 8 { FINISH_SMOKED } else { FINISH_ENERGY });
+            body.vol.set(x,y,z,true);
+            shape.add(c,0);
+        }
+        let frame = Frame::new(template, V3::ZERO, 731, V3::UP);
+        let chip = Chunk::new(0,1,chips.clone(),[frame;2],shape.clone());
+        let wreck = Chunk::from_body(0,1,Arc::new(body),[frame;2],shape);
+        let draw = |c| growth.detached(template,c,[1.;3],&unit.config);
+        let surfaces = draw(&chip);
+        let other = draw(&wreck);
+        assert_eq!(surfaces.len(),other.len());
+        let (basis, _) = render::model::section_frames(&chip)[0];
+        let mut count = 0;
+        let mut curved = false;
+        for ((k,b),(_,w)) in surfaces.iter().zip(&other) {
+            let &Surface::Finish(ch) = k else { panic!("wrong surface") };
+            assert!(CHANNELS.contains(&ch));
+            assert_eq!(b.pos,w.pos);
+            assert_eq!(b.idx,w.idx);
+            assert_eq!(b.col,w.col);
+            count += b.idx.len();
+            for (&p,&n) in b.pos.iter().zip(&b.nrm) {
+                let at = basis.transpose() * Vec3::from(p) / pitch;
+                assert!(at.x.abs() < 0.5 * chips.len() as f32 + 0.45);
+                assert!(at.y.abs().max(at.z.abs()) < 0.95);
+                let normal = basis.transpose() * Vec3::from(n);
+                assert!((normal.length()-1.).abs() < 0.001);
+                if ch == SCAR && normal.abs().max_element() < 0.98 {
+                    curved = true;
+                }
+            }
+        }
+        assert!(curved);
+        assert_eq!(count,(4*chips.len()+2)*6);
+    }
 }

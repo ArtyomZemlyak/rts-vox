@@ -58,7 +58,7 @@ pub(super) struct Growth(Arc<OnceLock<Vec<Shelf>>>);
 pub(crate) struct Cache(BTreeMap<usize, (Weak<UnitBody>, Growth)>);
 
 impl Cache {
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.0.clear();
     }
 
@@ -102,7 +102,7 @@ pub(crate) struct Materials {
 }
 
 impl Materials {
-    pub(super) fn burned_for(
+    pub(crate) fn burned_for(
         &self,
         handle: &Handle<StandardMaterial>,
     ) -> Option<Handle<StandardMaterial>> {
@@ -112,7 +112,7 @@ impl Materials {
             .cloned()
     }
 
-    pub(super) fn get(
+    pub(crate) fn get(
         &mut self,
         channel: usize,
         dead: bool,
@@ -366,8 +366,10 @@ struct Knot {
     count: f32,
     dent: f32,
     cut: bool,
+    fracture: Vec3, // area-weighted normal, separate from the outer rind
+    occlusion: f32,
     // The four live tissues share positions, normals and albedo, with one
-    // local index per material and projection. Cuts have hard face normals.
+    // local index per material and projection. Fresh cuts own their UV seams.
     local: [u32; 12],
     weight: Vec3, // cap, gill, margin
 }
@@ -385,13 +387,39 @@ struct Shell {
     faces: Vec<Face>,
 }
 
+fn wear<T: Copy + Into<u64>>(
+    dents: &BTreeMap<[u8; 3], T>, body: &UnitBody, at: [usize; 3],
+    config: &modding::explosion::ExplosionConfig,
+) -> f32 {
+    if dents.is_empty() { return 0.; }
+    let Some(&work) = dents.get(&at.map(|v| v as u8)) else { return 0. };
+    let cost = sim_core::blast::unit_work(body, at, config);
+    let work: u64 = work.into();
+    (work as f32 / cost.max(1) as f32).clamp(0., 1.)
+}
+
 impl Shell {
     fn extract(snapshot: &Snapshot, template: &UnitBody) -> Self {
         let body = &snapshot.body;
-        let dim = grid(body) + IVec3::ONE;
+        Self::from_cells(
+            template, cells(body), IVec3::ZERO, grid(body),
+            |p| present(body, p),
+            |cell| wear(&snapshot.dents, body, cell, &snapshot.config),
+        )
+    }
+
+    fn from_cells(
+        template: &UnitBody,
+        owners: impl Iterator<Item = [usize; 3]>,
+        lo: IVec3,
+        size: IVec3,
+        occupied: impl Fn(IVec3) -> bool,
+        damage: impl Fn([usize; 3]) -> f32,
+    ) -> Self {
+        let dim = size + IVec3::ONE;
         let mut lookup = vec![u32::MAX; (dim.x * dim.y * dim.z) as usize];
         let mut shell = Self::default();
-        for [x, y, z] in cells(body) {
+        for [x, y, z] in owners {
             let cell = IVec3::new(x as i32, y as i32, z as i32);
             let finish = template.finish_at(x, y, z);
             let pigment = match finish {
@@ -400,20 +428,10 @@ impl Shell {
                 FINISH_SMOKED => Vec3::Z,
                 _ => Vec3::ZERO,
             };
-            let wear = if snapshot.dents.is_empty() {
-                0.
-            } else {
-                snapshot
-                    .dents
-                    .get(&[x as u8, y as u8, z as u8])
-                    .map_or(0., |&work| {
-                        let cost = sim_core::blast::unit_work(body, [x, y, z], &snapshot.config);
-                        (work as f32 / cost.max(1) as f32).clamp(0., 1.)
-                    })
-            };
+            let wear = damage([x, y, z]);
             for (axis, dir) in SIDES.into_iter().enumerate() {
                 let across = cell + dir;
-                if present(body, across) {
+                if occupied(across) {
                     continue;
                 }
                 let wound = present(template, across);
@@ -425,7 +443,7 @@ impl Shell {
                 }
                 let normal = dir.as_vec3();
                 let corners = [p, p + a, p + a + b, p + b].map(|q| {
-                    let slot = &mut lookup[index(q, dim)];
+                    let slot = &mut lookup[index(q - lo, dim)];
                     if *slot == u32::MAX {
                         *slot = shell.knots.len() as u32;
                         shell.knots.push(Knot {
@@ -452,6 +470,11 @@ impl Shell {
                     wound,
                     core: finish == FINISH_CORE,
                 });
+            }
+        }
+        for v in &mut shell.knots {
+            if v.cut {
+                v.fray(&occupied);
             }
         }
         shell
@@ -515,17 +538,22 @@ impl Shell {
         // impacts. Both halves of a material boundary see the same normal.
         sums.fill(Vec3::ZERO);
         for f in &self.faces {
-            if f.wound {
-                continue;
-            }
             let [a, b, c, d] = f.corners.map(|i| self.knots[i].point);
             let cross = (c - a).cross(d - b);
             for i in f.corners {
-                sums[i] += cross;
+                if f.wound {
+                    self.knots[i].fracture += cross;
+                } else {
+                    sums[i] += cross;
+                }
             }
         }
         for (v, sum) in self.knots.iter_mut().zip(sums) {
             v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
+            if v.cut {
+                // Ease the broken lip, retaining a crease where rind meets pith.
+                v.fracture = (v.fracture + 0.42 * sum).normalize_or_zero();
+            }
         }
     }
 
@@ -606,7 +634,9 @@ impl Shell {
                 if group < 4 {
                     v.local[slot] = id;
                 }
-                let normal = if group == 4 || v.normal == Vec3::ZERO {
+                let normal = if f.wound && v.fracture.dot(f.normal) > 0. {
+                    (v.fracture + 0.15 * f.normal).normalize()
+                } else if group == 4 || v.normal == Vec3::ZERO {
                     f.normal
                 } else {
                     v.normal
@@ -614,7 +644,7 @@ impl Shell {
                 let tint = if f.core {
                     Vec3::new(0.92, 0.33, 0.036)
                 } else if f.wound {
-                    Vec3::new(0.19, 0.048, 0.022) * (0.82 + 0.18 * (v.origin.y * 1.7).sin())
+                    v.pith()
                 } else {
                     v.tint
                 };
@@ -631,7 +661,7 @@ impl Shell {
                 // Positive per-axis scale keeps the projected tangent frame.
                 let tile = match group { 1 => 9.6, 2 => 10.7, _ => 13.6 };
                 let mut rest = position;
-                if group == 2 { rest.y *= 0.29; }
+                if group == 2 || f.wound { rest.y *= 0.29; }
                 buf.uv.push([rest.dot(u) / tile, rest.dot(w) / tile]);
                 buf.pos.push(position.to_array());
                 buf.nrm.push(normal.to_array());
@@ -672,6 +702,48 @@ fn growth_band(t: f32) -> Vec3 {
 }
 
 impl Knot {
+    // Only recess a broken vertex along axes where *all* surviving
+    // incident owners lie on the same side. Thus every wound triangle
+    // remains inside its actual cell, even on tiny bridges and inside bores.
+    // The undamaged surface keeps its old curvature solver.
+    fn fray(&mut self, occupied: &impl Fn(IVec3) -> bool) {
+        let q = self.origin.as_ivec3();
+        let mut sides = 0u8;
+        for mask in 0..8 {
+            let corner = IVec3::new(mask & 1, (mask >> 1) & 1, (mask >> 2) & 1);
+            if occupied(q - corner) {
+                sides |= 1 << mask;
+            }
+        }
+        self.occlusion = (sides.count_ones() as f32 - 3.).max(0.) * 0.21;
+        if self.origin.y == 0. || sides == 0 {
+            return;
+        }
+        let inward = Vec3::from_array([0xaa_u8, 0xcc, 0xf0].map(|neg| {
+            if sides & neg == 0 { 1. } else if sides & !neg == 0 { -1. } else { 0. }
+        }));
+        let p = self.origin;
+        let texture = grain(Vec2::new(p.x + 0.25 * p.y, p.z - 0.17 * p.y) / 47., 12, 37);
+        let depth = if inward.length_squared() >= 2. {
+            0.31 + 0.065 * texture
+        } else {
+            0.055 + 0.035 * texture
+        };
+        self.point += inward.normalize_or_zero() * (depth + self.dent * 0.045);
+    }
+
+    fn pith(&self) -> Vec3 {
+        // Grain follows the stem in original material space. Flight, split
+        // order and the camera do not change the fibres on a severed part.
+        let p = self.origin;
+        let field = Vec2::new(p.x + 0.09 * p.y, p.z - 0.14 * p.y);
+        let cord = grain(field / 53., 17, 53);
+        let bruise = grain(field / 83., 9, 31);
+        let pulp = OCHRE.lerp(FLAX, 0.62 + cord * 0.25);
+        let tint = WALNUT.lerp(pulp, 0.58 + 0.25 * bruise + 0.12 * cord);
+        tint * (1. - 0.52 * self.occlusion) * (1. - 0.68 * self.dent)
+    }
+
     fn dress(&mut self, shelves: &[Shelf], team: Vec3, foot: Vec3) {
         let p = self.point;
         let mut nearest = None;
@@ -741,7 +813,7 @@ impl Knot {
             self.point = self.origin + shift.clamp_length_max(0.445);
         }
         if self.cut {
-            self.tint *= 0.57;
+            self.tint *= 0.73 - 0.24 * self.occlusion;
         }
         self.tint = self.tint
             .lerp(Vec3::new(0.045, 0.014, 0.009), self.dent * 0.92)
@@ -749,14 +821,21 @@ impl Knot {
     }
 }
 
+#[path = "holdfast/detached.rs"]
+mod detached;
+pub(crate) use detached::section;
+
+fn foot(body: &UnitBody) -> Vec3 {
+    let (x, _, z) = body.core;
+    let half = f32::from(body.core_size) * 0.5;
+    Vec3::new(f32::from(x) + half, 0., f32::from(z) + half)
+}
+
 impl Growth {
     pub(super) fn build(&self, unit: &Snapshot, pristine: &UnitBody) -> Vec<Built> {
         let shelves = self.0.get_or_init(|| Shelf::discover(pristine));
         let mut skin = Shell::extract(unit, pristine);
-        let (x, _, z) = pristine.core;
-        let half = f32::from(pristine.core_size) * 0.5;
-        let foot = Vec3::new(f32::from(x) + half, 0., f32::from(z) + half);
-        skin.sculpt(shelves, Vec3::from(body_tint(unit.allied, unit.id)), foot);
+        skin.sculpt(shelves, Vec3::from(body_tint(unit.allied, unit.id)), foot(pristine));
         skin.split(&unit.body)
             .into_iter()
             .zip(CHANNELS)

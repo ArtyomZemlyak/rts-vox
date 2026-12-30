@@ -651,6 +651,11 @@ pub fn aegis_hover_glow(
             let Some(mut profile) = unit_glow_profile(unit.kind) else {
                 continue;
             };
+            // A living Studio holdfast has no stock command-base lantern.
+            if unit.kind == RangeUnitKind::Base && witness::holdfast::supports(&scene.sim, id)
+                && unit_names::picture(&scene.sim, id).is_none() {
+                continue;
+            }
             if !unit_glow_active(unit, profile) {
                 continue;
             }

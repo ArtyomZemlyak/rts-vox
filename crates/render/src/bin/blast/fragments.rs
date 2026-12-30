@@ -37,6 +37,8 @@ pub struct Cache {
     metric_materials: BTreeMap<[u8; 3], Handle<StandardMaterial>>,
     chunks: BTreeMap<u64, Vec<Handle<Mesh>>>,
     slots: dense::Slots,
+    tissue: witness::holdfast::Materials,
+    growth: witness::holdfast::Cache,
     batches: batches::Batches,
     instancer: instancer::Instancer,
 }
@@ -117,6 +119,11 @@ fn section_picture(
 #[derive(Component)]
 pub struct PolygonSection(pub u64);
 
+fn organic(sim: &sim_core::blast::BlastRange, chunk: &sim_core::burst::chunk::Chunk) -> bool {
+    chunk.segment.is_none() && chunk.prior_kil() == 0
+        && witness::holdfast::supports(sim, usize::from(chunk.template))
+}
+
 fn section_geometry(
     scene: &Scene,
     chunk: &sim_core::burst::chunk::Chunk,
@@ -124,10 +131,15 @@ fn section_geometry(
     tint: [f32; 3],
     polygonal: bool,
     atlas: bool,
+    growth: Option<&mut witness::holdfast::Cache>,
 ) -> Vec<(MaterialSurface, MeshBuf)> {
     use render::model::{SectionArt, SectionModel};
     let id = usize::from(chunk.template);
     let Some(unit) = scene.sim.units.get(id) else { return Vec::new() };
+    let picture = section_picture(&scene.sim, chunk);
+    if polygonal && picture.is_none() && organic(&scene.sim, chunk) {
+        return witness::holdfast::section(&scene.sim, chunk, tint, growth);
+    }
     let local;
     let (source, art) = if let Some(body) = section_authored(unit, chunk) {
         let is_prior = unit
@@ -155,7 +167,7 @@ fn section_geometry(
         ).unwrap_or(stock);
         (source, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
     };
-    let model = section_picture(&scene.sim, chunk).map(|pack| SectionModel {
+    let model = picture.map(|pack| SectionModel {
         pack, view: render::model::polygon::View::select(polygonal, atlas),
         charred: !unit.status.alive,
     });
@@ -530,6 +542,7 @@ pub fn draw(
     let mut section_budget = SectionBudget::default();
 
     let restored = cache.generation.replace(scene.generation) != Some(scene.generation);
+    if restored { cache.growth.clear(); }
     let use_gpu = gpu_input.is_some();
     if let Some(mut gpu) = gpu_input {
         for e in &batch_entities {
@@ -620,6 +633,8 @@ pub fn draw(
         materials: cached_materials,
         metric_materials,
         instancer,
+        tissue,
+        growth,
         ..
     } = &mut *cache;
     for (entry_idx, entry) in slots.entries.iter_mut().enumerate() {
@@ -647,7 +662,8 @@ pub fn draw(
             section_authored(unit, chunk).is_none()
                 && render::model::polygon::series::available(section_kind(chunk, unit.kind))
         });
-        let polygonal = use_models && (picture.is_some() || equipped);
+        let fungal = picture.is_none() && binding.is_some_and(|chunk| organic(&scene.sim, chunk));
+        let polygonal = use_models && (picture.is_some() || equipped || fungal);
         let colour_key = diagnostic.then(|| laboratory::metric_quantize(laboratory::fragment_metric_colour(f, &scene.sim, mode)));
         let diagnostic_material = colour_key.map(|key| laboratory::fragment_metric_material(key, metric_materials, &mut materials));
         // A view change must not wait behind physical section mesh work. These
@@ -658,13 +674,16 @@ pub fn draw(
                 // Power off detached parts even when their replacement mesh
                 // waits for budget. Keep diagnostic material restoration cold too.
                 if matches!(entry.prepared, dense::Prepared::Replace((_, true), _)) && !slot.key.1 {
-                    if let Some(bank) = pbr_mats.as_deref() {
-                        for (&child, original) in slot.children.iter().zip(&mut appearance.materials) {
-                            if let Some(burned) = bank.burned_for(original) {
-                                *original = burned;
-                                if !diagnostic {
-                                    commands.entity(child).insert(MeshMaterial3d(original.clone()));
-                                }
+                    for (&child, original) in slot.children.iter().zip(&mut appearance.materials) {
+                        let burned = if fungal && appearance.polygonal {
+                            tissue.burned_for(original)
+                        } else {
+                            pbr_mats.as_deref().and_then(|bank| bank.burned_for(original))
+                        };
+                        if let Some(burned) = burned {
+                            *original = burned;
+                            if !diagnostic {
+                                commands.entity(child).insert(MeshMaterial3d(original.clone()));
                             }
                         }
                     }
@@ -836,7 +855,7 @@ pub fn draw(
                     let is_pbr_pic = picture.is_some_and(|p| p.is_pbr());
                     let batch = atlas.as_deref().filter(|_| polygonal && picture.is_some() && !is_pbr_pic);
                     let mut surfaces = section_geometry(
-                        &scene, chunk, template, tint, polygonal, batch.is_some(),
+                        &scene, chunk, template, tint, polygonal, batch.is_some(), Some(&mut *growth),
                     );
                     if rail.is_some() {
                         uploaded = rail_upload_bytes(&surfaces);
@@ -876,7 +895,10 @@ pub fn draw(
                         };
                         if let Some(original) = original { appearance.colours.push((handle.clone(), original)); }
                         handles.push(handle.clone());
-                        let original_material = if is_pbr_surf {
+                        let original_material = if polygonal && fungal {
+                            let MaterialSurface::Finish(k) = finish else { unreachable!() };
+                            tissue.get(k, dead, &mut materials, images.as_deref_mut())
+                        } else if is_pbr_surf {
                             pbr_mats
                                 .as_deref_mut()
                                 .zip(images.as_deref_mut())
@@ -919,7 +941,7 @@ pub fn draw(
             if polygonal {
                 commands.entity(entity).insert(PolygonSection(f.id));
             }
-            if picture.is_some() || equipped {
+            if picture.is_some() || equipped || fungal {
                 commands.entity(entity).insert(model_grid::Section(f.id));
             }
             chunks.insert(f.id, handles);

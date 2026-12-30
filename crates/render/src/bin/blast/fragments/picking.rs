@@ -70,6 +70,7 @@ pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl F
     let mut end = limit;
     let mut best = None;
     let mut templates = BTreeMap::new();
+    let mut growth = witness::holdfast::Cache::default();
     // No per-frame scan or index maintenance: this runs only on a pipette click.
     for f in &scene.sim.matter.debris.fragments {
         let centre = pos([f.position.x, f.position.y, f.position.z]);
@@ -104,7 +105,7 @@ pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl F
                 templates.entry(kind.index())
                     .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(kind, [0, 0, 0]).body)
             });
-            section_geometry(scene, c, template, [1.0; 3], polygonal, false)
+            section_geometry(scene, c, template, [1.0; 3], polygonal, false, Some(&mut growth))
                 .into_iter()
                 .map(|(_, b)| b)
                 .collect::<Vec<_>>()
@@ -143,7 +144,7 @@ pub fn surface(scene: &Scene, f: &Fragment, polygonal: bool) -> Vec<render::geom
             stock = sim_core::blast::RangeUnit::of_kind(section_kind(c, unit.kind), [0, 0, 0]).body;
             &stock
         };
-        section_geometry(scene, c, template, [1.0; 3], polygonal, false)
+        section_geometry(scene, c, template, [1.0; 3], polygonal, false, None)
             .into_iter()
             .map(|(_, b)| b)
             .collect()
