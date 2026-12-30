@@ -216,7 +216,19 @@ impl BlastRange {
                 let [x, z] = head.center;
                 let u = self.units.get(slot)?;
                 let reach = self.mining()?.data().kind(K::Commander)?.dig_reach;
-                if !self.live_mine(side, slot)
+                // Older terminal snapshots can retain a head on a hub
+                // destroyed by a delayed hit. It has no further work or
+                // power rights; preserve the record until the next step.
+                let final_wreck = matches!(
+                    self.battle.phase,
+                    Phase::Victory | Phase::Defeat | Phase::Draw
+                ) && !u.status.alive
+                    && u.kind == K::GrebenStorage
+                    && self.allied(slot) == side
+                    && !self.unit_under_construction(slot)
+                    && !self.is_rail_bound(slot)
+                    && !self.replication.manual.contains(&head.slot);
+                if (!final_wreck && !self.live_mine(side, slot))
                     || self.mining()?.tank(slot).is_some()
                     || x <= 0
                     || z <= 0
@@ -308,11 +320,14 @@ impl BlastRange {
         }
     }
 
-    fn industrial_idle(&self, id: usize) -> bool {
+    fn industrial_enabled(&self, id: usize) -> bool {
         !self.replication.manual.contains(&(id as u16))
-            && !self.build_plans.queues.contains_key(&(id as u16))
             && !self.idle_enemy(id)
             && !self.is_rail_bound(id)
+    }
+
+    fn industrial_idle(&self, id: usize) -> bool {
+        self.industrial_enabled(id) && !self.build_plans.queues.contains_key(&(id as u16))
     }
 
     pub(super) fn live_mine(&self, side: bool, id: usize) -> bool {
@@ -322,7 +337,13 @@ impl BlastRange {
             && self.allied(id) == side
             && self.faction(side).is_some_and(|f| f.replicates())
             && !self.unit_under_construction(id)
-            && self.industrial_idle(id)
+            && self.industrial_enabled(id)
+            // A Greben Build dispatches drones by quota. They may work at
+            // the very site financed by this drill. Stopping the drill here
+            // would starve that site and invalidate a just-queued snapshot.
+            && self.build_plans.queues.get(&(id as u16)).is_none_or(|q| {
+                q.front().is_some_and(|p| matches!(p.order, Order::Build(_)))
+            })
             && self
                 .battle
                 .actors
@@ -331,6 +352,9 @@ impl BlastRange {
     }
 
     pub(super) fn replication_power_requests(&self, requests: &mut [u64]) {
+        if self.battle.phase != Phase::Fighting {
+            return;
+        }
         for side in [false, true] {
             for head in self.replication.heads(side) {
                 let slot = usize::from(head.slot);
@@ -345,6 +369,16 @@ impl BlastRange {
     // The normal power pass funds the next cut. Persist the grant since the
     // next dig phase precedes construction, including immediately after load.
     pub(super) fn power_local_miners(&mut self) {
+        if self.battle.phase != Phase::Fighting {
+            // Physics can keep settling after the contest has ended.
+            // Never fund another cut. Drop only the heads that died.
+            let units = &self.units;
+            for plan in &mut self.replication.sides {
+                plan.heads
+                    .retain(|head| units[usize::from(head.slot)].status.alive);
+            }
+            return;
+        }
         for side in [false, true] {
             for index in 0..self.replication.heads(side).len() {
                 let slot = usize::from(self.replication.heads(side)[index].slot);
@@ -718,6 +752,19 @@ impl BlastRange {
             return;
         }
 
+        // Drone dispatch can coexist with a funded drill, not with a
+        // fresh automatic commitment. Respect the player's production
+        // line as well. Check actual connectivity only on investment
+        // passes; the ordinary power phase still meters every cut.
+        hubs.retain(|&slot| self.industrial_idle(slot) && self.production_front(slot).is_none());
+        if !hubs.is_empty() && self.economic_rules().drone_power != 0 {
+            let (islands, _) = self.power_islands(&[]);
+            hubs.retain(|&slot| islands[slot].is_some());
+        }
+        if hubs.is_empty() {
+            return;
+        }
+
         // One successful commitment per pass. A missing builder takes
         // precedence over a new foundation, otherwise expand before buying
         // surplus crawlers. Price and actual debit both use normal SIM paths.
@@ -738,10 +785,7 @@ impl BlastRange {
         } else {
             return;
         };
-        if let Some(&hub) = hubs
-            .iter()
-            .find(|&&slot| self.production_front(slot).is_none())
-        {
+        if let Some(&hub) = hubs.first() {
             if let Some((cost, _, _)) = self.production_quote(hub, product) {
                 let protected = if operational > 0 && product == K::Crawler {
                     outstanding

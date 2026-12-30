@@ -10,6 +10,10 @@ fn scene() -> BlastRange {
 }
 
 fn scene_with_pace(drill_permille: Option<u16>) -> BlastRange {
+    station(drill_permille, true, false)
+}
+
+fn station(drill_permille: Option<u16>, side: bool, short: bool) -> BlastRange {
     let mut layout =
         RangeLayout::from_ron(include_str!("../../../data/fixture-drive.ron")).unwrap();
     layout.size = [1600, 384, 1600];
@@ -59,12 +63,21 @@ fn scene_with_pace(drill_permille: Option<u16>) -> BlastRange {
             material: 17,
         },
     ];
-    let contest = Contest {
+    if !side {
+        for u in &mut layout.units {
+            u.allied = !u.allied;
+        }
+        layout.idle_enemies = false;
+    }
+    let mut contest = Contest {
         player: Faction::Terrans,
         rival: Faction::Cybers,
         drill_permille,
         ..Contest::stock()
     };
+    if short {
+        contest.machine_quota = 1;
+    }
     let config =
         modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
             .unwrap();
@@ -74,9 +87,9 @@ fn scene_with_pace(drill_permille: Option<u16>) -> BlastRange {
     r.start_battle().unwrap();
     r.frontier_industry();
     r.construction_phase();
-    assert_eq!(r.replication.heads(true).len(), 1);
-    assert!(r.replication.heads(true)[0].powered);
-    assert!(r.replication.heads(true)[0].ore_only);
+    assert_eq!(r.replication.heads(side).len(), 1);
+    assert!(r.replication.heads(side)[0].powered);
+    assert!(r.replication.heads(side)[0].ore_only);
     r
 }
 
@@ -253,4 +266,181 @@ fn replication_rejects_forged_heads_and_foreign_projects() {
     let mut b = Blob::new();
     r.replication.save(&mut b);
     assert!(Replication::read(&mut Scan::new(&b.v), r.units.len()).is_none());
+}
+
+fn fund_expansion(r: &mut BlastRange) -> u64 {
+    let batch = r.economic_rules().drone_batch;
+    let store = r.mining().unwrap().haul().unwrap().store(true);
+    assert_eq!(r.matter.economy.ledger.generate(store, batch), batch);
+    let share = u64::from(r.replication.sides[1].share);
+    r.replication.credit(true, (batch * 100).div_ceil(share));
+    batch
+}
+
+fn roundtrip(r: &BlastRange) -> BlastRange {
+    let bytes = r.snapshot();
+    let copy = BlastRange::restore_serial(r.config, &bytes).expect("industry checkpoint");
+    assert_eq!(r.state_hash(), copy.state_hash());
+    copy
+}
+
+#[test]
+fn replication_build_on_own_project_keeps_funded_head_and_replays_cancel() {
+    use crate::blast::battle::commands::Command;
+    let mut a = scene();
+    let batch = fund_expansion(&mut a);
+    a.frontier_industry();
+    let (site, parent) = a.replication.sides[1].project.unwrap();
+    assert_eq!(usize::from(parent), HUB);
+    let site = usize::from(site);
+    assert!(a
+        .execute_command(Command::Order {
+            actor: HUB,
+            order: Order::Build(site),
+            destination: None,
+        })
+        .accepted());
+    assert!(a.live_mine(true, HUB));
+    assert!(!a.industrial_idle(HUB));
+    assert_eq!(a.growth_payment_limit(true, site), batch);
+    let mut b = roundtrip(&a);
+    for r in [&mut a, &mut b] {
+        r.frontier_industry();
+        assert_eq!(r.replication.heads(true).len(), 1);
+        assert_eq!(r.growth_payment_limit(true, site), batch);
+        assert!(r
+            .execute_command(Command::CancelConstruction { site })
+            .accepted());
+        assert!(r.replication.sides[1].project.is_none());
+        assert!(r.replication.sides[1].paused);
+    }
+    assert_eq!(a.state_hash(), b.state_hash());
+    drop(b);
+    let mut b = roundtrip(&a);
+    for r in [&mut a, &mut b] {
+        r.order_plan_phase();
+        assert!(r.order_queue(HUB).is_empty());
+        r.frontier_industry();
+        r.construction_phase();
+        assert!(r.replication.heads(true)[0].powered);
+        r.step();
+        assert!(r.frontier().unwrap().1.player.ore > 0);
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    assert_eq!(a.state_hash(), b.state_hash());
+}
+
+#[test]
+fn replication_build_dispatch_cannot_start_an_unrelated_order_or_defeat_manual_hold() {
+    use crate::blast::battle::commands::Command;
+    let mut r = scene();
+    fund_expansion(&mut r);
+    let site = r
+        .create_construction_site(K::TurretT1, true, [550, 16, 1200])
+        .unwrap();
+    assert!(r
+        .execute_command(Command::QueueOrder {
+            actor: HUB,
+            order: Order::Build(site),
+            destination: None,
+        })
+        .accepted());
+    assert_eq!(r.validate_replication(), Some(()));
+    assert!(r.replication.heads(true)[0].powered);
+    let mut replay = roundtrip(&r);
+    cut(&mut replay);
+    assert!(replay.mining().unwrap().mined > 0);
+    drop(replay);
+    r.frontier_industry();
+    assert!(r.live_mine(true, HUB));
+    assert!(r.replication.sides[1].project.is_none());
+    assert!(r.production_front(HUB).is_none());
+    assert!(r.battle_order(HUB, Order::Hold, None));
+    assert!(r.replication.heads(true).is_empty());
+    r.frontier_industry();
+    assert!(!r.live_mine(true, HUB));
+    assert!(r.replication.sides[1].project.is_none());
+    let mut r = roundtrip(&r);
+    assert!(r.battle_order(HUB, Order::Auto, None));
+    r.units[0].status.alive = false;
+    r.frontier_industry();
+    r.construction_phase();
+    assert!(!r.replication.heads(true)[0].powered);
+    assert!(r.replication.sides[1].project.is_none());
+}
+
+#[test]
+fn replication_build_excludes_a_rail_assignment_and_rejects_a_deck_factory() {
+    let mut r = scene();
+    assert!(!K::GrebenStorage.mountable_on_deck());
+    assert!(K::RailFieldFactory.mountable_on_deck());
+    r.ensure_rails();
+    assert!(r.mount_unit_on_rail_deck(0, HUB, [0; 3], 0).is_err());
+    assert!(r.live_mine(true, HUB));
+    // The current catalogue rejects this transfer before binding. Exercise
+    // the independent mining interlock using the SIM's actual consist lookup.
+    let n = r.units.len();
+    let bound = &mut r.ensure_rails().unit_consist_dense;
+    bound.resize(n, None);
+    bound[HUB] = Some(0);
+    assert!(r.is_rail_bound(HUB));
+    assert!(!r.live_mine(true, HUB));
+    assert_eq!(r.validate_replication(), None);
+    r.ensure_rails().unit_consist_dense[HUB] = None;
+    r.units[HUB].kind = K::RailFieldFactory;
+    assert!(!r.live_mine(true, HUB));
+    assert_eq!(r.validate_replication(), None);
+}
+
+fn break_hub(r: &mut BlastRange) {
+    // The loader recomputes status from real ownership. Remove actual core
+    // cells and debit their physical mass.
+    let u = &mut r.units[HUB];
+    let before = (u.removed.len(), u.seg_removed.len());
+    for z in 0..usize::from(u.body.vol.nz) {
+        for y in 0..usize::from(u.body.vol.ny) {
+            for x in 0..usize::from(u.body.vol.nx) {
+                if u.body.vol.get(x, y, z) && u.body.part_at(x, y, z) == voxel::Part::Core {
+                    assert!(u.body.remove(x, y, z));
+                    u.removed.push([x as u8, y as u8, z as u8]);
+                }
+            }
+        }
+    }
+    r.matter.annihilate_removed(HUB, u, before.0, before.1);
+    u.refresh_damage(HUB);
+    assert!(!u.status.alive);
+}
+
+#[test]
+fn replication_build_terminal_wreck_keeps_the_score_on_both_seats_and_old_snapshots() {
+    for side in [true, false] {
+        let mut r = station(Some(4), side, true);
+        let heads = r.replication.heads(side).to_vec();
+        r.step();
+        assert_eq!(
+            r.battle.phase,
+            if side { Phase::Victory } else { Phase::Defeat }
+        );
+        let score = r.frontier().unwrap().1;
+        assert!(score.account(side).ore > 0);
+        assert_eq!(score.account(!side).ore, 0);
+        let mut requests = vec![0; r.units.len()];
+        r.replication_power_requests(&mut requests);
+        assert_eq!(requests[HUB], 0);
+        break_hub(&mut r);
+        r.step();
+        assert_eq!(r.frontier().unwrap().1, score);
+        assert!(r.replication.heads(side).is_empty());
+        let mut current = roundtrip(&r);
+        // The previous writer retained the last head on terminal wrecks.
+        r.replication.sides[usize::from(side)].heads = heads;
+        let mut old = roundtrip(&r);
+        drop(r);
+        old.step();
+        current.step();
+        assert_eq!(old.frontier().unwrap().1, score);
+        assert_eq!(old.state_hash(), current.state_hash());
+        assert!(old.matter.economy.ledger.balanced());
+    }
 }
