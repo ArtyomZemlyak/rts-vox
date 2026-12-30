@@ -165,10 +165,14 @@ test('the report never substitutes a current default for a missing scent profile
 });
 
 // Exercise the actual packaged page without an engine or graphics driver.
-test('offline comparison selects counts by hash, steps to real sightings and rewinds',async t=>{
+async function openReport(t,width=600,height=360,large=false){
   const {main}=require('./mycelium-basins.cjs');
   const input=fixture(t), root=fs.mkdtempSync(path.join(os.tmpdir(),'tiny-map-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  if(large){
+    fs.writeFileSync(path.join(input,'map.csv'),'width_dm,depth_dm,ground_dm,ticks_per_second\n1280,1024,2,20\n');
+    fs.writeFileSync(path.join(input,'terrain.csv'),'x,y,z\n0,2,0\n1279,2,0\n0,2,1023\n1279,2,1023\n');
+  }
   for(const n of [1,3,10]){
     const dir=path.join(root,String(n));
     fs.cpSync(input,dir,{recursive:true});
@@ -186,7 +190,7 @@ test('offline comparison selects counts by hash, steps to real sightings and rew
   const ctx=new Proxy({getLineDash:()=>[]},{get:(o,k)=>o[k]??empty});
   function element(){
     const inner=new Map();
-    return {children:[],clientWidth:600,clientHeight:360,style:{setProperty:empty},classList:{toggle:empty},
+    return {children:[],clientWidth:width,clientHeight:height,style:{setProperty:empty},classList:{toggle:empty},
       parentElement:{},remove:empty,setAttribute:empty,addEventListener:empty,getContext:()=>ctx,
       click(){this.onclick()},append(...v){this.children.push(...v)},replaceChildren(){this.children=[]},
       querySelector(q){if(!inner.has(q))inner.set(q,element());return inner.get(q)},
@@ -202,6 +206,11 @@ test('offline comparison selects counts by hash, steps to real sightings and rew
     document:{getElementById:$,createElement:element,querySelector:$,querySelectorAll:()=>buttons,addEventListener:empty}};
   await vm.runInNewContext(script,sandbox);
   assert.equal($('failure').hidden,true,$('failure').textContent);
+  return {$,buttons,listeners,here,empty,refresh:()=>refresh()};
+}
+
+test('offline comparison selects counts by hash, steps to real sightings and rewinds',async t=>{
+  const {$,listeners,refresh,empty}=await openReport(t);
   assert.deepEqual($('deck').children.map(el=>el.hidden),[true,false,true]);
   assert.equal($('list').children[0].disabled,true);
   assert.match($('tick').href,/tick=0&mode=time&veins=10/);
@@ -219,4 +228,45 @@ test('offline comparison selects counts by hash, steps to real sightings and rew
   assert.match($('tick').href,/veins=1$/);
   listeners.keydown({code:'Escape',target:{},preventDefault:empty});refresh();
   assert.deepEqual($('deck').children.map(el=>el.hidden),[false,false,false]);
+});
+
+test('branches focus once, preserve ore framing and explicit overview across modes and ticks',async t=>{
+  for(const [width,height] of [[916,310],[1448,640]]){
+    const {$,buttons,listeners,here,refresh}=await openReport(t,width,height,true);
+    const card=$('deck').children[1];
+    const at=()=>new URLSearchParams($('tick').href.slice(1)).get('at');
+    const initial=at();
+    assert.ok(Math.abs(+initial.split(',')[2]*(height-42)/1024-4)<.001);
+    assert.equal(card.querySelector('.locator').hidden,false);
+    card.querySelector('.locator canvas').getBoundingClientRect=()=>({left:0,top:0,width,height});
+    card.querySelector('.locator').onclick({detail:1,clientX:width/2,clientY:height/2});refresh();
+    assert.equal(at(),'640,512,'+initial.split(',')[2]);
+    card.querySelector('.detail').click();refresh();
+    $('find').onclick();refresh();
+    assert.equal(at(),initial);
+    $('list').children[0].onclick();refresh();
+    const ore=at();
+    assert.notEqual(ore,initial);
+    for(const button of [buttons[2],buttons[0],buttons[1]]){
+      button.click();refresh();
+      assert.equal(at(),ore);
+    }
+    $('event').onclick();refresh();
+    assert.equal(at(),ore);
+    $('home').onclick();refresh();
+    assert.equal(at(),'640,512,1');
+    const overview=$('tick').href;
+    card.querySelector('.detail').click();refresh();
+    assert.equal(at(),initial);
+    card.querySelector('.navigator').click();refresh();
+    assert.equal(card.querySelector('.locator').hidden,true);
+    here.hash=overview;listeners.hashchange();refresh();
+    assert.equal(at(),'640,512,1');
+    here.hash='#tick=1&veins=10&mode=time&at=520.25,342.5,4.125';
+    listeners.hashchange();refresh();
+    assert.equal(at(),'520.25,342.5,4.125');
+    here.hash='#tick=1&veins=10&mode=time&at=520,342,4';
+    listeners.hashchange();refresh();
+    assert.equal(at(),'520,342,4');
+  }
 });

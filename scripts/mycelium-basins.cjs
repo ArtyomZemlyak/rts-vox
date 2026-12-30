@@ -250,6 +250,13 @@ article{display:flex;flex-direction:column;overflow:hidden;min-height:0}
 .map-title{padding:12px 13px 12px 16px;gap:10px;min-height:56px}
 .tag{margin-left:auto;font-weight:600;color:var(--key);background:var(--light);font-size:12px;white-space:nowrap;padding:4px 8px;border-radius:6px}
 .map-title button{color:#46635a}
+.map-title .detail,.map-title .navigator{display:none}
+.open .map-title .detail,.open .map-title .navigator{display:inline-flex;font-size:12px}
+.open .map-title .navigator[aria-pressed=true]{color:white}
+.locator{position:absolute;right:11px;top:10px;width:clamp(136px,12vw,206px);aspect-ratio:1.25;min-height:0;
+  background:#f8f5eb;overflow:hidden;box-shadow:0 2px 8px #18392930;border:1px solid #73847a;padding:0}
+.locator canvas{cursor:crosshair}
+@media(max-width:800px){.open .map-title .navigator,.locator{display:none}}
 .content{display:flex;flex:1;min-height:0}
 .plot{display:flex;flex-direction:column;flex:1;min-width:0}
 figure{position:relative;flex:1;overflow:hidden;min-height:260px;background:#f6f1e4;border-block:1px solid #dedbca}
@@ -357,7 +364,7 @@ dialog .row{justify-content:space-between}
 <dialog id="about"><div class="row"><h2>Как читать карту</h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
 <p>Общий такт показывает три независимых прогона. Толщина канала зависит от накопленного потока. Тонкие ветви разведки ещё не переносили груз. «Поиск» считает подключённые кончики таких ветвей без выемки и груза. «Поток» считает рёбра с грузом за этот такт. Перемычки образуют петли. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
 <p>Цвет возраста отмечает появление нынешнего узла. Знаки + и − показывают, сколько узлов появилось и выбыло за такт. Перенос слота учитывается в обоих числах. В режиме «Возраст» рыжие кольца отмечают прошлые позиции выбывших узлов. Причина выбытия неизвестна. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
-<p>Пока отростки ищут руду, скрытые жилы не видны. Нажмите «Геология», чтобы показать их пунктиром. Цвет появляется при первом наблюдении или выемке. «К находке» ведёт к первой записи открытой грани каждой жилы. На этом такте кольцо отмечает её точку. Если в записи нет такой отметки, время обнаружения остаётся неизвестным. Окрашенный контур показывает проекцию исходного запаса. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Толщина указана по границам блока. Ссылка под часами сохраняет такт, выбор карты и режим. В новых записях снятая доля считается по толщине каждого столбца. В старых записях без наблюдений видна только выемка. Горизонтали интерполированы между измеренными высотами при старте.</p>
+<p>Пока отростки ищут руду, скрытые жилы не видны. Нажмите «Геология», чтобы показать их пунктиром. Цвет появляется при первом наблюдении или выемке. «К находке» ведёт к первой записи открытой грани каждой жилы. На этом такте кольцо отмечает её точку. Если в записи нет такой отметки, время обнаружения остаётся неизвестным. Окрашенный контур показывает проекцию исходного запаса. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. «К ветвям» приближает участок у корня, «К сети» вмещает живые узлы, F возвращает всю карту. При воспроизведении выбранное окно остаётся на месте. На мини-карте щёлкните по нужному участку. Снимите «Обзор», если он закрывает ветви. Мелкие кольца развилок прорежены на тесных участках. Счётчик охватывает всю карту. Толщина указана по границам блока. Ссылка под часами сохраняет такт, выбор карты и режим. В новых записях снятая доля считается по толщине каждого столбца. В старых записях без наблюдений видна только выемка. Горизонтали интерполированы между измеренными высотами при старте.</p>
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
@@ -385,6 +392,7 @@ async function browser(payload,linkWidth) {
     const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
     let tick=end, open=-1, mode="tree", playing=false, clock=0, playTick=0, pending=0, loop=0;
     const cam={x:w/2,z:d/2,zoom:1};
+    let navigatorOn=true;
     const deck=$("deck");
     const side=document.createElement("aside");
     side.id="side";
@@ -508,8 +516,12 @@ async function browser(payload,linkWidth) {
     }
     function create(record,index){
       const card=document.createElement("article");
-      card.innerHTML='<div class="map-title"><h2></h2><span class="tag"></span><button class="openBtn"><svg><use href="#full"/></svg></button></div>'+
-        '<div class="content"><div class="plot"><figure><canvas tabindex="0"></canvas><div class="bubble" hidden></div></figure>'+
+      card.innerHTML='<div class="map-title"><h2></h2><span class="tag"></span>'+
+        '<button class="detail edge" title="Показать ветвление у корня">К ветвям</button>'+
+        '<button class="navigator edge" title="Показать или скрыть мини-карту">Обзор</button><button class="openBtn"><svg><use href="#full"/></svg></button></div>'+
+        '<div class="content"><div class="plot"><figure><canvas tabindex="0"></canvas>'+
+        '<button class="locator" hidden title="Выберите участок карты" aria-label="Перенести фокус по карте. Ввод возвращает к корню"><canvas aria-hidden="true"></canvas></button>'+
+        '<div class="bubble" hidden></div></figure>'+
         '<dl class="stats"><div><dt>Связано</dt><dd></dd></div><div><dt>Развилки</dt><dd></dd></div><div><dt>В пути</dt><dd></dd></div><div><dt>Доставлено</dt><dd></dd></div></dl>'+
         '<div class="pulse" title="Поисковые кончики · появилось и выбыло узлов · рёбер с грузом за этот такт"><span></span><span><b class="gain"></b> / <b class="gone"></b></span><span></span></div>'+
         '<div class="metric"><span class="subtle">Извлечено</span><span class="bar"><i></i></span><output></output></div></div></div>';
@@ -532,6 +544,20 @@ async function browser(payload,linkWidth) {
         lines:contours(record.ground), nodes:[],last:-1, hits:[],
         known:record.regions.length>0 && record.regions.every(b=>b[8]>=0 && b[12]>=0 && b[8]-b[10]===b[12]),
         total:record.regions.reduce((s,b)=>s+Math.max(b[8],0),0)
+      };
+      item.locator=find(".locator");
+      item.mini=find(".locator canvas");
+      item.nav=find(".navigator");
+      find(".detail").onclick=()=>focusBranches(item);
+      item.nav.onclick=()=>{navigatorOn=!navigatorOn;dirty();};
+      item.locator.onclick=e=>{
+        const root=item.nodes[0];
+        if(e.detail===0 && root)return setCam(root.x+.5,root.z+.5,cam.zoom);
+        const r=item.mini.getBoundingClientRect(), v=item.miniView;
+        if(!v || !r.width || !r.height)return;
+        const x=((e.clientX-r.left)*v.width/r.width-v.x)/v.s;
+        const z=((e.clientY-r.top)*v.height/r.height-v.z)/v.s;
+        setCam(x,z,cam.zoom);
       };
       gestures(item);
       return item;
@@ -731,6 +757,45 @@ async function browser(payload,linkWidth) {
       ctx.stroke(path);
     }
 
+    // A quiet locator of connected edges on the full physical footprint.
+    // No ore or future node positions. Use the same yaw, aspect and centre
+    // convention as the main viewport, even if the canvas is fractional.
+    function locator(c,v,dpi) {
+      const enabled=open===c.index && cam.zoom>1 && v.width>=580;
+      c.nav.disabled=!enabled;
+      c.nav.setAttribute("aria-pressed",String(enabled && navigatorOn));
+      c.locator.hidden=!(enabled && navigatorOn);
+      const mini=c.mini;
+      if(c.locator.hidden || !mini.clientWidth || !mini.clientHeight)return;
+      const width=mini.clientWidth, height=mini.clientHeight;
+      const cw=Math.round(width*dpi),ch=Math.round(height*dpi);
+      if(mini.width!==cw || mini.height!==ch){mini.width=cw;mini.height=ch;}
+      const ctx=mini.getContext("2d",{alpha:false});
+      const s=Math.min((width-8)/w,(height-8)/d);
+      const x=(width-w*s)/2,z=(height-d*s)/2;
+      c.miniView={s,x,z,width,height};
+      const X=p=>x+(p+.5)*s,Z=p=>z+(p+.5)*s;
+      ctx.setTransform(dpi,0,0,dpi,0,0);
+      ctx.fillStyle="#f8f5eb";ctx.fillRect(0,0,width,height);
+      ctx.fillStyle="#e9e6d7";ctx.fillRect(x,z,w*s,d*s);
+      const path=new Path2D(), tips=[];
+      for(const p of c.nodes){
+        if(p.state!==3 || p.parent<0)continue;
+        if(p.scout && (p.role&7)===1)tips.push(p);
+        const parent=c.nodes[p.parent];
+        path.moveTo(X(parent.x),Z(parent.z));path.lineTo(X(p.x),Z(p.z));
+      }
+      pen(ctx,path,"#648c7d",.85);
+      for(const p of tips)dot(ctx,X(p.x),Z(p.z),1.25,"#005441","#f8f5eb",.5);
+      const root=c.nodes[0];
+      if(root?.state===3)dot(ctx,X(root.x),Z(root.z),2,"#094e41");
+      const l=clamp(-v.x/v.s,0,w),r=clamp((v.width-v.x)/v.s,0,w);
+      const t=clamp(-v.z/v.s,0,d),b=clamp((v.height-v.z)/v.s,0,d);
+      const box=[x+l*s,z+t*s,(r-l)*s,(b-t)*s];
+      ctx.fillStyle="#ffcc414d";ctx.fillRect(...box);
+      ctx.lineWidth=3;ctx.strokeStyle="#fffdf7";ctx.strokeRect(...box);
+      ctx.lineWidth=1.4;ctx.strokeStyle="#6d411f";ctx.strokeRect(...box);
+    }
     function draw(c) {
       const {canvas,context:ctx,nodes}=c, v=extent(c);
       const {s,width,height,X,Z}=v;
@@ -741,7 +806,8 @@ async function browser(payload,linkWidth) {
       ctx.setTransform(dpi,0,0,dpi,0,0);
       world(c,ctx,v);
       const fat=open>=0?1.24:1;
-      const thin=clamp(.7+.22*s,.82,2.3)*fat;
+      const detail=c.index===open && c.detailed && mode!=="flow";
+      const thin=detail?clamp(.75+.13*s,.82,2):clamp(.7+.22*s,.82,2.3)*fat;
       ctx.lineCap=ctx.lineJoin="round";
       const layers=new Map(), ages=new Map(), seams=new Path2D(), dormant=new Path2D();
       for(const code of c.bridges){
@@ -772,8 +838,8 @@ async function browser(payload,linkWidth) {
         path.moveTo(X(prev.x),Z(prev.z));path.lineTo(x,z);
       }
       if(mode==="time"){
-        for(const path of ages.values())pen(ctx,path,"#425d52",thin+2.2);
-        for(const [color,path] of ages)pen(ctx,path,color,thin+.55);
+        for(const path of ages.values())pen(ctx,path,"#425d52",thin+(detail?1.1:2.2));
+        for(const [color,path] of ages)pen(ctx,path,color,thin+(detail ? .16 : .55));
       } else {
         for(const layer of [...layers.keys()].sort((a,b)=>a-b)){
           const active=layer>=32, tier=active?layer-32:layer;
@@ -786,19 +852,23 @@ async function browser(payload,linkWidth) {
       // Thin overlapping symbols at overview scale. Counters always use the
       // complete projection; the geometry beneath the symbols stays intact.
       const marked=new Set();
+      // Thin markers on a world-anchored grid. Panning must not change the
+      // representative just because a screen-space bucket moved by a pixel.
+      const grid=detail?Math.max(1,Math.ceil(7/s)):0;
       for(let i=1;i<nodes.length;i++){
         const p=nodes[i];
         if(p.state!==3)continue;
         const x=X(p.x),z=Z(p.z);
-        if(x<0 || z<0 || x>width || z>height)continue;
+        if(x< -10 || z< -10 || x>width+10 || z>height+10)continue;
         if(p.kids>1 && (s>=1 || !c.detailed)){
-          const key=(Math.floor(x/10)<<16)+Math.floor(z/10);
+          const key=detail ? Math.floor(p.x/grid)+w*Math.floor(p.z/grid)
+            : (Math.floor(x/10)<<16)+Math.floor(z/10);
           if(!marked.has(key)){
             marked.add(key);
-            dot(ctx,x,z,2.5*fat,"#fffef7","#0e675a",1.25);
+            dot(ctx,x,z,detail?clamp(1.15+.25*s,1.45,2.6):2.5*fat,"#fffef7","#0e675a",detail?1:1.25);
           }
         }
-        if(p.role&1)dot(ctx,x,z,clamp(1.35+s,1.8,3.7)*fat,"#2b9883","white",.85);
+        if(p.role&1)dot(ctx,x,z,detail?clamp(1.6+.36*s,2,3.7):clamp(1.35+s,1.8,3.7)*fat,"#2b9883","white",.85);
         if((p.role&2) && mode==="flow")dot(ctx,x,z,2.2*fat,"#c47732","white",1);
       }
       if(showCargo && c.f[tick].c.length){
@@ -868,6 +938,8 @@ async function browser(payload,linkWidth) {
       ctx.lineWidth=3;
       ctx.strokeStyle="#fffdf6";ctx.fillStyle="#344a43";
       ctx.strokeText(metre(scale),right+7,h-2);ctx.fillText(metre(scale),right+7,h-2);
+      if(c.index===open)locator(c,v,dpi);
+      else c.locator.hidden=true;
     }
     const views=cases.map(create);
     function fresh() {
@@ -890,7 +962,10 @@ async function browser(payload,linkWidth) {
       const link=new URLSearchParams({tick,mode});
       if(open>=0){
         link.set("veins",views[open].regions.length);
-        if(cam.zoom>1)link.set("at",[Math.floor(cam.x),Math.floor(cam.z),Math.round(cam.zoom)].join(","));
+        // Preserve F as an explicit overview. A link without at opens on
+        // the branches, so omitting a deliberate 1x would lose user intent.
+        if(cam.zoom>1 || views[open].detailed && extent(views[open]).s<2)
+          link.set("at",[cam.x,cam.z,cam.zoom].map(n=>+n.toFixed(4)).join(","));
       }
       $("tick").href="#"+link.toString();
       $("find").hidden=!cases.some(c=>c.detailed);
@@ -919,6 +994,22 @@ async function browser(payload,linkWidth) {
     }
     function reset(){setCam(w/2,d/2,1);}
     function zoom(k){setCam(cam.x,cam.z,cam.zoom*k);}
+    // One-shot framing, never called by seek, animation, resize or a mode
+    // change. Bound both extremes so the first few nodes still have space
+    // to grow and an established network reveals its individual segments.
+    function focusBranches(c) {
+      seek(c,tick);
+      const root=c.nodes[0], v=extent(c);
+      const base=v.s/cam.zoom;
+      if(!root || !(base>0) || base>=2)return reset();
+      let rx=0,rz=0;
+      for(const p of c.nodes)if(p.state===3){
+        rx=Math.max(rx,Math.abs(p.x-root.x));
+        rz=Math.max(rz,Math.abs(p.z-root.z));
+      }
+      const fit=.85*Math.min((v.width-24)/(2*rx+1),(v.height-42)/(2*rz+1));
+      setCam(root.x+.5,root.z+.5,clamp(fit,2,4)/base);
+    }
     function fitNetwork() {
       const c=views[open];
       let x0=w,x1=0,z0=d,z1=0;
@@ -987,7 +1078,8 @@ async function browser(payload,linkWidth) {
         }
         $("toNet").onclick=fitNetwork;
       }
-      reset();
+      if(index>=0 && mode!=="flow" && views[index].detailed)focusBranches(views[index]);
+      else reset();
     }
     function pointAt(b){
       setCam((b[1]+b[4])/2,(b[3]+b[6])/2,.42*Math.min(w/(b[4]-b[1]),d/(b[6]-b[3])));
@@ -1130,7 +1222,7 @@ async function browser(payload,linkWidth) {
       jump(Number(t));
       expand(index);
       const at=p.get("at");
-      if(index<0||!/^\d{1,7},\d{1,7},\d{1,2}$/.test(at))return;
+      if(index<0||!/^\d{1,7}(?:\.\d{1,4})?,\d{1,7}(?:\.\d{1,4})?,\d{1,2}(?:\.\d{1,4})?$/.test(at))return;
       const [x,z,k]=at.split(",").map(Number);
       if(x<w && z<d && k>=1 && k<=32)setCam(x,z,k);
     }
