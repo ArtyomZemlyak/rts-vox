@@ -49,13 +49,14 @@ impl Crown {
         if mesh.indices().is_some() || p.is_empty() || p.len() != uv.len() {
             return None;
         }
+        let coverage = super::tree_preview::needle_coverage();
         let mut density = vec![0.0_f32; CELLS];
         for (tri, chart) in p.chunks_exact(3).zip(uv.chunks_exact(3)) {
             // Fraction above the actual 0.42 cutoff on the 2x2 source
             // atlas, including the sparse deadwood tile at bottom right.
             let [u, v] = chart[0];
             let island = usize::from(u >= 0.5) + 2 * usize::from(v >= 0.5);
-            let cover = [0.439, 0.360, 0.235, 0.148][island];
+            let cover = coverage[island];
             let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(tri[i]));
             let scale = Vec3::new(12., 20., 12.);
             let area = ((b - a) * scale).cross((c - a) * scale).length() * 0.5;

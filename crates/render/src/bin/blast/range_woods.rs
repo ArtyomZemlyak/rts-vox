@@ -8,6 +8,8 @@ use sim_core::blast::road_contains;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TILE: i32 = 448;
+use super::world_bindings::tree_preview::pines;
+#[cfg(test)]
 const PINES: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-pines.rgba");
 
 /// True when `b[0..4]` form a hand-planted 4-block tree (`mat=5` slender upright trunk
@@ -89,10 +91,11 @@ pub(super) fn planted_tree_indices(map: &RangeLayout) -> Vec<usize> {
 fn root_pivots() -> &'static [Vec2; 8] {
     static ROOTS: std::sync::OnceLock<[Vec2; 8]> = std::sync::OnceLock::new();
     ROOTS.get_or_init(|| {
+        let atlas = pines();
         std::array::from_fn(|tile| {
             let alpha = |x: usize, y: usize| {
                 let at = (tile / 4 * 512 + y) * 1024 + tile % 4 * 256 + x;
-                PINES[at * 4 + 3] > 106
+                atlas[at * 4 + 3] > 106
             };
             let row = (0usize..512)
                 .rev()
@@ -743,7 +746,7 @@ pub(super) fn publish(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
-                rgba: grass::atlas_mips(PINES, 0.42),
+                rgba: grass::atlas_mips(pines(), 0.42),
             },
             true,
         );

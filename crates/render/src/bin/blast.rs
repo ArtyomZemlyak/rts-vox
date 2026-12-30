@@ -886,6 +886,7 @@ fn main() {
     let mut studio_dir = None;
     let mut studio_models_dir = None;
     let mut world_kit = None;
+    let mut tree_preview = world_bindings::tree_preview::Request::default();
     let mut load_file: Option<String> = None;
     let mut play_recording: Option<String> = None;
     let mut power = 1000;
@@ -1236,6 +1237,9 @@ fn main() {
                 i += 1;
                 zone = Some(args[i].parse::<usize>().expect("zone number (1-based)"));
             }
+            "--tree-library" | "--tree-needles" | "--tree-pines" | "--tree-leaves" => {
+                tree_preview.parse_arg(&args, &mut i);
+            }
             "--world-kit" => {
                 i += 1;
                 world_kit = Some(std::path::PathBuf::from(&args[i]));
@@ -1369,6 +1373,7 @@ fn main() {
         };
         i += 1;
     }
+    tree_preview.install(verify_packs);
     studio_models::check_args(studio_dir.is_some(), studio_models_dir.as_deref());
     if verify_packs && studio_models_dir.is_some() {
         eprintln!("--verify-packs does not load a scene. Run --studio-models with --scene instead.");

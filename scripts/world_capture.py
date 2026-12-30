@@ -174,6 +174,42 @@ def _kit_loaded(data, stamp):
         raise ValueError("Native capture did not confirm the requested world-kit before the first frame")
 
 
+def _tree_stamps(paths):
+    stamps = {}
+    for key, path in paths.items():
+        limit = {"library": 8 << 20, "needles": 5592404, "pines": 5592404, "leaves": 1398100}[key]
+        if not path.is_file() or not 0 < path.stat().st_size <= limit:
+            raise ValueError(f"Invalid --tree-{key} file size")
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit or (key != "library" and len(data) != limit):
+            raise ValueError(f"Invalid --tree-{key} file size")
+        stamps[key] = sha256(data).hexdigest()
+    return stamps
+
+
+def _trees_loaded(data, stamps):
+    lines = data.splitlines()
+    loaded = [i for i, line in enumerate(lines) if line.startswith("TREE_LIBRARY loaded")]
+    bound = [i for i, line in enumerate(lines) if line.startswith("TREE_LIBRARY bound")]
+    first = next((i for i, line in enumerate(lines)
+                  if line.startswith(("TERRAIN_FRAME ", "CAPTURE complete"))), -1)
+    if (len(loaded) != 1 or not bound or not loaded[0] < bound[0] < first
+            or any(line.startswith(("--tree-library:", "world-kit ")) for line in lines)):
+        raise ValueError("Tree library was not loaded and bound before the first frame")
+    receipt = re.fullmatch(
+        r"TREE_LIBRARY loaded sha256=(?P<library>[0-9a-f]{64}) needles_sha256=(?P<needles>[0-9a-f]{64}) "
+        r"pines_sha256=(?P<pines>[0-9a-f]{64}) leaves_sha256=(?P<leaves>[0-9a-f]{64}) target=(range|studio)",
+        lines[loaded[0]])
+    if not receipt or any(receipt[k] != v for k, v in stamps.items()):
+        raise ValueError("Tree library hash mismatch or malformed receipt")
+    target = receipt[5]
+    counts = (28,) if target == "range" else (12, 16)
+    expected = {f"TREE_LIBRARY bound target={target} parts={n}" for n in counts}
+    if any(lines[i] not in expected for i in bound):
+        raise ValueError("Wrong tree library bindings")
+
+
 def _studio_water(lines, frames, complete, *, expect_water, allow_old_water_log):
     """Only the paused Studio route has one optical mode and one generation."""
     markers = [i for i, line in enumerate(lines) if line.startswith("WATER_FRAME")]
@@ -243,6 +279,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   battle_frames=None, materials=None, water_contact=None,
                   load_snapshot=False, geo_tier=0, replay=None, geo_slice="all",
                   path_tracing=False, linear=False, world_kit=None, studio=False,
+                  tree_library=None, tree_needles=None, tree_pines=None, tree_leaves=None,
                   expect_water=False, allow_old_water_log=False):
     """Run one native load per light rig and verify every new PNG.
 
@@ -253,6 +290,13 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     """
     if studio and (survey is None or load_snapshot or battle_frames is not None or replay is not None):
         raise ValueError("Studio evidence requires a published scene, survey and paused frames")
+    tree_paths = {key: Path(path).resolve(strict=True)
+                  for key, path in dict(library=tree_library, needles=tree_needles,
+                                        pines=tree_pines, leaves=tree_leaves).items()
+                  if path is not None}
+    if tree_paths and tree_library is None:
+        raise ValueError("Tree atlases require a tree library")
+    tree_stamps = _tree_stamps(tree_paths)
     if world_kit is not None:
         world_kit = Path(world_kit).resolve(strict=True)
         kit_stamp = sha256(world_kit.read_bytes()).hexdigest()
@@ -323,7 +367,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             raise ValueError("A multi-camera route needs an interval in 1..240 frames")
         env["RTS_VOX_WORLD_INTERVAL"] = str(interval)
         env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
-    if studio or world_kit is not None:
+    if studio or world_kit is not None or tree_paths:
         env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
     if route == {"zone": None} or (studio and route == {"overview": None}):
         env.pop("RTS_VOX_WORLD_CAMERA", None)
@@ -338,7 +382,9 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             source.extend(["--zone", str(zone)])
         if world_kit is not None:
             source.extend(["--world-kit", str(world_kit)])
-        if (studio or world_kit is not None) and replay is None:
+        for key, path in tree_paths.items():
+            source.extend([f"--tree-{key}", str(path)])
+        if (studio or world_kit is not None or tree_paths) and replay is None:
             source.append("--skip-menu")
         cmd = [str(exe), *source, "--view", "overview",
                "--look", look, "--capture", folder,
@@ -390,6 +436,10 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                 _kit_loaded(data, kit_stamp)
                 if sha256(world_kit.read_bytes()).hexdigest() != kit_stamp:
                     raise ValueError("World-kit manifest changed during capture")
+            if tree_paths:
+                _trees_loaded(data, tree_stamps)
+                if _tree_stamps(tree_paths) != tree_stamps:
+                    raise ValueError("Tree library or atlas changed during capture")
             if studio:
                 evidence = _studio_frames(data, len(route), survey, path_tracing,
                                           expect_water=expect_water, allow_old_water_log=allow_old_water_log)

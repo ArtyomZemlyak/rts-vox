@@ -18,6 +18,8 @@ mod forest_detail;
 mod needle_light;
 #[path = "world_bindings/studio_trees.rs"]
 mod studio_trees;
+#[path = "world_bindings/tree_preview.rs"]
+pub(super) mod tree_preview;
 
 const TILE_CELLS: i32 = 64;
 const TILE_GRID: usize = 20;
@@ -48,9 +50,11 @@ impl Recipes {
                 }
                 Err(err) => {
                     eprintln!("world-kit {}: {err}", path.display());
+                    tree_preview::reject_invalid_kit();
                 }
             }
         }
+        tree_preview::confirm(&maps, &shapes, sim);
         Self { maps, shapes }
     }
 
@@ -3410,15 +3414,11 @@ fn attach_tree_surfaces(lib: &mut pack::Library, imgs: &mut Assets<Image>) {
         image
     };
     let leaves = ["range_ash", "range_birch"].iter().any(|name| lib.contains_key(*name))
-        .then(|| imgs.add(crown_image(foliage_cutout(include_bytes!(
-            "../../../../../data/asset-studio/world/range-leaves.rgba"
-        )))));
+        .then(|| imgs.add(crown_image(foliage_cutout(tree_preview::leaves()))));
     let needles = imgs.add(crown_image(render::tex::tile_image(render::look::Tile {
         size: 1024,
         mips: 11,
-        rgba: super::grass::twig_mips(include_bytes!(
-            "../../../../../data/asset-studio/world/range-needles.rgba"
-        )),
+        rgba: super::grass::twig_mips(tree_preview::needles()),
     }, true)));
     // The bark uses the trunk's arc length in metres. Only the
     // colour is sRGB. ARM and the tangent-space normal are linear.
@@ -3743,6 +3743,7 @@ pub(super) fn publish(
         } else if studio_library {
             lib.extend(studio_trees::modules(modules, field_library));
         }
+        tree_preview::apply(&mut lib, range, studio_library, field_library);
         batch.studio_library = studio_library;
         batch.field_library = field_library;
         batch.library.clear();

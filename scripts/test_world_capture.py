@@ -17,6 +17,33 @@ class CaptureTest(unittest.TestCase):
         self.addCleanup(tree.cleanup)
         self.log = Path(tree.name) / "capture.log"
 
+    def test_tree_preview_requires_matching_hash_and_actual_binding_before_frame(self):
+        stamps = dict(zip(("library", "needles", "pines", "leaves"), (x * 64 for x in "abcd")))
+        receipt = (f"TREE_LIBRARY loaded sha256={stamps['library']} needles_sha256={stamps['needles']} "
+                   f"pines_sha256={stamps['pines']} leaves_sha256={stamps['leaves']} target=range")
+        bound = "TREE_LIBRARY bound target=range parts=28"
+        frame = "TERRAIN_FRAME index=0"
+        data = "\n".join([receipt, bound, frame, "CAPTURE complete"])
+        capture._trees_loaded(data, stamps)
+        for n in (12, 16):
+            capture._trees_loaded(data.replace("range", "studio").replace("parts=28", f"parts={n}"),
+                                  {"library": stamps["library"]})
+        for bad in [data.replace(bound, ""), data.replace(receipt, ""), data.replace(frame, receipt),
+                    data.replace(bound, bound.replace("range", "studio")), data.replace("parts=28", "parts=27"),
+                    data.replace(receipt, receipt+"\n"+receipt), frame+"\n"+data, "world-kit rejected\n"+data,
+                    *[data.replace(stamp, "e"*64) for stamp in stamps.values()]]:
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                capture._trees_loaded(bad, stamps)
+
+    def test_tree_preview_stamps_selected_files_and_refuses_truncated_atlases(self):
+        source = self.log.with_name("preview.bin")
+        source.write_bytes(b"WKM3")
+        stamps = capture._tree_stamps({"library": source})
+        self.assertEqual(stamps, {"library": capture.sha256(b"WKM3").hexdigest()})
+        for key in ("needles", "pines", "leaves"):
+            with self.assertRaises(ValueError):
+                capture._tree_stamps({key: source})
+
     def test_paused_studio_water_requires_ordered_complete_publications(self):
         wet = "WATER_FRAME index=0 generation=7 regions=2 publication=Optical(true)"
         last = wet.replace("index=0", "index=1")
