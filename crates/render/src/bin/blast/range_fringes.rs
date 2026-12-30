@@ -59,15 +59,28 @@ pub(super) fn patch(x: i32, z: i32, step: i32, offset: [i32; 2]) -> f32 {
 // card keep the low-frequency survey lighting without any extra shadow draw.
 const NEAR_PINE_BELT: i32 = 1280;
 
-fn casts_sun(survey: &GroundSurvey, layer: Layer, x: i32, z: i32) -> bool {
-    if layer != Layer::Trees || survey.layers() < render::ground_survey::HORIZON_LAYERS {
-        return false;
-    }
-    let [w, d] = survey.size.map(|v| v as i32);
+fn in_tree_belt(size: [u32; 2], x: i32, z: i32) -> bool {
+    let [w, d] = size.map(|v| v as i32);
     let dx = x - x.clamp(0, w);
     let dz = z - z.clamp(0, d);
     let r2 = i64::from(dx).pow(2) + i64::from(dz).pow(2);
     r2 > 0 && r2 <= i64::from(NEAR_PINE_BELT).pow(2)
+}
+
+fn casts_sun(survey: &GroundSurvey, layer: Layer, x: i32, z: i32) -> bool {
+    layer == Layer::Trees
+        && survey.layers() >= render::ground_survey::HORIZON_LAYERS
+        && in_tree_belt(survey.size, x, z)
+}
+
+fn fringe_mesh(geometry: grass::TileGeometry, retain: bool) -> Mesh {
+    let mut mesh = geometry.into_mesh();
+    if retain {
+        // Share the illuminated raster mesh and its existing atlas.
+        // The far belt and all brush remain render-world only.
+        mesh.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+    }
+    mesh
 }
 
 fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
@@ -243,7 +256,10 @@ impl Patches {
         if !enabled || self.installed.is_some() {
             return;
         }
-        let mut tiles = BTreeMap::<([i32; 2], bool), grass::TileGeometry>::new();
+        // The near shadow belt is already batched separately on horizon
+        // surveys. On older surveys split only when rays need that geometry.
+        let collect = layer == Layer::Trees && reflectors::collect_trees();
+        let mut tiles = BTreeMap::<([i32; 2], bool, bool), grass::TileGeometry>::new();
         let tile = if layer == Layer::Trees { 1568 } else { 800 };
         let mut exposure = (layer == Layer::Trees).then(|| crown::Exposure::new(s)).flatten();
         sites(s, layer, |site| {
@@ -251,20 +267,27 @@ impl Patches {
                 light.pine(s, site);
             }
             let [x, _, z] = site.base;
-            let key = ([x.div_euclid(tile), z.div_euclid(tile)], casts_sun(s, layer, x, z));
+            let key = (
+                [x.div_euclid(tile), z.div_euclid(tile)],
+                casts_sun(s, layer, x, z),
+                collect && in_tree_belt(s.size, x, z),
+            );
             emit(tiles.entry(key).or_default(), site);
         });
         self.light = exposure.map(|light| light.finish(s.clone()));
-        for ((_, casts), mut geometry) in tiles {
+        for ((_, casts, retain), mut geometry) in tiles {
             if !geometry.indices.is_empty() {
                 if let Some(light) = &self.light {
                     crown::illuminate(light, &mut geometry);
                 }
                 let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(geometry.into_mesh())),
+                    Mesh3d(meshes.add(fringe_mesh(geometry, retain))),
                     MeshMaterial3d(material.clone()),
                     Transform::IDENTITY,
                 ));
+                if retain {
+                    entity.insert(reflectors::Secondary::Fringe);
+                }
                 if !casts {
                     entity.insert(bevy::light::NotShadowCaster);
                 }
@@ -278,6 +301,32 @@ impl Patches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ray_belt_reuses_the_same_lit_sheet_and_stops_at_the_sun_boundary() {
+        use bevy::asset::RenderAssetUsages;
+        let size = [10_000, 10_000];
+        for (x, z) in [(-1280, 23), (10_004, 10_003), (2, 10_001), (11_280, 0)] {
+            assert!(in_tree_belt(size, x, z));
+        }
+        for (x, z) in [(-1280, -1), (0, 0), (2, 2), (11_281, 0)] {
+            assert!(!in_tree_belt(size, x, z));
+        }
+        for retain in [false, true] {
+            let mut g = grass::TileGeometry::default();
+            g.positions.extend([[-4., 0., 0.], [-3., 0., 0.], [-4., 6., 0.]]);
+            g.colors.extend([[0.2, 0.4, 0.1, 1.]; 3]);
+            g.normals.extend([[0., 1., 0.]; 3]);
+            g.uvs.extend([[0., 0.], [1., 0.], [0., 1.]]);
+            g.indices.extend([0, 1, 2]);
+            let mesh = fringe_mesh(g, retain);
+            assert_eq!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD), retain);
+            assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap().len(), 3);
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap().len(), 3);
+            assert_eq!(mesh.indices().unwrap().len(), 3);
+        }
+    }
+
     #[test]
     fn neighbouring_groves_follow_the_raster_and_stay_out_of_play() {
         let map = world_quality::built_in();

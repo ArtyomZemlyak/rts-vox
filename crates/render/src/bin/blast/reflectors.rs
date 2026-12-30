@@ -20,7 +20,25 @@ pub(super) struct BankRock(pub Vec3);
 #[derive(Component)]
 pub(super) struct Structure;
 
-/// Physical opaque detail admitted only after the mandatory scene fits.
+/// A tree keeps its role when the renderer swaps its mesh or removes
+/// Plant during felling. Never infer a trunk from the material alone.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TreePart {
+    Needles,
+    Broadleaf,
+    Timber,
+    Stump,
+}
+
+pub(super) fn collect_trees() -> bool {
+    rays::requested()
+}
+
+fn water_wood(part: Option<&TreePart>) -> bool {
+    matches!(part, Some(TreePart::Timber | TreePart::Stump))
+}
+
+/// Physical detail admitted only after the mandatory scene fits.
 /// Do not use this on preview meshes, indicators, or moving light sprites.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Secondary {
@@ -29,6 +47,9 @@ pub(super) enum Secondary {
     RailBed,
     Contact,
     Network,
+    // Always after existing optional geometry. A missing exterior page
+    // may never disable a primary blocker or evict gameplay detail.
+    Fringe,
 }
 
 /// Keep zero-mass effects out even if they reuse a debris drawing component.
@@ -82,12 +103,15 @@ impl Patch {
 
 #[path = "reflectors/paint.rs"]
 mod paint;
+#[path = "reflectors/forest_proof.rs"]
+mod forest_proof;
 
 type ShapeKey = (AssetId<Mesh>, paint::Recipe);
 
 #[derive(Default)]
 pub(super) struct Cache {
     paint: paint::Paint,
+    forest: forest_proof::Watch,
     blocked: Option<&'static str>,
     seen: bool,
     structures_seen: bool,
@@ -172,6 +196,7 @@ impl Cache {
         bytes = bytes.min(DETAIL_BYTES);
         let before = (list.len(), free, bytes);
         let mut rail = TRACK_FACES;
+        let mut fringe = (0usize, 0usize, 0usize);
         let limit = rays::MAX_INSTANCES.min(list.len() + DETAIL_INSTANCES);
         for &(kind, (_, _, key, pose, tint)) in detail {
             if list.len() >= limit { break; }
@@ -181,10 +206,11 @@ impl Cache {
             let fresh = !used.contains(&key);
             if fresh {
                 let Some(n) = rays::Surface::face_capacity(mesh) else { continue };
-                // Before CPU welding, allow for three separate positions
-                // and U32 indices plus a face record. Avoid repeatedly
-                // expanding an optional mesh that cannot be retained.
-                if n > allowance || n * (3 * 12 + 3 * 4 + 8) > bytes { continue; }
+                // The weld discards the index stream when it would exceed
+                // three separate positions. Allow an extra mask row for
+                // exterior sheets. Keep the previous opaque preflight.
+                let worst = if kind == Secondary::Fringe { 3 * 12 + 16 } else { 3 * 12 + 3 * 4 + 8 };
+                if n > allowance || n * worst > bytes { continue; }
             }
             let paint = &self.paint;
             let Some(surface) = self.shapes.entry(key)
@@ -197,19 +223,27 @@ impl Cache {
                 free -= surface.len();
                 bytes -= surface.payload_bytes();
                 if track { rail -= surface.len(); }
+                if kind == Secondary::Fringe {
+                    fringe.1 += surface.len();
+                    fringe.2 += surface.payload_bytes();
+                }
             }
+            fringe.0 += usize::from(kind == Secondary::Fringe);
             list.push(object);
             self.accepted_tracks += usize::from(track);
         }
-        if detail.is_empty() {
+        // Keep the ordinary secondary diagnostic independent of camera
+        // movement across the optional forest. Its audit is opt-in.
+        let ordinary = detail.partition_point(|(kind, _)| *kind != Secondary::Fringe);
+        if ordinary == 0 {
             self.detail_limited = None;
         } else {
-            let accepted = list.len() - before.0;
-            let limited = accepted < detail.len();
+            let accepted = list.len() - before.0 - fringe.0;
+            let limited = accepted < ordinary;
             if self.detail_limited != Some(limited) {
                 println!(
                     "RT_WATER secondary candidates={} accepted={accepted} triangles={} input_bytes={}",
-                    detail.len(), before.1 - free, before.2 - bytes,
+                    ordinary, before.1 - free - fringe.1, before.2 - bytes - fringe.2,
                 );
                 self.detail_limited = Some(limited);
             }
@@ -263,11 +297,21 @@ impl Cache {
 /// itself see a shadow caster another 24 m distant. Water has a 60 m leg.
 /// Expand the actual frustum in world units so offscreen blockers stay live.
 fn in_view(pose: &GlobalTransform, projection: &Projection, centre: Vec3, radius: f32) -> bool {
+    in_expanded_view(pose, projection, centre, radius, rays::REACH + 2.)
+}
+
+fn in_expanded_view(
+    pose: &GlobalTransform,
+    projection: &Projection,
+    centre: Vec3,
+    radius: f32,
+    reach: f32,
+) -> bool {
     if !centre.is_finite() || !radius.is_finite() {
         return false;
     }
     let d = pose.rotation().inverse() * (centre - pose.translation());
-    let margin = radius + rays::REACH + 2.;
+    let margin = radius + reach;
     if d.z > margin {
         return false;
     }
@@ -291,6 +335,7 @@ pub(super) fn publish(
     adapter: Res<RenderAdapterInfo>,
     mut gas: ResMut<GasInput>,
     mut cache: Local<Cache>,
+    scene: Res<super::Scene>,
     views: Query<(&GlobalTransform, &Projection), With<super::GasCamera>>,
     meshes: Res<Assets<Mesh>>,
     images: Res<Assets<Image>>,
@@ -313,7 +358,7 @@ pub(super) fn publish(
             Option<&Witness>,
             Option<&BankRock>,
             Has<Structure>,
-            Option<&bevy::mesh::MeshTag>,
+            (Option<&bevy::mesh::MeshTag>, Option<&TreePart>),
             Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
             Option<&Secondary>,
             Has<super::fragments::Surface>,
@@ -379,6 +424,7 @@ pub(super) fn publish(
             cache.regions.insert(*key, Patch::new(points));
         }
     }
+    let mut proof = cache.forest.begin(&scene, eye);
     let mut visible = Vec::new();
     let mut detail = Vec::new();
     let mut rock_count = 0usize;
@@ -395,12 +441,15 @@ pub(super) fn publish(
         witness,
         rock,
         structure,
-        tag,
+        (tag, tree),
         page,
         secondary,
         fragment,
     ) in &query
     {
+        if let Some(frame) = &mut proof {
+            frame.observe(tree, inherited.get());
+        }
         if !inherited.get() {
             continue;
         }
@@ -416,7 +465,9 @@ pub(super) fn publish(
             || tag.is_some_and(|t| t.0 == super::world_bindings::CROWN_TAG))
             && matches!(material.alpha_mode, AlphaMode::Mask(_))
             && material.base_color_texture.is_some();
-        if (material.alpha_mode != AlphaMode::Opaque && !crown)
+        let exterior = secondary == Some(&Secondary::Fringe);
+        if (exterior && !crown)
+            || (material.alpha_mode != AlphaMode::Opaque && !crown)
             || (secondary.is_some() && material.unlit)
         {
             continue;
@@ -432,7 +483,8 @@ pub(super) fn publish(
             if eye.is_some_and(|(pose, projection)| !in_view(pose, projection, centre, radius)) {
                 continue;
             }
-        } else if (witness.is_none() && rock.is_none() && !structure && !crown && !fragment && secondary.is_none())
+        } else if (witness.is_none() && rock.is_none() && !structure && !crown
+            && !water_wood(tree) && !fragment && secondary.is_none())
             || !cache.regions.values().any(|p| p.near(centre, radius))
         {
             continue;
@@ -445,7 +497,7 @@ pub(super) fn publish(
             rock_count += 1;
         }
         crowns += usize::from(crown && page.is_none());
-        groups += usize::from(page.is_some());
+        groups += usize::from(page.is_some() && !exterior);
         let mut recipe = paint::Recipe::from_material(material, &cache.paint, rock.is_some());
         recipe.repeat = repeat;
         recipe.granite = sources.2.is_some();
@@ -456,6 +508,9 @@ pub(super) fn publish(
             pose,
             tint,
         );
+        if let Some(frame) = &mut proof {
+            frame.candidate(candidate.2, tree, page.is_some(), exterior, eye, centre, radius);
+        }
         if let Some(&priority) = secondary.filter(|_| witness.is_none() && !fragment) {
             detail.push((priority, candidate));
             continue;
@@ -470,6 +525,9 @@ pub(super) fn publish(
     visible.sort_unstable_by_key(|&(unit, entity, ..)| (unit, entity));
     detail.sort_unstable_by_key(|&(role, (_, entity, ..))| (role, entity));
     let list = cache.complete_with_detail(&meshes, &visible, &detail, rays::MAX_SCENE_FACES);
+    if let Some(frame) = proof {
+        frame.report(&cache, gas.window.origin, opaque, list.len());
+    }
     if let Some(t0) = watch.filter(|_| !list.is_empty()) {
         let actors = visible
             .iter()
@@ -544,6 +602,68 @@ mod tests {
             vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
         );
         m
+    }
+
+    #[test]
+    fn water_wood_is_explicit_and_offscreen_band_uses_the_same_frustum() {
+        assert!(water_wood(Some(&TreePart::Timber)));
+        assert!(water_wood(Some(&TreePart::Stump)));
+        assert!(!water_wood(Some(&TreePart::Needles)));
+        assert!(!water_wood(Some(&TreePart::Broadleaf)));
+        assert!(!water_wood(None));
+        let camera = GlobalTransform::IDENTITY;
+        let mut ortho = OrthographicProjection::default_3d();
+        ortho.area = Rect::new(-50., -50., 50., 50.);
+        let p = Projection::Orthographic(ortho);
+        let side = Vec3::new(200., 0., -50.);
+        assert!(!in_expanded_view(&camera, &p, side, 4., 0.));
+        assert!(in_view(&camera, &p, side, 4.));
+        assert!(!in_view(&camera, &p, side + Vec3::X * rays::REACH, 4.));
+        let region = Patch::new(&Arc::new(vec![[0., 0., 0., 1.]]));
+        assert!(region.near(side, 4.));
+        assert!(!region.near(side + Vec3::X * rays::REACH, 4.));
+    }
+
+    #[test]
+    fn masked_fringe_is_last_and_cannot_displace_water_blockers_or_detail() {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        let mut cache = Cache::default();
+        let mut images = Assets::default();
+        let mut atlas = Image::new_uninit(
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD,
+        );
+        atlas.data = Some(vec![80, 140, 80, 255]);
+        let leaf = StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.42),
+            base_color_texture: Some(images.add(atlas)),
+            ..default()
+        };
+        let mut materials = Assets::default();
+        let _handle = materials.add(leaf.clone());
+        cache.paint.collect(&images, &materials, None);
+        let recipe = paint::Recipe::from_material(&leaf, &cache.paint, false);
+        let mut meshes = Assets::default();
+        let hull = meshes.add(patch());
+        let root = meshes.add(patch());
+        let mut card = patch();
+        card.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.], [1., 0.], [0., 1.]]);
+        let sheet = meshes.add(card);
+        let pose = GlobalTransform::IDENTITY;
+        let body = (0, 1, (hull.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let network = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let fringe = (usize::MAX, 3, (sheet.id(), recipe), &pose, Vec3::ONE);
+        let extra = [(Secondary::Network, network), (Secondary::Fringe, fringe)];
+        assert!(Secondary::Network < Secondary::Fringe);
+        assert_eq!(cache.complete_with_detail(&meshes, &[body], &extra, 2).len(), 2);
+        assert!(cache.shapes.contains_key(&network.2));
+        assert!(!cache.shapes.contains_key(&fringe.2));
+        assert_eq!(cache.complete_with_detail(&meshes, &[body], &extra, 3).len(), 3);
+        let surface = cache.shapes[&fringe.2].as_ref().unwrap();
+        assert_eq!(surface.payload_bytes(), 3 * 12 + 16);
+        assert_eq!(cache.complete_with_detail(&meshes, &[body], &extra, 2).len(), 2);
+        assert!(cache.blocked.is_none() && !cache.shapes.contains_key(&fringe.2));
+        assert_eq!(cache.detail_limited, Some(false));
     }
 
     #[test]

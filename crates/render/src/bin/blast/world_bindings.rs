@@ -1823,6 +1823,18 @@ fn spawn_with_segments(
         }
         if bark.is_some() {
             entity.insert(bevy::mesh::MeshTag(CROWN_TAG));
+            if reflectors::collect_trees() {
+                entity.insert(if is_pine {
+                    reflectors::TreePart::Needles
+                } else {
+                    reflectors::TreePart::Broadleaf
+                });
+            }
+        } else if matches!(i.kind.as_str(), "pine_stump" | "pine_trunk")
+            && reflectors::collect_trees()
+        {
+            // The short standalone trunk is the fallback stump in smaller kits.
+            entity.insert(reflectors::TreePart::Stump);
         }
         if bark.is_some() && library.contains_key("range_fir") {
             entity.insert(bevy::light::TransmittedShadowReceiver);
@@ -1902,6 +1914,10 @@ fn spawn_with_segments(
                         wind_tick: i32::MIN,
                     },
                 ));
+                if reflectors::collect_trees() {
+                    // Keep the role when a cut removes Plant and starts FallingPine.
+                    trunk_entity.insert(reflectors::TreePart::Timber);
+                }
                 if !trunk.cast_shadow {
                     trunk_entity.insert(bevy::light::NotShadowCaster);
                 }
