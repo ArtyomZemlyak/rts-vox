@@ -1,24 +1,7 @@
-//! Optional trial for the exposed seams of the two shared cliff scans.
+//! Exposed seams of the two shared cliff scans.
 //! No changes to collision, the terrain height samples or closed boulders.
 use super::{Mesh, Transform, Vec2, Vec3, pack, roll};
 use bevy::mesh::VertexAttributeValues;
-use std::sync::OnceLock;
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Trial {
-    pub tint: bool,
-    pub joints: bool,
-}
-
-pub(super) fn trial() -> Trial {
-    static TRIAL: OnceLock<Trial> = OnceLock::new();
-    *TRIAL.get_or_init(|| match std::env::var("RTS_RIM_STRATA").as_deref() {
-        Ok("1") => Trial { tint: true, joints: true },
-        Ok("tint") => Trial { tint: true, joints: false },
-        Ok("joints") => Trial { tint: false, joints: true },
-        _ => Trial::default(),
-    })
-}
 
 // The upper two pixels of the 2x2 diffuse mip are the footprints of
 // the two open scans. The last 1x1 mip also contains two loose stones.

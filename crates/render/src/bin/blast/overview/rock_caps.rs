@@ -4,11 +4,6 @@
 use super::{AtomicBool, Ordering, distant};
 use modding::range::{RangeLayout, RangeMound, Rockbed};
 
-fn enabled() -> bool {
-    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ACTIVE.get_or_init(|| std::env::var("RTS_RIM_CAP").as_deref() == Ok("1"))
-}
-
 fn mounds(map: &RangeLayout) -> impl Iterator<Item = (&RangeMound, Rockbed)> {
     map.rock_mounds.iter().filter_map(move |&index| {
         Some((map.mounds.get(index as usize)?, map.rockbed?))
@@ -28,7 +23,7 @@ fn tag(words: &mut [u32], mound: &RangeMound, bed: Rockbed, x: i32, z: i32) {
 }
 
 pub(super) fn live(words: &mut [u32], map: &RangeLayout, x: i32, z: i32) {
-    if enabled() && map.rockbed.is_some() {
+    if map.rockbed.is_some() {
         for (mound, bed) in mounds(map) {
             tag(words, mound, bed, x, z);
         }
@@ -36,7 +31,7 @@ pub(super) fn live(words: &mut [u32], map: &RangeLayout, x: i32, z: i32) {
 }
 
 pub(super) fn capture(map: Option<&RangeLayout>) -> Vec<(RangeMound, Rockbed)> {
-    let Some(map) = map.filter(|m| enabled() && m.rockbed.is_some() && m.size[1] > 255) else {
+    let Some(map) = map.filter(|m| m.rockbed.is_some() && m.size[1] > 255) else {
         return Vec::new();
     };
     mounds(map).map(|(m, b)| (m.clone(), b)).collect()

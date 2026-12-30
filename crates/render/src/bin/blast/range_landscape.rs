@@ -68,9 +68,7 @@ impl Library {
         if wall::enabled() {
             wall::shape(&mut entries);
         }
-        if strata::trial().tint {
-            strata::tint(&mut entries, DIFFUSE);
-        }
+        strata::tint(&mut entries, DIFFUSE);
         if std::env::var("RTS_RIM_NORMALS").as_deref() == Ok("1") {
             scan_normals::prepare(&mut entries);
         }
@@ -668,7 +666,7 @@ fn place_survey_rocks(
                 let child = if linked { child.max(31.) } else { child };
                 // A ledge splits across the fall line. Keep the two lips
                 // overlapping, outside the exclusion radius of their cores.
-                let joint = parent.filter(|_| linked && layout.is_some() && strata::trial().joints);
+                let joint = parent.filter(|_| linked && layout.is_some());
                 let step = if let Some(pose) = joint {
                     strata::neighbour(pose, child, r(33))
                 } else if linked {
@@ -940,7 +938,7 @@ fn place(
     }
     let area_tone = rim_tone_enabled() && fields.layers() > 8;
     let mut cover = weathered::Cover::default();
-    let joints = linked && independent.is_some() && strata::trial().joints;
+    let joints = linked && independent.is_some();
     let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> Option<Transform> {
         if site == Site::Weathered && !cover.clear(x, z, length) {
             return None;
