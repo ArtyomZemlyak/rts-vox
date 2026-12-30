@@ -284,18 +284,14 @@ fn trace_distant_hier(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
 }
 
 fn trace_ground_sun_hier(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
-    var close:TerrainHit;
+    // Select the interval before invoking the full fitted traversal.
+    // Keep one static copy even when the backend inlines every callee.
     let near_len=mix(14.0,7.5,smoothstep(0.18,0.55,rd.y));
-    if rd.y>=0.0 && limit>near_len {
-        let near=trace_local(ro,rd,near_len,true,false);
-        if near.material>0u {
-            close=near;
-        } else {
-            let far=trace_local_voxel(ro+rd*near_len,rd,limit-near_len,true,false);
-            close=TerrainHit(select(limit,near_len+far.t,far.material>0u),far.normal,far.material);
-        }
-    } else {
-        close=trace_local(ro,rd,limit,true,false);
+    let split_ray=rd.y>=0.0 && limit>near_len;
+    var close=trace_local(ro,rd,select(limit,near_len,split_ray),true,false);
+    if split_ray && close.material==0u {
+        let far=trace_local_voxel(ro+rd*near_len,rd,limit-near_len,true,false);
+        close=TerrainHit(select(limit,near_len+far.t,far.material>0u),far.normal,far.material);
     }
     if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant_hier(ro,rd,close.t);
@@ -1697,7 +1693,7 @@ fn evaluate_planar_pbr_sample(
         let a=height_alpha(samp.height,ash.height,clamp(stamps.blast_fracture*0.78,0.0,0.88),0.16);
         let soil=code==1u || code==7u || code==8u;
         let buried=select(0.,smoothstep(.42,.92,stamps.blast_fracture),
-            soil && p.survey_grid.x>0. && p.world_quality.z>1.5);
+            soil && p.survey_grid.x>0. && p.world_quality.x>.5);
         samp=lerp_layer(samp,ash,max(a,buried));
     }
     if wet>0.04 {
@@ -2450,6 +2446,129 @@ fn stem_density(q:vec2<f32>,size:vec2<f32>)->f32 {
     let clamped=clamp(q,vec2(.5),size-.5);
     let valid=max(0.,1.-max(abs(q.x-clamped.x),abs(q.y-clamped.y)));
     return textureSampleLevel(root_cover,terrain_pbr_sampler,clamped/size,0.).r*valid;
+}
+
+// Same two broad fields as grass::habitat and range_scrub. Sample in dm,
+// subtracting the cell-centre offset. Fine-scale coverage comes from the
+// live PlantCover pages, never from guessing which roots survived a blast.
+fn grass_field(q:vec2<f32>,salt:u32)->f32 {
+    let cell=bitcast<vec2<u32>>(vec2<i32>(floor(q)));
+    let hx=(cell.x+vec2(0u,1u))*0x9e3779b9u;
+    let hz=(cell.y+vec2(0u,1u))*0x85ebca6bu;
+    let rz=(hz<<vec2(13u))|(hz>>vec2(19u));
+    var h=hx.xyxy^rz.xxyy^vec4(salt);
+    h^=h>>vec4(16u); h*=0x7feb352du;
+    h^=h>>vec4(15u); h*=0x846ca68bu;
+    h^=h>>vec4(16u);
+    let a=vec4<f32>(h&vec4(0x00ffffffu))*(1./16777215.);
+    let f=fract(q);
+    let t=f*f*(3.-2.*f);
+    let row=mix(a.xz,a.yw,t.x);
+    return mix(row.x,row.y,t.y);
+}
+
+// 14.4 by 5.76 metre bands from range_scrub::seed_bunches, continuous
+// between survey sites. The half-cell offset follows range_fringes::patch.
+fn cohort_band(q:vec2<f32>,clump:f32)->f32 {
+    let along=dot(q,vec2(.3,.4));
+    let across=dot(q,vec2(1.,-.75))+(clump-.5)*54.;
+    return noise2_grad((vec2(along,across)+vec2(.5))/72.+vec2(83.,137.)).x;
+}
+
+// One extra material at most. The underlying earth is the transition
+// between gaps and sod. Each scan vanishes before the layer changes.
+// PBR pack depth is independent of survey depth.
+fn cohort_soil(src:TerrainPbr,xy:vec2<f32>,d:WorldDerivs,fill:f32,free:f32)->TerrainPbr {
+    let bare=1.-smoothstep(.17,.49,fill);
+    let live=smoothstep(.49,.86,fill);
+    let amount=free*(.56*bare+.68*live);
+    if amount<.002 {return src;}
+    let scans=textureNumLayers(terrain_albedo_h)>=20u;
+    let turf=live>0.;
+    let layer=select(select(0u,1u,turf),select(12u,14u,turf),scans);
+    let sc=select(1./40.,1./150.,turf);
+    let s=sample_pbr_layer(layer,xy*sc,d.dpos_dx.xz*sc,d.dpos_dy.xz*sc);
+    // A high spot in the scan emerges first. Keep the weight bounded by
+    // actual survey/traffic support even when the scan is nearly white.
+    let weight=amount*mix(.56,1.,smoothstep(.16,.79,s.height));
+    var out=src;
+    out.albedo=mix(src.albedo,s.albedo,weight);
+    out.roughness=mix(src.roughness,s.roughness,weight);
+    out.ao=src.ao*mix(1.,s.ao,weight*.71);
+    out.normal=safe_direction(src.normal+.74*weight*vec3(s.normal_xy.x,0.,-s.normal_xy.y));
+    return out;
+}
+
+// Retain the live contact field and cut/road tests of the underlying floor.
+fn grass_floor(src:TerrainPbr,code:u32,xy:vec2<f32>,plant:vec4<f32>,
+    support:f32,fp:f32,derivs:WorldDerivs,site:vec2<f32>,fringe:vec4<f32>,away:f32)->TerrainPbr {
+    // Ecology comes from the measured transect on the near apron. Keep
+    // every field, tilt and material scan in unwrapped world coordinates.
+    let route=survey_at(site,1);
+    let open=mix(smoothstep(.47,.61,route.x),1.,smoothstep(0.,24.,away));
+    let free=support*open*(1.-smoothstep(.13,.65,plant.g))*smoothstep(.12,.39,plant.r);
+    if free<=.001 {return src;}
+    var env=fringe;
+    if away<=0. {env=survey_at(site,4);}
+    let q=xy-vec2(.5);
+    let basin=grass_field(vec2(.8*q.x+.6*q.y,.8*q.y-.6*q.x)/380.,0xa5318bc9u);
+    let clump=grass_field(q/95.,0x13579bdfu);
+    let meadow=saturate((basin-.32)*3.6);
+    let dims=vec2<f32>(textureDimensions(root_cover,0));
+    // A root-cover texel spans four dm. Never extrude its last value
+    // through the apron. In-world contacts and density are unchanged.
+    let near=(1.-smoothstep(4.,13.,fp))*(1.-smoothstep(0.,4.,away));
+    var roots=vec2(0.);
+    if near>.001 && min(dims.x,dims.y)>1. {
+        let at=clamp(xy*.25,vec2(.5),dims-.5)/dims;
+        roots=textureSampleLevel(root_cover,terrain_pbr_sampler,at,0.).rg*near;
+    }
+    // Physical moisture wins over regional dryness at a seep. Forest
+    // floor and mobile scree carry less live turf than sheltered hollows.
+    let water=smoothstep(.19,.70,plant.b+.19*route.z);
+    var drain=saturate(.48*meadow+.40*clump+.15*(env.w-.5)+.21*roots.g);
+    var out=src;
+    if textureNumLayers(range_ground_tex)==14u {
+        let band=cohort_band(q,clump);
+        // Both receivers now have this finish. The apron owns the
+        // single blend into distant soil, so no bare band at the seam.
+        // Surviving beds, a sheltered moist toe and an exposed run of
+        // scree have different chances of developing a living surface.
+        drain=saturate(.33*meadow+.25*clump+.39*band+.21*roots.g+.24*(env.w-.5));
+        let fertile=mix(drain,1.,water);
+        let fill=saturate(fertile+.46*(plant.r-.72)-.50*env.g-.24*env.r);
+        out=cohort_soil(src,xy,derivs,fill,free);
+    }
+    let leaf=smoothstep(.26,.79,mix(drain,1.,water))*(1.-.66*env.g);
+    let forest=env.r;
+    let loam=select(.28,1.,code==7u);
+    let grass=loam*(1.-.72*forest);
+    let litter=roots.g*(1.-.45*water);
+    let dry=vec3(1.09,.94,.75);
+    let green=vec3(.58,.94,.62);
+    var tint=mix(vec3(1.),mix(dry,green,leaf),grass);
+    tint*=mix(vec3(1.),vec3(.74,.68,.60),forest);
+    tint*=mix(vec3(1.),vec3(.74,.80,.69),litter);
+    let damp=saturate(.74*water+.28*leaf+.10*litter);
+    let value=1.+.20*(clump-.5)-.13*damp;
+    out.albedo*=mix(vec3(1.),tint*value,free);
+    // A short, matte straw layer in actual litter beds. The stock 12-layer
+    // material pack has no stem scan and keeps its original surface detail.
+    let bed=free*smoothstep(.06,.86,litter)*(.24+.26*leaf);
+    if bed>.002 && textureNumLayers(terrain_albedo_h)>=20u {
+        let sc=1./22.;
+        let stalk=sample_pbr_layer(18u,xy*sc,derivs.dpos_dx.xz*sc,derivs.dpos_dy.xz*sc);
+        let hue=mix(vec3(.98,.72,.40),vec3(.40,.66,.30),leaf);
+        let blade=bed*smoothstep(.07,.78,stalk.height+.11*roots.g);
+        out.albedo=mix(out.albedo,stalk.albedo*hue,blade);
+        out.normal=safe_direction(out.normal+blade*vec3(stalk.normal_xy.x,0.,-stalk.normal_xy.y));
+        out.roughness=mix(out.roughness,stalk.roughness,blade);
+    }
+    // Existing shadow maps own direct light. Only ambient occlusion
+    // responds to stem density, with no extra sun or contact ray.
+    out.ao*=1.-.26*roots.r*free;
+    out.f0=mix(out.f0,.022,free*grass*leaf);
+    return out;
 }
 
 fn grass_transmission(xz:vec2<f32>,n:vec3<f32>,fp:f32,pressed:f32)->f32 {
@@ -3484,7 +3603,8 @@ fn evaluate_terrain_pom(
 
 // Only the winning ore hit owns this finish. Three oblique joint sets
 // share a folded bed through the top, cut walls and underside (world dm).
-fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,height:f32)->TerrainPbr {
+fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,height:f32,
+                   derivs:WorldDerivs,damage:f32,canopy:f32)->TerrainPbr {
     let uv=pos.xz+pos.y*vec2(.37,-.61);
     // Change the strike and degree of fracturing over whole outcrops.
     // Warp the strata in geological space. A cut reveals a continuation
@@ -3535,21 +3655,124 @@ fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,heig
         }
         rim*=smoothstep(.60,.91,n.y)*(1.-smoothstep(2.,6.,fp));
     }
-    let exposure=clamp(.82+.36*fold+.34*chip+.17*lamina-rim,.28,1.);
+    // A change in mineral grade is not a change of rock type. Continue
+    // one host across adjacent deposits and carry loose soil onto the top
+    // surface. Chipped sides and fresh blast cuts reveal more of the seam.
+    let bed=noise2_grad(vec2(dot(uv,vec2(.014,.010)),dot(uv,vec2(-.031,.044)))+
+        fold*vec2(.19,-.25)+vec2(-4.2,13.9));
+    let crown=smoothstep(.38,.91,n.y)*(1.-smoothstep(.06,.78,damage));
+    let band=(bed.x-.5)*octave_fade(.064,fp);
+    let veins=.37*lamina+.48*stringer+.62*fold+.39*chip+.48*split+.72*band;
+    let reveal=smoothstep(-.18,.52,veins+.19*(height-.5));
+    let soil_cover=crown*clamp(.08+.82*rim+.23*fold-.32*band+.24*(1.-reveal),0.,.98);
+    let exposure=(.76+.24*reveal-.54*crown*(1.-reveal))*(1.-.75*soil_cover);
     // 17 -> 14 ironstone, 18 -> 9 magnetite, 19 -> 11 green schist.
     var matrix=vec3(.118,.041,.019);
     var vein=vec3(.438,.189,.055);
     if code==9u {matrix=vec3(.050,.075,.099); vein=vec3(.325,.460,.552);}
     if code==11u {matrix=vec3(.032,.079,.064); vein=vec3(.094,.365,.226);}
     let rock=mix(matrix,vein,grade)*(.72+.52*height)*(1.-.53*joint);
+    // The matrix carries the same normal and ground texture as the scree;
+    // small glossy seams are kept apart by darker, oxidised cleavage.
+    let slate=vec3(.102,.079,.055)*(.87+.42*height+.39*band+.24*chip);
+    var host=mix(slate,src.albedo,.28)*(1.-.37*joint);
+    var host_normal=src.normal;
+    if soil_cover>.008 {
+        let layer=select(0u,2u,canopy>.55);
+        let scale=vec2(1.,-1.)*layer_inv_scale(layer);
+        let soil=sample_pbr_layer(layer,pos.xz*scale,derivs.dpos_dx.xz*scale,derivs.dpos_dy.xz*scale);
+        host=mix(host,soil.albedo*(.82+.29*height),soil_cover);
+        let soil_n=vec3(soil.normal_xy.x,0.,-soil.normal_xy.y);
+        host_normal=safe_direction(mix(host_normal,n+.48*soil_n,soil_cover));
+    }
     var s=src;
-    s.albedo=mix(src.albedo,rock,exposure);
-    s.normal=safe_direction(mix(src.normal,n,.42*exposure)+(slope-n*dot(slope,n))*exposure);
+    s.albedo=mix(host,rock*(.78+.22*reveal),exposure);
+    s.normal=safe_direction(mix(host_normal,n,.32*exposure)+(slope-n*dot(slope,n))*(.48+.52*exposure));
     s.roughness=mix(max(src.roughness,.54),.79-.51*fresh+.10*joint,exposure);
     s.f0=mix(min(src.f0,.105),.046+select(.078,.212,code==9u)*fresh,exposure);
     s.ao*=1.-.39*joint*exposure;
     if code==11u {s.crevice=smoothstep(.64,.98,fresh)*.55*exposure;}
     return s;
+}
+
+// A standard survey is sufficient to retain the measured rock hinge.
+// This is the physical voxel code, never the layer selected for dirt.
+fn standard_rock(code:u32)->bool {
+    return code==6u && p.world_quality.z==1. && p.world_quality.x>.5
+        && p.survey_grid.x>0. && p.terrain_pbr.x>.5 && textureNumLayers(range_ground_tex)==14u;
+}
+
+// Apply scans already present in the optional material pack to the host
+// of the outcrop meshes. No fictitious height or displacement. Wall scans
+// share a dipping datum on both axes, with the same gradient in the UV
+// footprint and in the tangent frame. Pebbles belong on the upward plane.
+fn outcrop_host(src:TerrainPbr,pos:vec3<f32>,n:vec3<f32>,d:WorldDerivs,
+                support:f32,fp:f32)->TerrainPbr {
+    let ecology=survey_at(pos.xz,4);
+    let rock=survey_at(pos.xz,2);
+    let rim=min(pos.xz,vec2(1.)/p.survey_grid.xy-pos.xz);
+    let live=support*smoothstep(.0,26.,min(rim.x,rim.y))*smoothstep(-.28,-.025,n.y);
+    let mass=smoothstep(.18,.77,rock.g);
+    let scarp=smoothstep(.045,.38,1.-n.y);
+    let supply=smoothstep(.04,.80,ecology.g);
+    let amount=live*max(mass*(.48+.52*scarp),supply*.74);
+    if amount<.003 {return src;}
+    let oxide=survey_at(pos.xz,5).w;
+    let fold=noise2_grad(pos.xz/177.+vec2(37.2,16.8));
+    let dip=vec2(.11,-.075);
+    let bed=pos.y+dot(pos.xz,dip)+27.*(fold.x-.5);
+    let slope=dip+fold.yz*(27./177.);
+    let up=vec3(slope.x,1.,slope.y);
+    let dx=d.dpos_dx;
+    let dy=d.dpos_dy;
+    let bx=dot(dx,up);
+    let by=dot(dy,up);
+    let v=n*n;
+    let raw=max(v*v-vec3(.006),vec3(0.));
+    let w=raw/max(dot(raw,vec3(1.)),.01);
+    var pigment=vec3(0.);
+    var slope_n=vec3(0.);
+    var grain=vec3(0.);
+    if w.x>0. {
+        let sc=1./91.;
+        let x=sample_pbr_layer(17u,vec2(pos.z,-bed)*sc,vec2(dx.z,-bx)*sc,vec2(dy.z,-by)*sc);
+        pigment+=w.x*x.albedo;
+        slope_n+=w.x*(vec3(0.,0.,x.normal_xy.x)+up*x.normal_xy.y);
+        grain+=w.x*vec3(x.height,x.roughness,x.ao);
+    }
+    if w.z>0. {
+        let sc=1./91.;
+        let z=sample_pbr_layer(17u,vec2(-pos.x,-bed)*sc,vec2(-dx.x,-bx)*sc,vec2(-dy.x,-by)*sc);
+        pigment+=w.z*z.albedo;
+        slope_n+=w.z*(vec3(-z.normal_xy.x,0.,0.)+up*z.normal_xy.y);
+        grain+=w.z*vec3(z.height,z.roughness,z.ao);
+    }
+    if w.y>0. {
+        let sc=1./82.;
+        let y=sample_pbr_layer(15u,pos.xz*sc,dx.xz*sc,dy.xz*sc);
+        pigment+=w.y*y.albedo;
+        slope_n+=w.y*vec3(y.normal_xy.x,0.,-y.normal_xy.y);
+        grain+=w.y*vec3(y.height,y.roughness,y.ao);
+    }
+    // Keep the mother rock's hue on volcanic and granitic maps. The
+    // scanned linear grades in range_materials.py are already ochre.
+    let patina=smoothstep(.38,.77,oxide+.14*(fold.x-.5));
+    let neutral=mix(vec3(.85,1.02,1.24),vec3(1.09,.97,.88),patina);
+    let y0=dot(src.albedo,vec3(.2126,.7152,.0722));
+    let adaptation=clamp(y0/.19,.48,1.32);
+    let chip=smoothstep(.12,.81,grain.x+.18*(fold.x-.5));
+    let talus=supply*w.y*(1.-.58*chip);
+    let weight=amount*(.48+.18*chip+.13*talus);
+    let damp=rock.b*(1.-.62*rock.a);
+    let basalt=1.-smoothstep(.043,.125,y0);
+    let host=pigment*mix(neutral,vec3(.67,.91,1.19),basalt)*adaptation*(1.-.22*damp);
+    var out=src;
+    out.albedo=mix(src.albedo,host,weight);
+    out.roughness=mix(src.roughness,clamp(grain.y+.08*talus,.18,.96),weight);
+    out.ao=max(.48,src.ao*mix(1.,grain.z,weight*.56));
+    let tangent=slope_n-n*dot(slope_n,n);
+    out.normal=safe_direction(src.normal+weight*tangent*(.84-.53*smoothstep(1.,6.,fp)));
+    return out;
 }
 
 fn evaluate_terrain_pbr(
@@ -3602,6 +3825,7 @@ fn evaluate_terrain_pbr(
     var f0=0.042;
 
     let is_natural=natural_ground(code);
+    let registered=p.world_quality.z>1.5 || standard_rock(code);
     let n_gain=mix(0.95,select(0.55,0.26,is_natural),smoothstep(0.35,2.2,px_fp));
     if (is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78) {
         // Pure planar ground fast path (flat plains, valley floors, architectural roofs).
@@ -3617,7 +3841,7 @@ fn evaluate_terrain_pbr(
         // Gently attenuate high-frequency micro-normal gain with pixel footprint to prevent shimmer.
         let n_xz=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain;
         let delta=n_xz-vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y);
-        let rise=select(0.,dot(delta,face_n),is_natural && p.world_quality.z>1.5);
+        let rise=select(0.,dot(delta,face_n),is_natural && registered);
         n_world=safe_direction(face_n+delta-face_n*rise);
     } else if (is_natural && face_n.y<=0.42) || !is_natural {
         // Pure 2-axis triplanar cliff / steep crater wall / crisp architectural wall fast path.
@@ -3649,7 +3873,7 @@ fn evaluate_terrain_pbr(
         );
         let delta=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain
             -vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y);
-        let rise=select(0.,dot(delta,face_n),p.world_quality.z>1.5);
+        let rise=select(0.,dot(delta,face_n),registered);
         let top_n=safe_direction(face_n+delta-face_n*rise);
 
         var cliff_layer=6u;
@@ -3693,7 +3917,8 @@ fn evaluate_terrain_pbr(
         let physical_mix=height_alpha(cliff_samp.height,top_samp.height,top_w,.22);
         let blended=lerp_layer(cliff_samp,top_samp,physical_mix);
         // Keep the shade transition registered to the visible chips.
-        let coverage=select(top_w,physical_mix,p.world_quality.z>1.5);
+        // The normal, grain height and albedo must cross the bed together.
+        let coverage=select(top_w,physical_mix,registered);
         albedo=blended.albedo;
         roughness=blended.roughness;
         if code==6u || code==8u {
@@ -3760,7 +3985,7 @@ fn evaluate_terrain_pbr(
     // Keep weathering on the physical ore only, before stamps and water.
     if ore_material(code) {
         let ore=mineral_outcrop(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice,micro_shadow,film),
-            code,pos,face_n,px_fp,height_val);
+            code,pos,face_n,px_fp,height_val,derivs,stamps.blast_fracture,canopy_w);
         albedo=ore.albedo;
         n_world=ore.normal;
         roughness=ore.roughness;
@@ -4111,8 +4336,13 @@ fn relief_plane(first:vec4<f32>,second:vec3<f32>,cross_h:vec3<f32>,scarp:bool)->
             *(1.-smoothstep(.35,1.8,residual*fit.y*fit.y));
         return vec4(fit,trust);
     }
-    let trust=smoothstep(214.,250.,first.w)*smoothstep(.59,.79,fit.y)
-        *(1.-smoothstep(.8,2.4,dist))*(1.-smoothstep(.97,2.12,residual));
+    // A steep, regularly terraced face can have a large *vertical* residual
+    // and very little error along its normal. Keep the old shallow-floor
+    // response and admit an incline only when the samples form one plane.
+    let floor_w=smoothstep(.59,.79,fit.y)*(1.-smoothstep(.97,2.12,residual));
+    let rake=smoothstep(.39,.565,fit.y)*(1.-smoothstep(.28,.66,residual*fit.y*fit.y));
+    let trust=smoothstep(214.,250.,first.w)*max(floor_w,rake)
+        *(1.-smoothstep(.8,2.4,dist));
     return vec4(fit,trust);
 }
 
@@ -4210,15 +4440,72 @@ fn cut_floor(pos:vec3<f32>)->vec4<f32> {
     }
     return relief_plane(first,second,cross_h,false);
 }
+// Strategic zoom parks the fine window. It can still overlap a crater in
+// world coordinates, but its cached bricks no longer own the visible hit.
+// Recover a tangent only across measured, ground-connected open runs.
+fn open_cut_tangent(pos:vec3<f32>)->vec4<f32> {
+    let edge=p.distant.z;
+    if p.distant.w<=1.5 || p.distant_bounds.y<=255. || edge<=0. {return vec4(0.);}
+    let uv=pos.xz/edge-vec2(.5);
+    if any(uv<vec2(1.)) || any(uv>=p.distant.xy-vec2(2.)) {return vec4(0.);}
+    let q=vec2<u32>(floor(uv))-vec2(1u);
+    let phase=fract(uv)+vec2(1.);
+    var first=vec4(0.);
+    var second=vec3(0.);
+    var cross_h=vec3(0.);
+    var low=65536.;
+    var high=0.;
+    var count=0u;
+    var rows=0u;
+    var cols=0u;
+    for(var j=0u;j<4u;j++) {
+        for(var i=0u;i<4u;i++) {
+            let w=distant_word(q+vec2(i,j),0u);
+            let top=w.x>>16u;
+            if (w.x&65535u)!=0u || (w.y&0x03000000u)!=0u || f32(top)<2.*edge
+                || !distant_natural(w.y&15u) || !distant_natural((w.y>>4u)&15u) {return vec4(0.);}
+            let dy=(f32(top)-pos.y)/edge;
+            if abs(dy)>4.5 {return vec4(0.);}
+            let steps=(w.y>>26u)&31u;
+            // An isolated bore, a narrow trench and a deep shaft keep their
+            // own edge directions. Match the wide-column interval contract.
+            if steps==31u {return vec4(0.);}
+            let original=f32(top+2u*steps);
+            low=min(low,original);
+            high=max(high,original);
+            if steps>0u {
+                count+=1u;
+                rows|=1u<<j;
+                cols|=1u<<i;
+            }
+            let delta=vec2(f32(i),f32(j))-phase;
+            let tent=vec2(2.)-abs(delta);
+            let k=tent.x*tent.y;
+            first+=k*vec4(delta,dy,1.);
+            second+=k*delta.xxy*delta.xyy;
+            cross_h+=k*dy*vec3(delta,dy);
+        }
+    }
+    if high-low>max(3.,2.8*edge) || count<3u || (rows&(rows-1u))==0u || (cols&(cols-1u))==0u {return vec4(0.);}
+    let plane=relief_plane(first,second,cross_h,true);
+    let fit_y=plane.y;
+    let dist=abs(first.z+dot(first.xy,plane.xz)/max(.01,fit_y))*fit_y/first.w;
+    let trust=plane.w*smoothstep(.39,.68,fit_y)*(1.-smoothstep(.22,.60,dist));
+    return vec4(plane.xyz,trust);
+}
+
 // The wave samples two terrain cells at once. Light the newly exposed cut
 // from the gradient of a compact density field. This remains defined while
 // soil falls and several solid layers share a column. Only the receiver
 // changes. Depth, silhouettes, collision and shadow casters are untouched.
 fn cut_receiver(pos:vec3<f32>,n:vec3<f32>,amount:f32)->vec3<f32> {
-    let q=pos-p.terrain_origin.xyz;
-    if amount<=0.0 || n.y< -0.25 || any(q<vec3(3.0)) || any(q>=p.terrain.xyz-vec3(3.0)) {
-        return n;
+    if amount<=0.0 || n.y< -0.25 {return n;}
+    if !local_contains(pos) {
+        let far_fit=open_cut_tangent(pos);
+        return safe_direction(mix(n,far_fit.xyz,.86*amount*far_fit.w));
     }
+    let q=pos-p.terrain_origin.xyz;
+    if any(q<vec3(3.0)) || any(q>=p.terrain.xyz-vec3(3.0)) {return n;}
     let floor_fit=cut_floor(pos);
     if floor_fit.w>=.999 {
         return safe_direction(mix(n,floor_fit.xyz,.99*amount));
@@ -4255,14 +4542,31 @@ fn cut_receiver(pos:vec3<f32>,n:vec3<f32>,amount:f32)->vec3<f32> {
 // Wide overview columns carry the interval removed from the original
 // ground span. Fade in height as well as in plan so an intact ledge
 // above a tunnel does not inherit the colour of the floor below it.
-fn distant_excavation(pos:vec3<f32>)->f32 {
+fn cut_interval(q:vec2<i32>,y:f32)->vec2<f32> {
+    let mask=distant_loss(q,y);
+    if mask<=0. {return vec2(0.);}
+    // A deep excavation can still have a shallow lip. Decode the continuation
+    // only inside a marked interval, including a saturated 31-step prefix.
+    let cell=vec2<u32>(q);
+    let pair=distant_word(cell,0u);
+    var steps=(pair.y>>26u)&31u;
+    if steps==31u {
+        for(var i=1u;i<4u;i++) {
+            steps+=((distant_word(cell,i).y>>26u)&31u)<<(5u*(i-1u));
+        }
+    }
+    let depth=max(0.,f32((pair.x>>16u)+2u*steps)-y);
+    return vec2(mask,mask*depth);
+}
+fn distant_excavation(pos:vec3<f32>)->vec2<f32> {
     let uv=pos.xz/p.distant.z-vec2(.5);
     let q=vec2<i32>(floor(uv));
     let offset=vec2<i32>(1,0);
     let weight=smoothstep(vec2(0.),vec2(1.),fract(uv));
-    let s0=mix(distant_loss(q,pos.y),distant_loss(q+offset,pos.y),weight.x);
-    let s1=mix(distant_loss(q+offset.yx,pos.y),distant_loss(q+vec2(1),pos.y),weight.x);
-    return smoothstep(.02,.92,mix(s0,s1,weight.y));
+    let s0=mix(cut_interval(q,pos.y),cut_interval(q+offset,pos.y),weight.x);
+    let s1=mix(cut_interval(q+offset.yx,pos.y),cut_interval(q+vec2(1),pos.y),weight.x);
+    let interval=mix(s0,s1,weight.y);
+    return vec2(smoothstep(.02,.92,interval.x),interval.y/max(.02,interval.x));
 }
 
 // Convolve the true footprint of an excavation with a short ejecta skirt.
@@ -4270,14 +4574,14 @@ fn distant_excavation(pos:vec3<f32>)->f32 {
 // The disk fits that halo, so untouched ground never pays for a disk scan.
 // Only the material footprint is filtered. Intersections still use the
 // unmodified column heights, including the vertical lip of a deep crater.
-fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
-    if !local_contains(pos) || any(p.terrain.xz>vec2(1280.0)) {return vec2(cut);}
+fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec3<f32> {
+    if !local_contains(pos) || any(p.terrain.xz>vec2(1280.0)) {return vec3(cut,cut,0.);}
     let dims=vec3<u32>(p.terrain.xyz);
     let v=wrap_voxel(vec3<u32>(pos),dims);
-    if (bricks[4361600u+(v.x>>3u)+(dims.x>>3u)*(v.z>>3u)]&0x8000u)==0u {return vec2(cut);}
+    if (bricks[4361600u+(v.x>>3u)+(dims.x>>3u)*(v.z>>3u)]&0x8000u)==0u {return vec3(cut,cut,0.);}
     let centre=bricks[1059200u+v.x+dims.x*v.z];
     let on_ground=abs(f32(centre&65535u)-pos.y)<=4.0;
-    if !on_ground && depth< -3.0 {return vec2(cut);}
+    if !on_ground && depth< -3.0 {return vec3(cut,cut,0.);}
     // A jittered, world-locked disk. Read both sides of the cut and reject
     // columns across the scrolling cache boundary, even when it wraps.
     let grit=noise2_grad(pos.xz*0.48).x;
@@ -4288,6 +4592,7 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
     var mass=0.0;
     var covered=0.0;
     var nearby=0.0;
+    var lost=0.;
     let window=pos.xz-p.terrain_origin.xz;
     for (var k=0u;k<20u;k++) {
         let t=f32(k)*(1.0/20.0);
@@ -4303,7 +4608,11 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
             // the span actually excavated, with a soft tail at either end.
             let dy=pos.y-select(f32(col&65535u),p.terrain_origin.y,through);
             let gap=max(-dy,dy-f32(col>>21u));
-            covered+=select(scar,w,through)*(1.-smoothstep(6.,14.,gap));
+            let falloff=1.-smoothstep(6.,14.,gap);
+            covered+=select(scar,w,through)*falloff;
+            // Measure from this cut's original cap. Accumulated removals
+            // already live in RAW_HEIGHT. FIT_HEIGHT has unrelated high bits.
+            lost+=select(scar,w,through)*falloff*max(0.,f32(col>>21u)-dy);
             nearby+=scar*(1.-smoothstep(6.,14.,abs(dy)));
             mass+=w;
         }
@@ -4317,12 +4626,49 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
     // Learn the extent of the exposed lip from the same nearby
     // columns without painting soot on the overhang or ceiling.
     let support=smoothstep(.03,.34,nearby/max(1.,mass));
-    return vec2(select(cut,mix(shallow,max(cut,rim),deep),on_ground),max(cut,support));
+    return vec3(select(cut,mix(shallow,max(cut,rim),deep),on_ground),
+        max(cut,support),lost/max(.5,covered));
 }
 
 fn ore_material(m:u32)->bool {return m==9u || m==11u || m==14u;}
 fn natural_ground(m:u32)->bool {
     return m==1u || (m>=6u && m<=8u) || ore_material(m);
+}
+
+// Cleavage runs through the actual stone and breaks up into loose fines on
+// gentler ground. Both fields are continuous across changes of face chart.
+// 'burial' is the distance below the removed cap, never the radius of a hit.
+fn cut_finish(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,d:WorldDerivs,
+              fp:f32,burial:f32,coverage:f32,wet:f32)->TerrainPbr {
+    let fade=coverage*(1.-smoothstep(.08,.70,wet))*smoothstep(-.12,.18,n.y);
+    if fade<.005 || ore_material(code) || !natural_ground(code) {return src;}
+    let rock=select(0.,1.,code==6u);
+    let side=1.-smoothstep(.49,.91,n.y);
+    let u=vec3(.039,.012,-.023);
+    let v=vec3(.014,-.052,.046);
+    let band=noise2_grad(vec2(dot(pos,u),dot(pos,v))+vec2(16.7,-7.6));
+    let wide=octave_fade(.072,fp);
+    let grain=(band.x-.5)*wide;
+    let buried=smoothstep(1.1,16.,burial+3.2*grain);
+    let face=smoothstep(.02,.82,.28*rock+.60*side+.31*buried+.50*grain);
+    let offset=wide*2.6*(band.y*u+band.z*v);
+    let bed=vec3(-.22,.86,.46);
+    let cross_axis=vec3(.83,.09,-.55);
+    let split=split_plane((dot(pos,bed)+2.6*grain)/9.7,(bed+offset)/9.7,1273,d);
+    let joint=split_plane((dot(pos,cross_axis)-3.1*grain)/14.3,(cross_axis-1.2*offset)/14.3,5741,d);
+    let broken=(.34+.66*face)*max(split.x,.85*joint.x);
+    let flake=face*(.19*split.y*bed+.15*joint.y*cross_axis)+.41*offset;
+    let tangent=flake-n*dot(flake,n);
+    var s=src;
+    let dust=vec3(1.04,.958,.856);
+    let core=vec3(.86,.91,.96);
+    let tint=mix(dust,core,rock*(.27+.52*buried));
+    let tone=clamp(1.-.116*buried+.34*grain-.24*broken+.064*face*split.w,.62,1.14);
+    s.albedo*=mix(vec3(1.),tint*tone,fade);
+    s.normal=safe_direction(s.normal+tangent*fade);
+    s.roughness=mix(s.roughness,max(s.roughness,.76+.11*broken),fade*.58);
+    s.ao*=1.-.11*fade*broken;
+    return s;
 }
 
 // Warp only the shading lookup. Surface depth, GI tags and occlusion stay
@@ -4401,6 +4747,16 @@ fn outcrop_height(xz:vec2<f32>)->f32 {
 }
 
 fn exterior_relief(xz:vec2<f32>)->f32 {
+    // A horizon sample from the apron can land BACK on playable ground.
+    // The runtime outer plane has 5x the pitch there. Use the recorded
+    // surface instead, one linear tap with the same half-cell clamp.
+    let uv=xz*p.survey_grid.xy;
+    if textureNumLayers(range_ground_tex)==14u && all(uv>=vec2(0.)) && all(uv<=vec2(1.)) {
+        let inset=.5/vec2<f32>(textureDimensions(range_ground_tex,0));
+        let surface=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,
+                                       clamp(uv,inset,vec2(1.)-inset),0,0.);
+        return dot(surface.zw,vec2(255.,65280.));
+    }
     let at=exterior_address(xz);
     // Keep the 1.6 m transition strips inside the ridge. The half-step
     // terrain starts only beyond the last, co-registered belt texel.
@@ -4496,17 +4852,91 @@ fn divide_rock(pos:vec3<f32>,normal:vec3<f32>,d:WorldDerivs)->DivideRock {
 
 // A separate, sunlit backdrop. No dynamic terrain stamps, live sky rays,
 // material IDs from the scene or recycled pages outside of play.
-fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
-                    px:vec2<i32>,foot:f32,d:WorldDerivs,normal_variance:f32)->vec3<f32> {
+// Reuse these noise samples in exterior shading. This is the exact soil
+// handoff predicate, before invoking the shared full terrain PBR evaluator.
+struct ExteriorRegion {
+    basin:f32,
+    hummock:vec3<f32>,
+    flecks:vec3<f32>,
+    group:f32,
+    strata:f32,
+    weather:f32,
+    breakage:f32,
+    field_patch:f32,
+    verge:bool,
+    relay:f32,
+    habitat:vec4<f32>,
+    environment:vec4<f32>,
+    probe:vec2<f32>,
+    away:f32,
+    rock_range:bool,
+    join:f32,
+    continuity:f32,
+}
+fn exterior_region(pos:vec3<f32>,n:vec3<f32>)->ExteriorRegion {
     let size=vec2(1.)/p.survey_grid.xy;
     let away=length(pos.xz-clamp(pos.xz,vec2(0.),size));
-    let fp=max(.05,foot)/sqrt(max(.09,-dot(n,rd)));
     let basin=noise2_grad(pos.xz/580.+vec2(5.,11.)).x;
     let hummock=noise2_grad(pos.xz/119.+vec2(basin,-basin));
     let flecks=noise2_grad(pos.xz/22.+hummock.yz);
-    let fines=noise2_grad(pos.xz/4.2+flecks.yz);
     let group=noise2_grad(pos.xz/221.+vec2(17.,23.)).x;
+    let strata=noise2_grad(vec2(pos.x*.0061+pos.z*.0058,pos.y*.0241)+vec2(hummock.x,basin*.55)).x;
+    let weather=noise2_grad(pos.xz*.023+vec2(pos.y*.017,-pos.y*.018)).x;
+    let band=noise2_grad(vec2(pos.x/86.+pos.z/153.,pos.y/26.)+vec2(basin,hummock.x)).x;
+    let breakage=.26*strata+.39*weather+.35*band;
+    let rock_range=p.world_quality.z>1.5 && textureNumLayers(range_ground_tex)>=16u;
     let field_patch=noise2_grad(pos.xz/67.+vec2(31.,43.)).x;
+    // Runtime surveys stop at the last real terrain cell. Project only
+    // ecology a short way across the boundary. Use an inward transect
+    // capped in world units, so a single texel never stretches to infinity.
+    let verge=p.world_quality.z>.5 && p.world_quality.z<1.5 && textureNumLayers(range_ground_tex)>=14u;
+    let rim=clamp(pos.xz,vec2(0.),size);
+    let relay=1.-smoothstep(22.,236.+178.*field_patch,away);
+    var habitat=vec4(.0);
+    var environment=vec4(0.);
+    var probe=rim;
+    if verge && relay>0. {
+        let inward=clamp(rim-pos.xz,vec2(-96.),vec2(96.));
+        probe=clamp(rim+inward,vec2(0.),size);
+        habitat=survey_at(probe,2);
+        environment=survey_at(probe,4);
+    }
+    // Keep road paint, yard ruts and baked irradiance on the surveyed side.
+    // Carry the underlying pasture farther along the saddles than across
+    // scarps. Only the soil response travels. Never extrude the last
+    // sample of the horizon shadow beyond the ridge which cast it.
+    var join=0.;
+    var continuity=0.;
+    let saddle=smoothstep(.68,.97,n.y);
+    let local_belt=select(115.,mix(88.,168.,saddle),verge);
+    let belt=select(local_belt,mix(263.,690.,saddle),rock_range);
+    if away<belt*1.36 {
+        let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
+        let geology=clamp(.46*(basin-.5)+.38*(group-.5)+.16*(hummock.x-.5),-.36,.36);
+        let end=belt*(1.+select(seam_noise,geology,rock_range || verge));
+        join=1.-smoothstep(select(0.,.144*end,rock_range || verge),end,away);
+        if join>.001 {
+            continuity=select(0.,1.-smoothstep(0.,115.*(1.+seam_noise),away),rock_range);
+            if verge {
+                continuity=1.-smoothstep(0.,min(86.,end),away);
+            }
+        }
+    }
+    return ExteriorRegion(basin,hummock,flecks,group,strata,weather,breakage,field_patch,verge,relay,habitat,environment,probe,away,rock_range,join,continuity);
+}
+
+fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
+                    px:vec2<i32>,foot:f32,d:WorldDerivs,normal_variance:f32,
+                    apron:ExteriorRegion,apron_pbr:TerrainPbr)->vec3<f32> {
+    let size=vec2(1.)/p.survey_grid.xy;
+    let away=apron.away;
+    let fp=max(.05,foot)/sqrt(max(.09,-dot(n,rd)));
+    let basin=apron.basin;
+    let hummock=apron.hummock;
+    let flecks=apron.flecks;
+    let fines=noise2_grad(pos.xz/4.2+flecks.yz);
+    let group=apron.group;
+    let field_patch=apron.field_patch;
     var hollow=.42*basin+.43*group+.15*field_patch;
     if p.world_quality.z>1.5 && textureNumLayers(range_ground_tex)>=18u {
         // Same geology-scale habitats as range_fringes::sites. Change the
@@ -4517,23 +4947,28 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             11440.+vec2(23.,55.)).x;
         hollow=.58*(.62*strand+.38*ravine)+.19*basin+.17*group+.06*field_patch;
     }
-    let grove=smoothstep(.47,.79,hollow)*smoothstep(.72,.93,n.y)*smoothstep(80.,660.,away);
+    let verge=apron.verge;
+    let relay=apron.relay;
+    let habitat=apron.habitat;
+    let forest=apron.environment.r;
+    let sod=smoothstep(.31,.75,habitat.r);
+    let tree_ground=max(smoothstep(.47,.79,hollow)*smoothstep(80.,660.,away),.72*forest*relay);
+    let grove=tree_ground*smoothstep(.72,.93,n.y);
     // Use cool meadow, dry tops and warm clay in the same relief.
     // The larger habitat field breaks up the greens before the tree line.
     let field_veg=saturate(.45*hollow+.54*hummock.x+.26*flecks.x-.085);
     let flora=smoothstep(.30,.87,field_veg);
     let turf=mix(vec3(.184,.102,.049),vec3(.113,.097,.038),flora);
-    let strata=noise2_grad(vec2(pos.x*.0061+pos.z*.0058,pos.y*.0241)+vec2(hummock.x,basin*.55)).x;
-    let weather=noise2_grad(pos.xz*.023+vec2(pos.y*.017,-pos.y*.018)).x;
-    let band=noise2_grad(vec2(pos.x/86.+pos.z/153.,pos.y/26.)+vec2(basin,hummock.x)).x;
-    let breakage=.26*strata+.39*weather+.35*band;
+    let strata=apron.strata;
+    let weather=apron.weather;
+    let breakage=apron.breakage;
     let stone=mix(vec3(.102,.058,.043),vec3(.242,.170,.110),breakage);
     let exposed=smoothstep(.04,.25,1.-n.y+.129*(breakage-.5));
     // Large shear beneath a smaller fold. Each offset is perpendicular to
     // its own gradient, so both maps preserve volume. Unlike an XZ-only
     // warp these slide neighbouring beds past one another on a vertical cut.
     // The domains are shared across projections, independent of the camera.
-    let rock_range=p.world_quality.z>1.5 && textureNumLayers(range_ground_tex)>=16u;
+    let rock_range=apron.rock_range;
     let fracture=select(0.,smoothstep(520.,4500.,away),rock_range);
     let slip_axis=vec3(.8,0.,-.6);
     let along_strike=vec2(.6,.8);
@@ -4547,7 +4982,10 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     let ridge=plate+vec3(0.,rise,0.);
     let tilt=fold.yz*(140./764.)+shear.yz*(74./297.);
     var albedo=mix(turf,stone,exposed);
-    if p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=20u {
+    // A complete near soil response replaces these scans, including AO,
+    // normal and roughness. Keep the original fallback for every other pack.
+    let covered=verge && apron.join>=1. && textureNumLayers(range_ground_tex)==14u;
+    if !covered && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=20u {
         let lod=log2(fp*f32(textureDimensions(terrain_albedo_h,0).x));
         let earth=textureSampleLevel(terrain_albedo_h,terrain_pbr_sampler,pos.xz/40.,12,lod-log2(40.)).rgb;
         let meadow=textureSampleLevel(terrain_albedo_h,terrain_pbr_sampler,pos.xz/150.,14,lod-log2(150.)).rgb;
@@ -4574,6 +5012,14 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let bedding=mix(front,side,share);
         let cliff=mix(bedding*vec3(1.15,.85,.58),stone,.31);
         albedo=mix(field*mix(vec3(1.),vec3(.44,.62,.48),grove),cliff*(.4+1.23*breakage),exposed);
+    }
+    // Continue green, stony and dry shoulders separately well beyond
+    // the narrow PBR band. Retain the grain of the procedural surface.
+    if verge && relay>0. {
+        let fresh=mix(vec3(1.),vec3(.73,1.035,.94),sod);
+        let mineral=mix(vec3(.134,.113,.092),vec3(.231,.215,.182),weather);
+        albedo=mix(albedo,albedo*fresh,relay*(1.-exposed));
+        albedo=mix(albedo,mineral,relay*.65*habitat.g);
     }
     let grit=mix(fines.x,.5,smoothstep(.72,3.8,fp));
     let pepper=mix(flecks.x,.5,smoothstep(4.,15.,fp));
@@ -4605,7 +5051,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     // through the contact with granite. Do not weather the loose apron.
     let seam=select(0.,ledge*(.37+.49*fracture)*smoothstep(117.,638.,away),rock_range);
     let mineral=max(granite,seam);
-    if max(ledge,mineral)>.003 && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=18u {
+    if !covered && max(ledge,mineral)>.003 && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=18u {
         // Carry the horizontal slip and vertical displacement through the
         // footprint, including the original projection in the near foothills.
         let scale=.61;
@@ -4670,36 +5116,52 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     ao*=1.-.14*throat;
     roughness=mix(roughness,.89,bed*.75);
     var micro_sh=1.0;
-    var continuity=0.;
+    let continuity=apron.continuity;
     let sky_gloss=rock_range && has_glossy_probe(scene_sky);
     var f0=select(0.,mix(.020,.033,ledge),sky_gloss);
     let near_fp=foot/max(.18,abs(dot(n,rd)));
-    // Keep road paint, yard ruts and baked irradiance on the surveyed side.
-    // Carry the underlying pasture farther along the saddles than across
-    // scarps. Only the soil response travels. Never extrude the last
-    // sample of the horizon shadow beyond the ridge which cast it.
-    let saddle=smoothstep(.68,.97,n.y);
-    let belt=select(115.,mix(263.,690.,saddle),rock_range);
-    if away<belt*1.36 {
-        let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
-        let geology=clamp(.46*(basin-.5)+.38*(group-.5)+.16*(hummock.x-.5),-.36,.36);
-        let end=belt*(1.+select(seam_noise,geology,rock_range));
-        let join=1.-smoothstep(select(0.,.144*end,rock_range),end,away);
-        if join>.001 {
-            let blank=GroundStampSample(vec2(0.),1.,0.,0.,0.,vec2(0.));
-            let near=evaluate_terrain_pbr(8u,pos,n,near_fp,blank,0.,0.,d,0.,-rd);
-            continuity=select(0.,1.-smoothstep(0.,115.*(1.+seam_noise),away),rock_range);
-            roughness=mix(roughness,near.roughness,select(0.,join,rock_range));
-            f0=mix(f0,near.f0,select(1.,join,sky_gloss));
-            albedo=mix(albedo,near.albedo*mix(vec3(1.),vec3(.59,.73,.62),grove),join);
-            lit_n=safe_direction(mix(lit_n,near.normal,join));
-            ao=mix(ao,near.ao,join);
-            micro_sh=mix(1.0,near.micro_shadow,join);
+    let join=apron.join;
+    if join>.001 {
+        let near=apron_pbr;
+        roughness=mix(roughness,near.roughness,select(0.,join,rock_range || verge));
+        f0=mix(f0,near.f0,select(1.,join,sky_gloss));
+        // At the join the meadow already receives its own litter tint.
+        let meadow_finish=verge && textureNumLayers(range_ground_tex)==14u
+            && p.terrain_pbr.x>.5 && p.world_quality.z==1. && n.y>.54;
+        let canopy=grove*select(1.,1.-join*sod,meadow_finish);
+        var top=near.albedo*mix(vec3(1.),vec3(.59,.73,.62),canopy);
+        if verge {
+            // The broad face already uses the triplanar rock pass.
+            // Exposed level rock and earth need only the albedo fetch.
+            let flat=smoothstep(.47,.88,n.y);
+            let stone_weight=habitat.g*flat;
+            let earth_weight=(1.-sod)*(1.-habitat.g)*flat;
+            if p.terrain_pbr.x>.5 && p.world_quality.x>.5 {
+                let uv=vec2(pos.x,-pos.z);
+                let dx=vec2(d.dpos_dx.x,-d.dpos_dx.z);
+                let dy=vec2(d.dpos_dy.x,-d.dpos_dy.z);
+                if earth_weight>.002 {
+                    let k=layer_inv_scale(0u);
+                    let soil_rgb=textureSampleGrad(terrain_albedo_h,terrain_pbr_sampler,uv*k,0,dx*k,dy*k).rgb;
+                    top=mix(top,soil_rgb,earth_weight);
+                }
+                if stone_weight>.002 {
+                    let k=layer_inv_scale(6u);
+                    let stone_rgb=textureSampleGrad(terrain_albedo_h,terrain_pbr_sampler,uv*k,6,dx*k,dy*k).rgb;
+                    top=mix(top,stone_rgb,stone_weight);
+                }
+            }
         }
+        albedo=mix(albedo,top,join);
+        lit_n=safe_direction(mix(lit_n,near.normal,join));
+        ao=mix(ao,near.ao,join);
+        micro_sh=mix(1.0,near.micro_shadow,join);
     }
     // Fine cavity occlusion belongs to all incoming flux. The
     // horizon only attenuates incident sky, never a second time on return.
     let surface_ao=ao;
+    // Do not let a steep, sun-facing texel light the reverse of its outcrop.
+    var exposed_wall=select(0.,smoothstep(.18,.40,1.-n.y),rock_range);
     var exterior_uv=vec3(0.);
     var visibility=vec4(1.,1.,1.,.5);
     var baked=0.;
@@ -4770,6 +5232,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             lit_n=safe_direction(mix(lit_n,n,snow*.62));
             ao=mix(ao,.98*(1.-.83*shelter),snow*.64);
             roughness=mix(roughness,.9,snow);
+            exposed_wall*=1.-snow;
         }
     }
     var transfer:SurveyLight;
@@ -4780,6 +5243,13 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         transfer=survey_light(q,survey_at(q,0).xy);
         let edge=survey_at(q,3);
         visibility=mix(visibility,edge.xyzw,vec4(continuity,continuity,0.,0.));
+        if verge {
+            // The 14-layer runtime pack has no exterior sun atlas.
+            // Transfer only the available fraction, with the remainder
+            // evaluated by the ordinary dynamic horizon below.
+            visibility=vec4(edge.xy,visibility.zw);
+            baked=continuity*saturate(p.survey_grid.z+p.survey_grid.w);
+        }
         sky_access=mix(1.,transfer.openness,continuity);
         shift=transfer.shift*(.85*continuity);
     }
@@ -4795,7 +5265,8 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
                 dynamic_visibility*=smoothstep(-.052,.008,(q.y-exterior_relief(q.xz)+8.)/r);
             }
         }
-        let fixed_visibility=select(0.,dot(visibility.rg,p.survey_grid.zw),baked>0.);
+        let fixed_visibility=select(0.,dot(visibility.rg,p.survey_grid.zw),baked>0.)
+            *select(1.,continuity,verge);
         // A near pine also has its filtered silhouette in the survey.
         // Both approximate coverage of the same solar disc.
         var sun_mask=fixed_visibility+(1.-baked)*dynamic_visibility;
@@ -4806,7 +5277,14 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             let caster=mix(shade,1.,smoothstep(7520.,9450.,away));
             sun_mask=select(sun_mask*caster,min(sun_mask,caster),rock_range);
         }
-        let facing=mix(1.,smoothstep(-.08,.08,dot(n,sun)),continuity);
+        // Eased ratio of projected macro and normal-mapped areas.
+        let geom=dot(n,sun);
+        let wall=exposed_wall*(1.-continuity);
+        let area=nl*saturate(dot(n,lit_n));
+        let ratio=saturate((geom+.08)/(area+.08));
+        let coverage=ratio*(1.+ratio*(1.-ratio));
+        let facing=mix(1.,smoothstep(-.08,.08,geom),continuity+wall)
+                  *mix(1.,coverage,wall);
         direct*=sun_mask*facing;
         spec_vis=sun_mask*facing*micro_sh;
     }
@@ -4842,7 +5320,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
                                       ambient,near_fp,sky_access,key,normal_variance,vec4(0.));
         let sun_lit=albedo*(solar*direct*scatter*cloud_vis);
         let indirect=max(radiance-sun_lit,vec3(0.));
-        radiance-=indirect*spec.reflected.x+sun_lit*spec.reflected.y;
+        radiance-=(indirect*spec.reflected.x+sun_lit*spec.reflected.y)*select(1.,continuity,verge);
         radiance+=select(continuity,1.,sky_gloss)*spec.radiance;
     }
     return radiance;
@@ -4911,58 +5389,28 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
     // Project the pixel onto the face at grazing incidence (pilot camera).
     let ray_origin=near.xyz/near.w;
     let v=safe_direction(ray_origin-pos);
-    if (sid_raw&32u)!=0u {
-        let deriv=world_plane_derivs(near,opaque,pos,normal,full_dims,gi_footprint);
-        let raw=exterior_surface(pos,safe_direction(normal),-v,sun,px,gi_footprint,deriv,normal_variance);
-        let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
-        let plan=dot(w,w)<.25;
-        var outside=physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,plan);
-        if plan {
-            // Mark the navigable edge with a thin line and a tick every 50 m.
-            // Ease into cooler colours over the apron.
-            let ends=vec2(1.)/p.survey_grid.xy;
-            let gap=abs(pos.xz-clamp(pos.xz,vec2(0.),ends));
-            let away=length(gap);
-            let broad=smoothstep(.8,8.5,min_footprint);
-            let width=mix(.72,1.31,broad)*max(.78,min_footprint);
-            let edge=1.-smoothstep(.42,1.6,away/width);
-            let along=select(pos.x,pos.z,gap.x>gap.y);
-            let stride=abs(fract(along*.002+.5)-.5)*500.;
-            let tick=(1.-smoothstep(.46,1.81,stride/width))*
-                (1.-smoothstep(2.4,4.6,away/width));
-            let clear=smoothstep(15.,mix(1310.,2730.,broad),away);
-            let grey=dot(outside,vec3(.2126,.7152,.0722));
-            let cool=mix(outside,vec3(grey),.17)*vec3(.79,.845,.92);
-            // Keep a precise local placement guide. At strategic altitude the
-            // line would outline the entire battlefield. Retain only isolated
-            // 100 m ticks, fading the intermediate marks in world space.
-            let span_dm=min_footprint*f32(full_dims.y);
-            let overview=smoothstep(.22,.72,span_dm*max(p.survey_grid.x,p.survey_grid.y));
-            let major=1.-smoothstep(.10,.34,abs(fract(along*.001+.5)-.5));
-            let guide=edge*(1.-overview);
-            let mark=tick*mix(1.,.56*major,overview);
-            let ink=max(guide,mark)*(.4+.46*broad);
-            outside=mix(outside,cool,clear*(1.-.48*overview))+vec3(.032,.184,.284)*ink;
-        }
-        return TerrainOut(vec4(outside,1.),0u);
-    }
+    let is_exterior=(sid_raw&32u)!=0u;
     var survey=vec4(0.5,0.5,0.0,0.0);
     var use_survey=0.0;
     var ejecta=0.0;
     var shade_geo=normal;
     var cut_light=0.;
+    var burial=0.;
     var rim_light=0.;
-    if p.survey_grid.x>0.0 && metric_mode==0u && natural_ground(m) && !section_face {
+    if !is_exterior && p.survey_grid.x>0.0 && metric_mode==0u && natural_ground(m) && !section_face {
         survey=survey_at(pos.xz,0);
         let xz=survey.xy*2.0-vec2(1.0);
         let up=safe_direction(vec3(xz.x,sqrt(max(0.001,1.0-dot(xz,xz))),xz.y));
         let height=dot(survey.zw,vec2(255.0,65280.0));
         let tolerance=1.6+6.0*(1.0-up.y);
         var cut=excavation_weight(pos);
-        if p.world_quality.z>1.5 && p.distant.w>1.5 && p.distant_bounds.y>255. && !local_contains(pos) {
-            cut=distant_excavation(pos);
+        if p.world_quality.x>.5 && p.distant.w>1.5 && p.distant_bounds.y>255. && !local_contains(pos) {
+            let interval=distant_excavation(pos);
+            cut=interval.x;
+            burial=interval.y;
         }
         let deposit=range_ejecta(pos,cut,height-pos.y);
+        burial=max(burial,deposit.z);
         ejecta=deposit.x;
         use_survey=(1.0-smoothstep(tolerance,tolerance+3.0,abs(pos.y-height)))*(1.0-cut);
         // Retain genuine caves, subterranean cuts and freshly displaced soil.
@@ -4971,16 +5419,18 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         // A survey cell spans 1.6 m. Do not bend the measured normal of
         // a sharply folded face all the way towards the adjacent plateau.
         let bend=select(0.0,smoothstep(0.095,0.51,1.0-dot(up,normal)),(sid_raw&16u)!=0u);
-        let hinge=smoothstep(.15,.55,1.-normal.y)*select(0.,1.,(sid_raw&16u)!=0u && p.world_quality.z>1.5);
+        let hinge=smoothstep(.15,.55,1.-normal.y)*select(0.,1.,
+            (sid_raw&16u)!=0u && (p.world_quality.z>1.5 || standard_rock(m)));
         let batter=survey_at(pos.xz,5).y*smoothstep(3.,16.,pos.y-(p.terrain_wrap.w-1.0));
         let smooth_w=mix(0.91,0.77,steep)*(1.0-0.59*bend)*(1.-max(.52*hinge,.61*batter));
         shade_geo=safe_direction(mix(normal,up,use_survey*smooth_w));
-        if p.world_quality.z>1.5 && (deposit.y>0. || height-pos.y>3.+tolerance) {
+        // The edit history and the density stencil are independent of a
+        // map's optional high-resolution cliff and forest texture layers.
+        if p.world_quality.x>.5 && (deposit.y>0. || (local_contains(pos) && height-pos.y>3.+tolerance)) {
             // The local edit mask also covers the lip. A negative residual
             // against the pre-battle survey still identifies a deep cut
             // after loading a save, when the local mask starts afresh.
             let scar=max(deposit.y,smoothstep(3.+tolerance,8.+tolerance,height-pos.y)*smoothstep(.55,.9,up.y));
-            shade_geo=cut_receiver(pos,shade_geo,scar);
             cut_light=scar;
         }
         // A 3 x 3 height patch reverts to the density stencil at the
@@ -5011,9 +5461,29 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
                 shade_geo=safe_direction(mix(shade_geo,face,rim_light*.982));
             }
         }
+    } else if !is_exterior && metric_mode==0u && !section_face && natural_ground(m) && p.world_quality.x>.5 {
+        // A map without survey textures can still have live cut intervals.
+        if local_contains(pos) {
+            ejecta=excavation_weight(pos);
+            if ejecta>.01 {burial=range_ejecta(pos,ejecta,0.).z;}
+        } else if p.distant.w>1.5 && p.distant_bounds.y>255. {
+            let interval=distant_excavation(pos);
+            ejecta=interval.x;
+            burial=interval.y;
+        }
+        if ejecta>.01 {
+            cut_light=ejecta;
+        }
     }
-    let footprint=gi_footprint/max(0.18,abs(dot(shade_geo,v)));
+    if cut_light>.0 {
+        let scar=cut_light;
+        shade_geo=cut_receiver(pos,shade_geo,scar);
+    }
+    // Exterior plane gradients use the raw prepass normal. Only the
+    // material normal and its footprint use the normalized direction.
     let derivs=world_plane_derivs(near,opaque,pos,shade_geo,full_dims,gi_footprint);
+    if is_exterior {shade_geo=safe_direction(normal);}
+    let footprint=gi_footprint/max(0.18,abs(dot(shade_geo,v)));
 
     var sky_vis=vec3(1.0);
     var gi_bounce_raw=vec3(0.0);
@@ -5025,7 +5495,7 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
     var bounce_sun=vec3(0.);
     var sky_shift=vec3(0.);
     let exchanged=use_survey>0.0 && textureNumLayers(range_ground_tex)>=11u;
-    if metric_mode==0u && !section_face {
+    if !is_exterior && metric_mode==0u && !section_face {
         let gi=sample_voxel_gi(px,full_dims,pos,normal,sun,m,gi_footprint);
         sky_vis=gi.sky_filter;
         gi_bounce_raw=gi.bounce;
@@ -5036,9 +5506,11 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
     // The achromatic horizon limits irradiance, not the hue of nearby
     // transmittance that drives the understorey material.
     let canopy_transmission=sky_vis;
+    var ground_plant=vec4(0.);
     if use_survey>0.0 {
         let direct=survey_at(pos.xz,3);
-        let openness=survey_at(pos.xz,2).w;
+        ground_plant=survey_at(pos.xz,2);
+        let openness=ground_plant.w;
         var stable_sky=vec3(0.27+0.73*openness);
         if exchanged {
             // Diffuse response to unit light, stored as sqrt(linear).
@@ -5060,7 +5532,7 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
     }
     // Pine canopy transmittance leaves a green-tinted shaded signature in sky_vis;
     // use it to transition forest ground cleanly to pine needles & dark humus (layer 2).
-    let canopy_w=clamp(
+    var canopy_w=clamp(
         smoothstep(0.04,0.22,canopy_transmission.g-canopy_transmission.r)
             *(1.0-smoothstep(0.55,0.92,canopy_transmission.r)),
         0.0,
@@ -5071,37 +5543,114 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
     var shade_m=m;
     var residue=0.;
     var pbr:TerrainPbr;
-    if section_face {
+    if !is_exterior && section_face {
         pbr=TerrainPbr(surface_colour(m,pos,normal,footprint),normal,0.78,0.04,1.0,0.0,1.0,0.);
     } else {
-        if metric_mode==0u && normal.y>0.5 {
-            if p.terrain_pbr.x<0.5 || p.world_quality.x<0.5 {
-                shade_m=biome_material(m,pos,footprint);
+        var apron:ExteriorRegion;
+        var submerged=false;
+        var immersion=0.;
+        var wet=0.;
+        var stamps=GroundStampSample(vec2(0.),1.,0.,0.,0.,vec2(0.));
+        if is_exterior {
+            // Only the natural substrate joins the two regions. Neither
+            // local GI nor water and ground edits extend into the horizon.
+            apron=exterior_region(pos,shade_geo);
+            shade_m=select(8u,7u,apron.verge);
+            canopy_w=.32*apron.environment.r;
+        } else {
+            if metric_mode==0u && normal.y>0.5 {
+                if p.terrain_pbr.x<0.5 || p.world_quality.x<0.5 {
+                    shade_m=biome_material(m,pos,footprint);
+                }
+            }
+            let interface_depth=water_front(px);
+            submerged=interface_depth>d;
+            immersion=select(0.,1.,submerged);
+            if submerged && p.survey_grid.x>0. && natural_ground(shade_m) {
+                let surface=p.world_from_clip*vec4(ndc,interface_depth,1.);
+                immersion=smoothstep(0.2,2.1,surface.y/surface.w-pos.y);
+            }
+            wet=select(sample_water_wetness(pos,shade_m),0.0,immersion>=1.);
+            stamps=sample_ground_stamps(pos,normal,footprint,derivs.dpos_dx.xz,derivs.dpos_dy.xz);
+            if submerged {
+                stamps=GroundStampSample(vec2(0.0),1.0,0.0,0.0,0.0,vec2(0.0));
+            }
+            if natural_ground(m) && !submerged {
+                var scar=ejecta;
+                if metric_mode!=0u {scar=excavation_weight(pos);}
+                stamps.blast_fracture=max(stamps.blast_fracture,scar);
+                stamps.albedo_mul*=1.0-0.11*scar;
+                stamps.roughness_delta+=0.12*scar;
+            }
+            // A pressure wave can cross intact ground or a wall. It can only
+            // leave glowing grains in a deposit, on dry ground.
+            residue=max(stamps.blast_fracture,stamps.scorch_matte)*(1.-max(wet,immersion));
+        }
+        if !is_exterior || apron.join>.001 {
+            pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,immersion,wet,derivs,canopy_w,v);
+            if standard_rock(m) && (sid_raw&32u)==0u && use_survey>.001 && !submerged
+                && textureNumLayers(terrain_albedo_h)>=18u {
+                let work=max(max(stamps.contact.x,stamps.contact.y),max(stamps.scorch_matte,stamps.blast_fracture));
+                let support=use_survey*(1.-smoothstep(.015,.29,work))*(1.-smoothstep(.14,.76,wet));
+                if support>.001 {
+                    pbr=outcrop_host(pbr,pos,shade_geo,derivs,support,footprint);
+                }
             }
         }
-        let interface_depth=water_front(px);
-        let submerged=interface_depth>d;
-        var immersion=select(0.,1.,submerged);
-        if submerged && p.survey_grid.x>0. && natural_ground(shade_m) {
-            let surface=p.world_from_clip*vec4(ndc,interface_depth,1.);
-            immersion=smoothstep(0.2,2.1,surface.y/surface.w-pos.y);
+        if !is_exterior && burial>.01 && cut_light>.01 && !submerged && p.terrain_pbr.x>.5 && normal.y> -.25 {
+            let cover=cut_light*smoothstep(.2,2.8,burial);
+            pbr=cut_finish(pbr,m,pos,shade_geo,derivs,footprint,burial,cover,wet);
         }
-        let wet=select(sample_water_wetness(pos,shade_m),0.0,immersion>=1.);
-        var stamps=sample_ground_stamps(pos,normal,footprint,derivs.dpos_dx.xz,derivs.dpos_dy.xz);
-        if submerged {
-            stamps=GroundStampSample(vec2(0.0),1.0,0.0,0.0,0.0,vec2(0.0));
+        // One common finishing pass, after cut rejection and before the
+        // exterior lighting return. No second evaluation, stamp or GI ray.
+        let fringe=is_exterior && apron.verge && apron.join>.001 && textureNumLayers(range_ground_tex)==14u;
+        let receiver=select(m,shade_m,fringe);
+        let supported=select(use_survey,1.,fringe);
+        if p.world_quality.z==1. && p.terrain_pbr.x>.5 && supported>.001
+            && (receiver==1u || receiver==7u) && !submerged && normal.y>.54 {
+            let work=max(max(stamps.contact.x,stamps.contact.y),max(stamps.scorch_matte,stamps.blast_fracture));
+            let support=supported*smoothstep(.54,.87,normal.y)
+                *(1.-smoothstep(.015,.32,work))*(1.-smoothstep(.10,.72,wet));
+            if support>.001 {
+                let site=select(pos.xz,apron.probe,fringe);
+                let plant=select(ground_plant,apron.habitat,fringe);
+                pbr=grass_floor(pbr,receiver,pos.xz,plant,support,footprint,derivs,site,apron.environment,apron.away);
+            }
         }
-        if natural_ground(m) && !submerged {
-            var scar=ejecta;
-            if p.survey_grid.x<=0.0 || metric_mode!=0u {scar=excavation_weight(pos);}
-            stamps.blast_fracture=max(stamps.blast_fracture,scar);
-            stamps.albedo_mul*=1.0-0.11*scar;
-            stamps.roughness_delta+=0.12*scar;
+        if (sid_raw&32u)!=0u {
+            let raw=exterior_surface(pos,shade_geo,-v,sun,px,gi_footprint,derivs,normal_variance,apron,pbr);
+            let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
+            let plan=dot(w,w)<.25;
+            var outside=physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,plan);
+            if plan {
+                // Mark the navigable edge with a thin line and a tick every 50 m.
+                // Ease into cooler colours over the apron.
+                let ends=vec2(1.)/p.survey_grid.xy;
+                let gap=abs(pos.xz-clamp(pos.xz,vec2(0.),ends));
+                let away=length(gap);
+                let broad=smoothstep(.8,8.5,min_footprint);
+                let width=mix(.72,1.31,broad)*max(.78,min_footprint);
+                let edge=1.-smoothstep(.42,1.6,away/width);
+                let along=select(pos.x,pos.z,gap.x>gap.y);
+                let stride=abs(fract(along*.002+.5)-.5)*500.;
+                let tick=(1.-smoothstep(.46,1.81,stride/width))*
+                    (1.-smoothstep(2.4,4.6,away/width));
+                let clear=smoothstep(15.,mix(1310.,2730.,broad),away);
+                let grey=dot(outside,vec3(.2126,.7152,.0722));
+                let cool=mix(outside,vec3(grey),.17)*vec3(.79,.845,.92);
+                // Keep a precise local placement guide. At strategic altitude the
+                // line would outline the entire battlefield. Retain only isolated
+                // 100 m ticks, fading the intermediate marks in world space.
+                let span_dm=min_footprint*f32(full_dims.y);
+                let overview=smoothstep(.22,.72,span_dm*max(p.survey_grid.x,p.survey_grid.y));
+                let major=1.-smoothstep(.10,.34,abs(fract(along*.001+.5)-.5));
+                let guide=edge*(1.-overview);
+                let mark=tick*mix(1.,.56*major,overview);
+                let ink=max(guide,mark)*(.4+.46*broad);
+                outside=mix(outside,cool,clear*(1.-.48*overview))+vec3(.032,.184,.284)*ink;
+            }
+            return TerrainOut(vec4(outside,1.),0u);
         }
-        // A pressure wave can cross intact ground or a wall. It can only
-        // leave glowing grains in a deposit, on dry ground.
-        residue=max(stamps.blast_fracture,stamps.scorch_matte)*(1.-max(wet,immersion));
-        pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,immersion,wet,derivs,canopy_w,v);
         if metric_mode==0u && p.world_quality.z>1.5 && p.terrain_pbr.y>.01 {
             body_contact=body_visibility(pos,normal,footprint);
             if body_contact.pressure>.001 && !submerged && (m==2u || m==1u || m==7u || m==8u) {
@@ -5184,17 +5733,20 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
                 sun_vis=mix(sun_vis,disk,soften);
             }
         }
-        if cut_light>.01 && sun_vis<.99 && geom_facing>.08 {
+        // The streaming rim above is only fitted for cut_light<=.01.
+        // Reuse one traversal for these mutually exclusive correction rays.
+        if (cut_light>.01 || rim_light>.02) && sun_vis<.99 && geom_facing>.08 {
+            let cut_face=cut_light>.01;
             let disagree=smoothstep(.015,.38,geom_facing-dot(normal,sun));
-            if disagree>0. {
-                let bias=.55+.34*min(gi_footprint,3.);
+            if !cut_face || disagree>0. {
+                let bias=select(.73,.55+.34*min(gi_footprint,3.),cut_face);
                 let hit=trace_ground_sun_hier(pos+shade_geo*bias,sun,240.);
-                if hit.material==0u {sun_vis=max(sun_vis,disagree*cut_light);}
+                if cut_face {
+                    if hit.material==0u {sun_vis=max(sun_vis,disagree*cut_light);}
+                } else if hit.material==0u {
+                    sun_vis=max(sun_vis,rim_light);
+                }
             }
-        }
-        if rim_light>.02 && sun_vis<.99 && geom_facing>.08 {
-            let hit=trace_ground_sun_hier(pos+shade_geo*.73,sun,240.);
-            if hit.material==0u {sun_vis=max(sun_vis,rim_light);}
         }
         if sun_vis>0.001 {
             // The path already tested triangle blockers. The cascade

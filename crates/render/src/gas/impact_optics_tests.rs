@@ -86,7 +86,7 @@ fn short_emitters_stay_on_the_fitted_floor_and_large_flashes_keep_their_budget()
 #[test]
 fn ash_can_completely_bury_a_tall_grass_sample_but_preserves_the_lip() {
     assert!(DRAW.contains("let soil=code==1u || code==7u || code==8u;"));
-    assert!(DRAW.contains("soil && p.survey_grid.x>0. && p.world_quality.z>1.5"));
+    assert!(DRAW.contains("soil && p.survey_grid.x>0. && p.world_quality.x>.5"));
     assert!(DRAW.contains("smoothstep(.42,.92,stamps.blast_fracture)"));
     assert!(DRAW.contains("samp=lerp_layer(samp,ash,max(a,buried))"));
     // A tall texel in the old turf previously dominated low ash
@@ -329,4 +329,87 @@ fn clipped_scarp_preserves_the_tangent_when_one_row_is_outside_the_window() {
         assert!(ray.contains("if overview_only() {return TerrainHit(")
             || ray.contains("if overview_only() {\n        return RcRayHit("));
     }
+}
+
+#[test]
+fn cut_rake_preserves_terraced_inclines_without_rounding_a_high_drop() {
+    // 8 x 8 complete tent, phase half a cell. Test columns are constant in Z.
+    // The pressure grid leaves a two-cell staircase on the inclined surface.
+    fn trust(h: impl Fn(f64) -> f64) -> (f64, f64) {
+        let mut xx = 0.;
+        let mut xy = 0.;
+        let mut yy = 0.;
+        for i in 0..8 {
+            let x = f64::from(i) - 3.5;
+            let w = (4. - x.abs()) / 16.;
+            let y = h(x);
+            xx += w * x * x;
+            xy += w * x * y;
+            yy += w * y * y;
+        }
+        let s = xy / xx;
+        let up = 1. / (1. + s * s).sqrt();
+        let residual = yy - s * xy;
+        let smooth = |a: f64, b: f64, x: f64| {
+            let t = ((x - a) / (b - a)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let floor = smooth(0.59, 0.79, up) * (1. - smooth(0.97, 2.12, residual));
+        let rake = smooth(0.39, 0.565, up)
+            * (1. - smooth(0.28, 0.66, residual * up * up));
+        (floor, floor.max(rake))
+    }
+    assert_eq!(trust(|_| 0.), (1., 1.));
+    for direction in [-1., 1.] {
+        let (old, new) = trust(|x| direction * 2. * (0.75 * x).round());
+        assert_eq!(old, 0.);
+        assert!(new > 0.98);
+        for step in [6., 8., 10., 16.] {
+            assert_eq!(trust(|x| direction * step * 0.5 * x.signum()), (0., 0.));
+        }
+    }
+    assert!(DRAW.contains("smoothstep(.28,.66,residual*fit.y*fit.y)"));
+    assert!(DRAW.contains("max(floor_w,rake)"));
+}
+
+#[test]
+fn cut_burial_uses_the_original_cap_and_not_the_last_hit_or_the_ash_radius() {
+    let local = |top: u32, loss: u32, y: i32| {
+        let packed = top | (6 << 16) | (u32::from(loss > 0) << 20) | (loss << 21);
+        let dy = y - (packed & 65535) as i32;
+        ((packed >> 21) as i32 - dy).max(0)
+    };
+    // The cap was at 112 before a cut to 100 and another to 92.
+    for y in [112, 109, 104, 100] {
+        assert_eq!(local(100, 12, y), local(92, 20, y));
+        assert_eq!(local(92, 20, y), 112 - y);
+    }
+    assert_eq!(local(92, 20, 92), 20);
+    assert_eq!(local(92, 20, 113), 0);
+    assert!(DRAW.contains("lost+=select(scar,w,through)*falloff*max(0.,f32(col>>21u)-dy)"));
+    assert!(DRAW.contains("lost/max(.5,covered)"));
+    assert!(DRAW.contains("if fade<.005 || ore_material(code) || !natural_ground(code)"));
+    assert!(DRAW.contains("burial>.01 && cut_light>.01 && !submerged"));
+}
+
+#[test]
+fn cut_tangent_never_uses_a_parked_window_or_a_single_excavated_row() {
+    let receiver = DRAW.split_once("fn cut_receiver(").unwrap().1;
+    assert!(receiver.find("if !local_contains(pos)").unwrap()
+        < receiver.find("cut_floor(pos)").unwrap());
+    let fit = DRAW.split_once("fn open_cut_tangent(").unwrap().1
+        .split_once("fn cut_receiver(").unwrap().0;
+    assert!(!fit.contains("bricks[") && !fit.contains("packed_material("));
+    assert!(fit.contains("p.distant_bounds.y<=255."));
+    assert!(fit.contains("(w.y&0x03000000u)!=0u"));
+    assert!(fit.contains("if steps==31u {return vec4(0.);}"));
+    assert!(fit.contains("(rows&(rows-1u))==0u || (cols&(cols-1u))==0u"));
+    let supported = |marks: &[(u32, u32)]| {
+        let rows = marks.iter().fold(0u32, |m, &(_, j)| m | (1u32 << j));
+        let cols = marks.iter().fold(0u32, |m, &(i, _)| m | (1u32 << i));
+        marks.len() >= 3 && rows.count_ones() > 1 && cols.count_ones() > 1
+    };
+    assert!(!supported(&[(0, 0), (1, 0), (2, 0)]));
+    assert!(!supported(&[(0, 0), (0, 1), (0, 2)]));
+    assert!(supported(&[(1, 1), (2, 1), (2, 2)]));
 }

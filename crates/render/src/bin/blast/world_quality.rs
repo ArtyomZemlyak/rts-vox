@@ -258,7 +258,12 @@ pub fn publish(scene: Res<Scene>, mood: Res<Mood>, mut gas: ResMut<GasInput>) {
     if gas.terrain_valid {
         let world = &scene.sim.world;
         let surveyed = gas.ground_survey.as_ref().is_some_and(|s| s.size == [world.nx, world.nz]);
-        gas.ground_history.sync(world, scene.generation, gas.window, surveyed);
+        // The compact range may have no layout and therefore no survey.
+        // Its RangeTerrain generator still supplies the original cap for
+        // every column. Probe capability only for the unsurveyed fallback.
+        let generated = !surveyed && modern && world.touched_chunks() != 0
+            && world.soil_height(0, 0).is_some();
+        gas.ground_history.sync(world, scene.generation, gas.window, surveyed || generated);
     }
 }
 
