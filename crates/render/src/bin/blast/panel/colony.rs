@@ -426,7 +426,8 @@ pub fn refresh(
         (viewport, top, scanning) =
             frontier::column(viewport, header_height, top, scanning, inspector);
     }
-    top = score.refresh(contest, viewport, top, scanning, scene.paused);
+    let score_state = contest.map(|(rules, p)| (rules, p, scene.sim.local_colony_root_lost()));
+    top = score.refresh(score_state, viewport, top, scanning, scene.paused);
     let (interaction, pressed) = button
         .iter()
         .next()

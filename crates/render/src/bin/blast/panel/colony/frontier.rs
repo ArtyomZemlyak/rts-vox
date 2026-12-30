@@ -46,6 +46,7 @@ struct Frame {
     seconds: u32,
     paused: bool,
     outcome: Option<(Phase, Reason)>,
+    root_lost: bool,
 }
 
 impl Frame {
@@ -60,7 +61,13 @@ impl Frame {
                 .saturating_sub(p.ticks)
                 .div_ceil(modding::clock::HZ),
             outcome: p.outcome(rules),
+            root_lost: false,
         }
+    }
+
+    fn with_root_loss(mut self, lost: bool) -> Self {
+        self.root_lost = lost && own_colony(self.rules) && self.outcome.is_none();
+        self
     }
 
     fn amount(self, side: usize) -> String {
@@ -136,6 +143,9 @@ impl Frame {
                 },
             };
         }
+        if self.root_lost {
+            return "Корень погиб. Уничтожьте командира";
+        }
         match self.rules.rival {
             Faction::Mycelium => "Добудьте квоту или уничтожьте базу",
             _ if own_colony(self.rules) => "Доставьте квоту или уничтожьте командира",
@@ -146,6 +156,9 @@ impl Frame {
     fn hint(self) -> String {
         if self.outcome.is_some() {
             return format!("Доля квоты   ·   Вы {}   ·   Враг {}", self.share(0), self.share(1));
+        }
+        if self.root_lost {
+            return "Доставленная руда остаётся в зачёте".into();
         }
         match self.rules.player {
             Faction::Terrans | Faction::Cybers => {
@@ -219,7 +232,10 @@ impl Label {
             }
             Self::Amount(i) => (frame.amount(i), theme::TEXT),
             Self::Share(i) => (frame.share(i), side_ink(i)),
-            Self::Goal => (frame.objective().into(), theme::TEXT),
+            Self::Goal => (
+                frame.objective().into(),
+                if frame.root_lost { theme::DANGER_TEXT } else { theme::TEXT },
+            ),
             Self::Limit => {
                 let rule = if frame.outcome.is_none() {
                     "В конце побеждает лидер по доле квоты"
@@ -346,15 +362,15 @@ fn layout(viewport: Vec2, top: f32, scanning: bool, colony: bool) -> Option<f32>
 impl Instrument<'_, '_> {
     pub(super) fn refresh(
         &mut self,
-        contest: Option<(Contest, Progress)>,
+        contest: Option<(Contest, Progress, bool)>,
         viewport: Vec2,
         top: f32,
         scanning: bool,
         paused: bool,
     ) -> f32 {
-        let active = contest.and_then(|(rules, p)| {
+        let active = contest.and_then(|(rules, p, root_lost)| {
             let height = layout(viewport, top, scanning, own_colony(rules))?;
-            Some((Frame::read(rules, p, paused), height))
+            Some((Frame::read(rules, p, paused).with_root_loss(root_lost), height))
         });
         let Some((frame, height)) = active else {
             if self.last.take().is_some() {
@@ -448,6 +464,13 @@ mod tests {
         assert!(own_colony(reversed));
         assert!(own.objective().contains("командира"));
         assert!(own.hint().contains("корня"));
+        let lost = own.with_root_loss(true);
+        assert!(lost.objective().contains("Корень погиб"));
+        assert!(lost.hint().contains("в зачёте"));
+        assert_eq!(lost.share(0), own.share(0));
+        assert!(f.with_root_loss(true) == f);
+        let ended = Frame { outcome: Some((Phase::Defeat, Reason::Time)), ..own };
+        assert!(ended.with_root_loss(true) == ended);
         assert_eq!(own.share(0), "50%");
     }
 
@@ -523,7 +546,7 @@ mod tests {
         _colony_nodes: Query<(&Slot, &mut Node)>,
         _colony_labels: Query<(&Field, &mut Text, &mut TextColor)>,
     ) {
-        instrument.refresh(source.0, Vec2::new(1280., 720.), 108., false, false);
+        instrument.refresh(source.0.map(|(c,p)| (c,p,false)), Vec2::new(1280., 720.), 108., false, false);
     }
 
     #[test]
