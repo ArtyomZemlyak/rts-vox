@@ -23,18 +23,22 @@ const ROW: f32 = 24.;
 struct AtMarker {
     nearest_sq: Option<u64>,
     growing: bool,
+    exploring: bool,
     flowing: bool,
 }
 
 impl AtMarker {
     const NEAR_SQ: u64 = 50 * 50;
 
-    fn observe(&mut self, [x, z]: [i32; 2], at: [i32; 3], front: bool, flow: bool) {
+    fn observe(&mut self, [x, z]: [i32; 2], node: &sim_core::blast::mycelium::Node) {
+        let at = node.at;
         let d = u64::from(x.abs_diff(at[0])).pow(2) + u64::from(z.abs_diff(at[2])).pow(2);
         self.nearest_sq = Some(self.nearest_sq.map_or(d, |best| best.min(d)));
         if d <= Self::NEAR_SQ {
-            self.growing |= front;
-            self.flowing |= flow;
+            self.growing |= node.front;
+            // A scout strand can persist after its active tip has moved on.
+            self.exploring |= node.front && node.scout;
+            self.flowing |= node.flow;
         }
     }
 
@@ -44,6 +48,10 @@ impl AtMarker {
             // Round up so we never announce arrival outside the neighbourhood.
             let metres = (d - 1).isqrt() / 10 + 1;
             return Some((format!("До метки {metres} м"), theme::INSTRUMENT));
+        }
+        if self.exploring {
+            let label = if self.flowing { "Разведка и поток" } else { "Разведка у метки" };
+            return Some((label.into(), theme::CYAN));
         }
         let (text, ink) = match (self.growing, self.flowing) {
             (true, true) => ("Метка · рост и поток", theme::CYAN),
@@ -89,7 +97,7 @@ impl Readout {
                 continue;
             }
             if let Some(point) = marker {
-                out.marker.observe(point, n.at, n.front, n.flow);
+                out.marker.observe(point, n);
             }
             out.nodes += 1;
             out.growth += n.front as usize;
@@ -688,6 +696,8 @@ fn draw(
             Field::Lost => (mass(data.lost), theme::AMBER),
             Field::Contacts if growth => (format!("РАЗВИЛКИ   {}", data.forks), theme::LAVENDER),
             Field::Contacts => (title.clone(), theme::LAVENDER),
+            Field::Cameras if data.root_dead && quota.is_some() =>
+                ("Сбор остановлен".into(), theme::DANGER_TEXT),
             Field::Cameras if quota.is_some() => (guide::minerals(view), theme::LAVENDER),
             Field::Cameras => (
                 if !cameras {
@@ -994,6 +1004,37 @@ mod tests {
         assert_eq!(observe(&v).phase(false), observe(&v).disconnected());
         v.nodes[0].live = false;
         assert_eq!(observe(&v).phase(true).0, "Корень погиб");
+    }
+
+    #[test]
+    fn colony_marker_reports_only_a_live_connected_scout_front_near_the_mark() {
+        let mut v = marked_view();
+        let observe = |v: &ColonyView| Readout::read(v, &mut vec![], Some([110, 10])).phase(true).0;
+        let mut tip = v.nodes[0].clone();
+        tip.at = [59, 10, 10];
+        tip.parent = Some(0);
+        tip.front = true;
+        tip.scout = true;
+        v.nodes.push(tip);
+        assert_eq!(observe(&v), "До метки 6 м");
+        v.nodes[1].at[0] += 1;
+        assert_eq!(observe(&v), "Разведка у метки");
+        v.nodes[1].front = false;
+        assert_eq!(observe(&v), "Сеть у метки");
+        v.nodes[1].front = true;
+        let mut cargo = v.nodes[0].clone();
+        cargo.at = [111, 10, 10];
+        cargo.parent = Some(0);
+        cargo.flow = true;
+        v.nodes.push(cargo);
+        assert_eq!(observe(&v), "Разведка и поток");
+        v.nodes[1].connected = false;
+        assert_eq!(observe(&v), "Поток у метки");
+        v.nodes[1].connected = true;
+        v.nodes[1].live = false;
+        assert_eq!(observe(&v), "Поток у метки");
+        v.nodes[0].live = false;
+        assert_eq!(observe(&v), "Корень погиб");
     }
 
     #[test]

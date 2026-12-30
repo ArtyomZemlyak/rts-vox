@@ -132,12 +132,18 @@ pub(super) fn army(sim: &BlastRange, view: &ColonyView) -> Option<usize> {
 struct Links {
     attack: Attack,
     seized: bool,
+    root_lost: bool,
     targets: [(Target, &'static str); 7],
 }
 
 impl Links {
     fn read(sim: &BlastRange, view: &ColonyView, attack: Attack, cameras: bool) -> Self {
         use Target::*;
+        // The objective Base can survive loss of the transport root. Keep
+        // camera landmarks and troop selection, but never promise new growth.
+        let root_lost = sim.local_colony_root_lost()
+            || view.nodes.first().is_some_and(|root| !root.live);
+        let search = if root_lost { "Нет" } else { "Поиск" };
         let branch = view
             .nodes
             .iter()
@@ -153,7 +159,9 @@ impl Links {
             } else {
                 (Pan(view.root), "Обзор")
             },
-            if !branch {
+            if root_lost {
+                (Missing, "Нет")
+            } else if !branch {
                 (Missing, "Рост")
             } else if cameras && attack == Attack::Off {
                 (Recall(1), "Alt+2")
@@ -163,10 +171,10 @@ impl Links {
             if cameras {
                 (Recall(1), "Alt+2")
             } else {
-                contact.map_or((Missing, "Поиск"), |p| (Pan(*p), "Найти"))
+                contact.map_or((Missing, search), |p| (Pan(*p), "Найти"))
             },
             match view.sources.first() {
-                None => (Missing, "Поиск"),
+                None => (Missing, search),
                 Some(_) if cameras => (Recall(2), "Alt+3"),
                 Some((p, _)) => (Pan(*p), "Найти"),
             },
@@ -174,7 +182,7 @@ impl Links {
                 .first()
                 .map_or((Missing, "Пусто"), |(p, _, _)| (Pan(*p), "В пути")),
             army(sim, view).map_or((Missing, "Нет"), |id| (Unit(id), "Выбрать")),
-            if sim.local_colony_root_lost() {
+            if root_lost {
                 (Missing, "")
             } else {
                 (0..sim.units.len()).find(|&id|sim.local_colony_base(id))
@@ -183,8 +191,28 @@ impl Links {
         ];
         let seized = matches!(targets[Key::Army as usize].0, Unit(id)
             if view.attacks.iter().any(|c| c.captured && c.unit == id));
-        Self { attack, seized, targets }
+        Self { attack, seized, root_lost, targets }
     }
+
+    fn status(&self, width: f32) -> (&'static str, Color) {
+        if self.root_lost {
+            let text = if matches!(self.get(Key::Army).0, Target::Unit(_)) {
+                "Корень погиб · выберите «Войска»"
+            } else {
+                "Корень погиб · рост и сбор остановлены"
+            };
+            return (text, theme::DANGER_TEXT);
+        }
+        if self.seized {
+            let text = if width < 540. { "Захват · «Войска»" } else { "Машина ваша · нажмите «Войска»" };
+            return (text, theme::CYAN);
+        }
+        if self.get(Key::Guide).0 != Target::Missing && width < 540. {
+            return ("Боковые ветви", theme::INSTRUMENT);
+        }
+        (mode(self.attack), theme::INSTRUMENT)
+    }
+
     fn get(&self, key: Key) -> (Target, &'static str) {
         self.targets[key as usize]
     }
@@ -236,9 +264,9 @@ fn bounds(viewport: Vec2) -> (f32, f32, f32) {
 fn guide_title(marked: bool, width: f32) -> &'static str {
     match (marked, width < 540.) {
         (true, true) => "M  Перенести метку",
-        (false, true) => "M  Направить рост",
+        (false, true) => "M  Сектор роста",
         (true, false) => "M  Рост · перенести метку",
-        (false, false) => "M  Рост · выбрать точку",
+        (false, false) => "M  Рост · задать сектор",
     }
 }
 
@@ -455,13 +483,7 @@ pub fn refresh(
     }
     for (field, mut text, mut color) in &mut labels {
         let (caption, ink) = match *field {
-            Label::Mode if links.seized => (
-                if width < 540. { "Захват · «Войска»" } else { "Машина ваша · нажмите «Войска»" },
-                theme::CYAN,
-            ),
-            Label::Mode if links.get(Key::Guide).0 != Target::Missing && width < 540. =>
-                ("Боковые ветви", theme::INSTRUMENT),
-            Label::Mode => (mode(links.attack), theme::INSTRUMENT),
+            Label::Mode => links.status(width),
             Label::Hint(Key::Guide) => match links.get(Key::Guide).0 {
                 Target::Guide(id) => (
                     guide_title(scene.sim.local_colony_marker(id).is_some(), width),
@@ -593,7 +615,8 @@ mod tests {
             let (_,width,_) = bounds(size / hud::scale(size));
             let fresh = guide_title(false,width);
             let marked = guide_title(true,width);
-            assert_eq!(fresh.contains("выбрать точку"), !short);
+            assert_eq!(fresh.contains("задать сектор"), !short);
+            assert!(fresh.to_lowercase().contains("сектор"));
             assert!(fresh.starts_with('M') && marked.starts_with('M'));
             assert!(marked.contains("метку"));
             assert_ne!(fresh, marked);
@@ -664,6 +687,27 @@ mod tests {
         let sectors = Links::read(&sim, &view, Attack::Seize, false);
         assert_eq!(sectors.get(Key::Root).0, Target::Pan(view.root));
         assert_eq!(sectors.get(Key::Contact).0, Target::Pan([88, 20, 16]));
+
+        // A dead root can leave a Base, exposed ore faces and a captured unit.
+        // Its dock may still aim at them but must no longer advertise automation.
+        let mut cut = view.clone();
+        cut.nodes[0].live = false;
+        cut.attacks[0].unit = 0;
+        let after = Links::read(&sim, &cut, Attack::Seize, false);
+        assert!(after.seized);
+        assert_eq!(after.get(Key::Branch), (Target::Missing, "Нет"));
+        assert_eq!(after.get(Key::Guide).0, Target::Missing);
+        assert_eq!(after.get(Key::Ore).0, Target::Pan([12, 15, 16]));
+        assert_eq!(after.get(Key::Army).0, Target::Unit(0));
+        assert_eq!(after.status(454.), ("Корень погиб · выберите «Войска»", theme::DANGER_TEXT));
+        cut.sources.clear();
+        cut.attacks.clear();
+        let mut isolated = Links::read(&sim, &cut, Attack::Seize, false);
+        isolated.targets[Key::Army as usize] = (Target::Missing, "Нет");
+        assert_eq!(isolated.get(Key::Ore), (Target::Missing, "Нет"));
+        assert_eq!(isolated.get(Key::Contact), (Target::Missing, "Нет"));
+        assert!(isolated.status(672.).0.contains("сбор остановлен"));
+        assert!(sectors.status(672.).0.starts_with("Автоматически"));
 
         let mut app = hud::tests::app_with_scene(sim, Workshop::new(Some(map), false));
         app.init_resource::<UiScale>()
