@@ -310,17 +310,38 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
     }
 }
 
-/// Two irregular runners grow from a common parent. Vary the lateral
-/// offsets independently, but keep the projected spacing between nodes
-/// above one voxel after rounding. Count is bounded to six per family.
-fn runner(drift: Vec2, child: u32, seed: u32) -> (Vec2, f32) {
+/// Keep the fine ring's 2.8 m seed beds, but group persistent plants
+/// at the 9.5 m hummock scale. The survey's litter is habitat history,
+/// so clearing a tree never rerolls the surviving vegetation around it.
+fn bed_chance(bed: f32, hummock: f32, litter: f32) -> f32 {
+    (0.28 + 0.72 * bed + 1.34 * (hummock - 0.65) + 0.16 * litter).clamp(0., 1.)
+}
+
+/// Branch in sheltered beds. Keep a share of long runners on open soil.
+/// Both forms use the same root, number of children and size falloff.
+fn runner(drift: Vec2, child: u32, seed: u32, forked: bool) -> (Vec2, f32) {
     if child == 0 {
         return (Vec2::ZERO, 1.);
     }
     let rank = child.div_ceil(2) as f32;
-    let sign = if child & 1 == 1 { 1. } else { -1. };
-    let along = sign * (4.6 * rank + 1.6 * (roll(seed, 18) - 0.5));
-    let across = (roll(seed, 13) - 0.5) * (4.6 + 1.4 * rank);
+    let dx = roll(seed, 18) - 0.5;
+    let dz = roll(seed, 13) - 0.5;
+    let (along, across) = if forked {
+        // The first pair spread around the parent. A third arm forks
+        // in the gap, then the final pair extend the two outer shoots.
+        // Keep the roots distinct even after rounding to whole voxels.
+        let (x, z) = match child {
+            1 => (4.6, 0.6),
+            2 => (-3.8, 3.4),
+            3 => (1.4, -5.2),
+            4 => (-6.4, -1.3),
+            _ => (6.4, -4.6),
+        };
+        (x + 1.3 * dx, z + 1.3 * dz)
+    } else {
+        let sign = if child & 1 == 1 { 1. } else { -1. };
+        (sign * (4.6 * rank + 1.6 * dx), dz * (4.6 + 1.4 * rank))
+    };
     (drift * along + drift.perp() * across, 1. - 0.13 * rank)
 }
 
@@ -372,11 +393,12 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 if roll(seed, 52) > 0.10 + 0.90 * fill {
                     continue;
                 }
-                // Spend the same tile budget on fewer parents. The fine
-                // ring samples this bed too, at each blade's own root.
-                if roll(seed, 53) > 0.28 + 0.72 * site.bed() {
+                let bed = site.bed();
+                let litter = fields.channel(u, v, 4, 0);
+                if roll(seed, 53) >= bed_chance(bed, site.clump, litter) {
                     continue;
                 }
+                let forked = roll(seed, 54) < 0.35 + 0.52 * (0.55 * bed + 0.45 * litter);
                 let x = u - PITCH / 2 + (seed % PITCH as u32) as i32;
                 let z = v - PITCH / 2 + ((seed >> 8) % PITCH as u32) as i32;
                 let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
@@ -384,7 +406,7 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 let adult = 3.3 + 4.2 * roll(seed, 14) + 1.6 * wet + 2.5 * mass;
                 for child in 0..count {
                     let s = hash(seed ^ child.wrapping_mul(0xda45_fe53));
-                    let (offset, stature) = runner(drift, child, s);
+                    let (offset, stature) = runner(drift, child, s, forked);
                     let px = x + offset.x.round() as i32;
                     let pz = z + offset.y.round() as i32;
                     if px < tx || px >= (tx + TILE).min(w) || pz < tz || pz >= (tz + TILE).min(d) {
@@ -1266,6 +1288,11 @@ mod tests {
 
     #[test]
     fn runners_keep_distinct_roots_and_smaller_outer_plants() {
+        check_runner(false);
+        check_runner(true);
+    }
+
+    fn check_runner(forked: bool) {
         let mut linked = 0;
         for seed in 0..512 {
             let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
@@ -1273,7 +1300,7 @@ mod tests {
             let mut stature = [0.; 6];
             for child in 0..6u32 {
                 let s = hash(seed ^ child.wrapping_mul(0xda45_fe53));
-                let (offset, scale) = runner(drift, child, s);
+                let (offset, scale) = runner(drift, child, s, forked);
                 let i = child as usize;
                 roots[i] = offset.round();
                 stature[i] = scale * (0.95 + 0.18 * roll(s, 17));
@@ -1288,12 +1315,30 @@ mod tests {
                 }
                 assert!(closest > 1.);
                 linked += usize::from(closest <= 7. * 7.);
+                if forked {
+                    assert!(roots[i].length_squared() < 10. * 10.);
+                }
                 if i >= 3 {
                     assert!(stature[i] < stature[0]);
                 }
             }
+            if forked {
+                // The two arms must span a bed even after quantisation.
+                assert!(roots[1].perp_dot(roots[2]).abs() > 4.);
+            }
         }
         assert!(linked > 512 * 4);
+    }
+
+    #[test]
+    fn perennial_beds_favour_litter_and_leave_open_gaps() {
+        assert_eq!(bed_chance(0., 0., 0.), 0.);
+        assert_eq!(bed_chance(1., 1., 1.), 1.);
+        let exposed = bed_chance(0.5, 0.5, 0.);
+        let woodland = bed_chance(0.5, 0.5, 0.8);
+        assert!(exposed < woodland && woodland < bed_chance(0.5, 0.9, 0.));
+        // A coarse patch never determines the entire fine pattern.
+        assert!(bed_chance(0.1, 0.5, 0.4) < bed_chance(0.9, 0.5, 0.4));
     }
 
     #[test]
