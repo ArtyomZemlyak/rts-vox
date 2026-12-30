@@ -115,6 +115,9 @@ pub(super) struct Tip {
     pub error: i16,
 }
 
+#[path = "range_mycelium_crossing.rs"]
+mod crossing;
+
 #[path = "range_mycelium_graft.rs"]
 mod graft;
 
@@ -366,13 +369,7 @@ impl Network {
             if !n.connected {
                 continue;
             }
-            let dx = root[0].abs_diff(n.at[0]);
-            let dz = root[2].abs_diff(n.at[2]);
-            let extension = dx.max(dz) + dx.min(dz) * 3 / 8;
-            let radius = (u32::from(f.tuning.smell) + extension / 3)
-                .min(u32::from(f.tuning.range_limit))
-                .min(f.reach);
-            sensors.push(Sensor { at: n.at, radius });
+            sensors.push(f.sensor(root, n.at));
         }
         sensors.sort_unstable_by_key(|s| key(s.at));
         sensors.dedup_by_key(|s| s.at);
@@ -865,11 +862,15 @@ impl Network {
     // or the deposit list. No cell appears until sense() admits a real step.
     fn bud(&mut self, limit: usize, mature: bool, focus: Option<[i32; 2]>) {
         let root = self.root();
-        let f = self.field.as_mut().unwrap();
+        let f = self.field.as_ref().unwrap();
         let g = f.tuning;
         if !self.turn.is_multiple_of(u32::from(g.bud_ticks)) {
             return;
         }
+        // A large allowance can keep a whole generation at the edge
+        // before the pool fills. Once leaders start returning, let a
+        // working colony reseed the quiet inner half of its own reach.
+        let mature = mature || self.quiet_interior();
         // A mature, fully subscribed fan queue can otherwise leave paid
         // stems bare indefinitely. Only an established shoot can yield its
         // turn and only to an actual open site on a fed trunk.
@@ -898,6 +899,17 @@ impl Network {
             self.direct_bud(point, release);
             return;
         }
+        // One ordinary bud per cycle can try a lateral crossing. Keep
+        // renewal and player guidance on their own earlier opportunity.
+        let spreading = mature && f.returning(self.cfg.growth_budget);
+        if spreading
+            && (self.turn / u32::from(g.bud_ticks)) % u32::from(g.side_stride) == 1
+            && self.cross_bud(release)
+        {
+            return;
+        }
+        let f = self.field.as_mut().unwrap();
+        let mut choices = if spreading { g.side_stride } else { 1 };
         // Sometimes reuse a quiet shoulder before it becomes an idle
         // leaf. This is a priority among already sampled physical sites,
         // not an extra tip or a claim to any of the freight it carried.
@@ -973,7 +985,12 @@ impl Network {
                 best = Some(rank);
             }
             if !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
-                break;
+                // Spread renewed fans across open stretches of the same
+                // supplied tissue, within the existing bounded sample.
+                choices -= 1;
+                if choices == 0 {
+                    break;
+                }
             }
         }
         if let Some((_, _, _, _, _, _, _, id, bearing)) = best {
