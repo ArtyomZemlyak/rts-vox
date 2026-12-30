@@ -114,18 +114,26 @@ fn basins(r: &BlastRange, columns: &mut BufWriter<fs::File>) -> Vec<Basin> {
     }).collect()
 }
 
-// A CAS accepted by this game tick is required. Skip attribution if a competing
-// operator removed indistinguishable ore on the same tick. Never infer mining
-// from proximity, search goals, cargo position or disappearing terrain alone.
-fn extraction(r: &BlastRange, amount: u64) -> Option<(Cell,u16)> {
-    let mut candidates = r.world.completed().iter().filter_map(|&(e, old)| {
-        (e.mat == 0 && mineral(old) && !e.is_pulverize()
-            && e.expected_material() == Some(old)
-            && r.matter.economy.per_voxel(old) == amount)
-            .then_some(([e.x as i32, e.y as i32, e.z as i32], old))
-    });
-    let first = candidates.next()?;
-    candidates.next().is_none().then_some(first)
+// Verify the credited transaction against the terrain edit and the actual
+// packet in the published queue. Other miners can remove identical ore.
+fn extraction(r: &BlastRange, amount: u64, out: &mut BufWriter<fs::File>) -> (Cell, u16) {
+    let event = r.colony_pickup().expect("credited extraction without a packet");
+    let [x, y, z] = event.source;
+    let mat = event.material;
+    assert_eq!((event.tick, event.amount), (r.tick, amount));
+    assert!(mineral(mat) && r.matter.economy.per_voxel(mat) == amount);
+    assert!(r.world.completed().iter().any(|&(e, old)| {
+        e.mat == 0 && old == mat && !e.is_pulverize() && e.expected_material() == Some(old)
+            && [e.x as i32, e.y as i32, e.z as i32] == event.source
+    }), "missing accepted terrain edit for {event:?}");
+    let view = r.colony_view().unwrap();
+    let node = &view.nodes[event.carrier as usize];
+    assert!(node.live);
+    assert_eq!(view.cargo.len(), event.packet_index + 1);
+    assert_eq!(view.cargo[event.packet_index], (node.at, mat, amount));
+    writeln!(out, "{},{x},{y},{z},{mat},{amount},{},{}",
+        event.tick, event.carrier, event.packet_index).unwrap();
+    (event.source, mat)
 }
 
 fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
@@ -154,6 +162,7 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
     let mut births = log(dir,"growth.csv","tick,id,x,y,z,parent,r,g,b");
     let mut forks = log(dir,"forks.csv","tick,id,x,y,z,children,radial_dm");
     let mut harvest = log(dir,"harvest.csv","tick,basin,x,y,z,material,mass");
+    let mut receipts = log(dir,"receipts.csv","tick,x,y,z,material,mass,carrier,packet");
     let mut stats = log(dir,"branches.csv","tick,fronts,connected_tips,forks,nonroot_forks,farthest_fork_dm,covered,unassigned_mass");
     let mut roles = log(dir,"activity.csv","tick,id,front,source,flow");
     let mut flags = Vec::new();
@@ -252,8 +261,9 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
         farthest = farthest.max(far);
         let delta = v.mined.checked_sub(previous_mined).expect("mined decreased");
         previous_mined = v.mined;
+        assert_eq!(r.colony_pickup().is_some(), delta > 0);
         if delta > 0 {
-            let (p,mat) = extraction(&r,delta).unwrap_or(([-1;3],0));
+            let (p,mat) = extraction(&r,delta,&mut receipts);
             let [x,y,z]=p;
             let mut matches = areas.iter().enumerate()
                 .filter(|(_,a)| a.block.material == mat && contains(&a.block,p))
@@ -311,12 +321,12 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
     }
     graph.finish();
     for f in [&mut ticks_out,&mut nodes,&mut cargo,&mut contacts,&mut births,&mut forks,
-        &mut harvest,&mut stats,&mut proof,&mut costs,&mut deposits,&mut roles] {
+        &mut harvest,&mut receipts,&mut stats,&mut proof,&mut costs,&mut deposits,&mut roles] {
         f.flush().expect("write recording");
     }
     let covered=areas.iter().filter(|a| a.first.is_some()).count();
     let firsts:Vec<_>=areas.iter().map(|a| a.first.map_or(-1,i64::from)).collect();
-    let report=format!("ticks={ticks} nodes={} mined={} delivered={} first_delivery={first_delivery:?} covered={covered}/{} unknown_mass={unknown} peak_nonroot_forks={peak} farthest_fork_dm={farthest} hash={final_hash:016x}",
+    let report=format!("ticks={ticks} nodes={} mined={} delivered={} first_delivery={first_delivery:?} covered={covered}/{} unknown_mass={unknown} peak_nonroot_forks={peak} farthest_fork_dm={farthest} receipts=v1 hash={final_hash:016x}",
         v.nodes.len(),v.mined,v.delivered,areas.len());
     println!("{} rate={} ground={level} firsts={firsts:?} {report}",dir.display(),sim_core::TICKS_PER_SECOND);
     fs::write(dir.join("verified.txt"),report+"\n").unwrap();

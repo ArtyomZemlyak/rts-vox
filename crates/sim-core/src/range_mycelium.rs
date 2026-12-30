@@ -354,6 +354,12 @@ impl Network {
         true
     }
 
+    /// Read immediately after a successful resolve. Cargo is published in queue order.
+    pub(super) fn newest_packet(&self) -> Option<(usize, Id)> {
+        let packet = self.packets.back()?;
+        Some((self.packets.len() - 1, packet.id))
+    }
+
     pub fn cargo(&self) -> impl Iterator<Item = (Cell, u16, u64)> + '_ {
         self.packets
             .iter()

@@ -1,8 +1,10 @@
 """Audit previous-tick sensing and physical pickup in native mycelium-basins logs.
 
 python scripts/mycelium_contact.py out/field/1 out/field/10 --tuning data/range-mycelium-growth.ron
-Uses the tuning supplied by the caller. CSV cannot identify a unique sensor,
-prove the original visibility of a voxel or link packets by transaction ID.
+Uses the tuning supplied by the caller. Sensor proximity alone cannot prove
+line of sight or name the first sensor. Native v1 receipts bind each confirmed
+edit to the actual carrier and packet at the end of that step. Older logs
+can only be checked for a unique adjacent packet.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ HEADINGS = {
     "sensed": "tick x y z material present",
     "cargo": "tick x y z material mass",
     "harvest": "tick basin x y z material mass",
+    "receipts": "tick x y z material mass carrier packet",
     "branches": "tick fronts connected_tips forks nonroot_forks farthest_fork_dm covered unassigned_mass",
 }
 BASINS = ("basin x0 y0 z0 x1 y1 z1 material initial_cells first_tick "
@@ -192,6 +195,20 @@ def first_event(t, events, net, settings):
     return result
 
 
+def confirm_receipt(dig, cargo, live, receipt):
+    """One removal per tick, appended after transport. No cross-tick slot identity."""
+    t, _, x, y, z, material, mass = dig
+    require(len(receipt) == 8 and receipt[:6] == (t, x, y, z, material, mass),
+            f"receipt differs from extraction at {t}")
+    carrier, packet = receipt[-2:]
+    require(carrier in live and neighbour(live[carrier], (x, y, z)),
+            f"invalid receipt carrier at {t}")
+    require(0 <= packet == len(cargo) - 1
+            and cargo[packet] == (t, *live[carrier], material, mass),
+            f"receipt differs from appended packet at {t}")
+    return "credited_packet", live[carrier]
+
+
 def pickup(dig, cargo, live_cells, lost):
     _, _, x, y, z, material, mass = dig
     p = x, y, z
@@ -220,7 +237,12 @@ def audit(folder, tuning, stop=None):
     limit = end if stop is None else stop
     require(0 <= limit <= end, "missing native endpoint or requested stop outside recording")
     deposits, net = Deposits(folder), Tissue()
-    streams = {name: Rows(folder, name) for name in HEADINGS}
+    receipt_version = re.findall(r"\breceipts=(\S+)", verified)
+    require(receipt_version in ([], ["v1"]), "unknown receipt format")
+    require(bool(receipt_version) == (folder / "receipts.csv").is_file(),
+            "receipt declaration and file must agree")
+    streams = {name: Rows(folder, name) for name in HEADINGS
+               if name != "receipts" or receipt_version}
     known, first, earliest = set(), {}, {}
     totals, counts, checks = Counter(), Counter(), Counter()
     issues = []
@@ -287,8 +309,14 @@ def audit(folder, tuning, stop=None):
             require(0 in net.linked, "missing live initial root")
             root = net.linked[0]
         require(net.slots.get(0) == root, f"root moved at {t}")
+        if receipt_version:
+            receipts = list(streams["receipts"].at(t))
+            require(len(receipts) == len(digs), f"receipt count differs at {t}")
         if digs:
-            status, carrier = pickup(dig, cargo, net.cells, losses > lost)
+            if receipt_version:
+                status, carrier = confirm_receipt(dig, cargo, net.live, receipts[0])
+            else:
+                status, carrier = pickup(dig, cargo, net.cells, losses > lost)
             checks[status] += 1
             if carrier is None:
                 issues.append(dict(tick=t, basin=basin, reason=status, xyz=cut))

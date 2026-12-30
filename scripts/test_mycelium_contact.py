@@ -92,6 +92,42 @@ class Contact(unittest.TestCase):
             tuning.write_text("(smell:2,range_limit:30,)", encoding="utf-8")
             self.assertEqual(check.audit(folder, tuning)["issues"][0]["reason"], "no_previous_sensor")
 
+    def test_receipt_distinguishes_equal_neighbouring_packets(self):
+        dig = (54, 1, 21, 9, 20, 17, 420)
+        live = {2: (20, 10, 20), 6: (21, 10, 19)}
+        cargo = [(54, *p, 17, 420) for p in live.values()]
+        self.assertEqual(check.pickup(dig, cargo, live.values(), False)[0], "ambiguous_packets")
+        receipt = (54, 21, 9, 20, 17, 420, 6, 1)
+        self.assertEqual(check.confirm_receipt(dig, cargo, live, receipt),
+                         ("credited_packet", live[6]))
+        for index, bad in [(0, 53), (1, 22), (4, 19), (5, 419), (6, 2), (6, 3), (7, -1), (7, 0)]:
+            with self.subTest(index=index, bad=bad), self.assertRaises(ValueError):
+                row = list(receipt)
+                row[index] = bad
+                check.confirm_receipt(dig, cargo, live, tuple(row))
+
+    def test_receipt_stream_must_cover_each_removal_once(self):
+        with TemporaryDirectory() as root:
+            folder, tuning = self.recording(root)
+            path = folder / "receipts.csv"
+            header = check.HEADINGS["receipts"].replace(" ", ",") + "\n"
+            row = "2,12,9,10,17,420,1,0\n"
+            path.write_text(header + row, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                check.audit(folder, tuning)
+            (folder / "verified.txt").write_text("ticks=2 receipts=v1", encoding="utf-8")
+            result = check.audit(folder, tuning)
+            self.assertEqual(result["pickups"], {"credited_packet": 1})
+            self.assertFalse(result["issues"])
+            self.assertFalse(check.audit(folder, tuning, 1)["pickups"])
+            for body in ("", row + row, "1" + row[1:], row + "3" + row[1:]):
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    path.write_text(header + body, encoding="utf-8")
+                    check.audit(folder, tuning)
+            path.unlink()
+            with self.assertRaises(ValueError):
+                check.audit(folder, tuning)
+
     def test_missing_evidence_rejected(self):
         for name in ("branches", "ticks", "strands", "nodes", "sensed", "harvest", "cargo", "columns"):
             with self.subTest(name=name), TemporaryDirectory() as root:

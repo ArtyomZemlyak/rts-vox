@@ -50,7 +50,24 @@ pub enum AttackKind {
     Seize,
 }
 
+/// One accepted terrain-to-tissue transfer on the authoritative simulation.
+/// The queue index and carrier slot identify this tick only. Both may be reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColonyPickup {
+    pub tick: u32,
+    pub source: Cell,
+    pub material: u16,
+    pub amount: u64,
+    pub carrier: u32,
+    pub packet_index: usize,
+}
+
 impl super::BlastRange {
+    /// Diagnostic event, like World::completed. Never persist it or use it as an order.
+    pub fn colony_pickup(&self) -> Option<ColonyPickup> {
+        self.colony.as_ref()?.pickup.filter(|event| event.tick == self.tick)
+    }
+
     pub fn colony_view(&self) -> Option<&ColonyView> {
         self.colony_view.as_deref()
     }
@@ -70,6 +87,8 @@ pub(super) struct Colony {
     pub(super) delivered: u64,
     lost: u64,
     assaults: Assaults,
+    // Cleared at each drain and on load. Excluded from snapshots and state hashes.
+    pickup: Option<ColonyPickup>,
 }
 
 fn settings(s: Seed) -> Config {
@@ -323,6 +342,7 @@ impl Colony {
                 delivered,
                 lost,
                 assaults,
+                pickup: None,
             })
         })
     }
@@ -384,6 +404,7 @@ impl BlastRange {
             delivered: 0,
             lost: 0,
             assaults,
+            pickup: None,
         });
         if init == SceneInit::Layout {
             c.index_layout(self);
@@ -604,6 +625,7 @@ impl BlastRange {
         let Some(c) = self.colony.as_mut() else {
             return;
         };
+        c.pickup = None;
         let Some(p) = c.net.pending() else { return };
         let &(edit, old) = self
             .world
@@ -629,6 +651,17 @@ impl BlastRange {
         }
         let matched = c.net.resolve(p, old, moved);
         debug_assert!(matched);
+        if matched && moved > 0 {
+            let (packet_index, carrier) = c.net.newest_packet().expect("credited colony packet");
+            c.pickup = Some(ColonyPickup {
+                tick: self.tick + 1,
+                source: p,
+                material: old,
+                amount: moved,
+                carrier,
+                packet_index,
+            });
+        }
     }
 
     pub(super) fn colony_contacts(&mut self) {

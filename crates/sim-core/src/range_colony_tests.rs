@@ -67,10 +67,17 @@ fn colony_credits_once_after_cas_then_transports_and_publishes() {
     let mass = r.matter.economy.ledger.initial();
     let bank = r.matter.economy.stock(0);
     assert_eq!(r.colony_view().unwrap().sources, vec![(ORE, 17)]);
+    assert!(r.colony_pickup().is_none());
     r.step();
     let v = r.colony_view().unwrap();
     assert_eq!(raw(&r.world, ORE), 0);
     assert_eq!(v.cargo.len(), 1);
+    let event = r.colony_pickup().unwrap();
+    assert_eq!((event.tick, event.source, event.material, event.amount), (r.tick, ORE, 17, per));
+    assert_eq!(event.packet_index, 0);
+    let carrier = &v.nodes[event.carrier as usize];
+    assert!(carrier.live && carrier.connected);
+    assert_eq!(v.cargo[event.packet_index], (carrier.at, 17, per));
     assert_eq!((v.mined, v.delivered), (per, 0));
     assert_eq!(r.matter.economy.stock(0), bank);
     assert_eq!(r.matter.economy.ledger.initial(), mass + per);
@@ -79,8 +86,11 @@ fn colony_credits_once_after_cas_then_transports_and_publishes() {
     reader.apply_published_frame(&mut frame);
     assert_eq!(reader.colony_view().unwrap().cargo, v.cargo);
     let mut b = restore(&r);
+    assert!(b.colony_pickup().is_none(), "a load must not replay an earlier extraction");
+    assert_eq!(r.colony_pickup(), Some(event));
     for _ in 0..10 {
         step_pair(&mut r, &mut b);
+        assert!(r.colony_pickup().is_none() && b.colony_pickup().is_none());
     }
     let v = r.colony_view().unwrap();
     assert_eq!((v.mined, v.delivered), (per, per));
@@ -103,6 +113,7 @@ fn colony_yields_to_prior_removal_and_never_charges_a_replacement() {
     step_pair(&mut r, &mut b);
     let cv = r.colony_view().unwrap();
     assert_eq!(cv.mined, 0);
+    assert!(r.colony_pickup().is_none());
     assert!(cv.cargo.is_empty());
     assert!(r.colony.as_ref().unwrap().net.pending().is_none());
     assert_eq!(r.matter.economy.ledger.initial(), base + per);
