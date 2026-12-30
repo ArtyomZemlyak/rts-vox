@@ -1,8 +1,11 @@
 use super::*;
+#[path = "industry.rs"]
+pub(crate) mod industry;
 use render::look::{finish_srgb, to_linear, Finish};
 
 #[derive(Resource)]
 pub(crate) struct BuildingArt {
+    industry: industry::Art,
     door: Handle<Mesh>,
     scanner: Handle<Mesh>,
     material: Handle<StandardMaterial>,
@@ -27,18 +30,36 @@ impl BuildingArt {
         let mut door = panel(Vec3::new(0.52, 1.0, 1.0), Vec3::ZERO, Finish::Gun);
         for row in 0..8 {
             let y = -0.4375 + 0.125 * row as f32;
-            join(&mut door, panel(
-                Vec3::new(0.22, 0.104, 0.94), Vec3::new(-0.33, y, 0.0),
-                if row == 1 { Finish::Enamel } else { Finish::Slate },
-            ));
+            join(
+                &mut door,
+                panel(
+                    Vec3::new(0.22, 0.104, 0.94),
+                    Vec3::new(-0.33, y, 0.0),
+                    if row == 1 {
+                        Finish::Enamel
+                    } else {
+                        Finish::Slate
+                    },
+                ),
+            );
         }
         for z in [-0.42, 0.42] {
-            join(&mut door, panel(
-                Vec3::new(0.2, 0.97, 0.07), Vec3::new(-0.48, 0.0, z), Finish::Steel,
-            ));
-            join(&mut door, panel(
-                Vec3::new(0.16, 0.2, 0.075), Vec3::new(-0.54, 0.23, z), Finish::Display,
-            ));
+            join(
+                &mut door,
+                panel(
+                    Vec3::new(0.2, 0.97, 0.07),
+                    Vec3::new(-0.48, 0.0, z),
+                    Finish::Steel,
+                ),
+            );
+            join(
+                &mut door,
+                panel(
+                    Vec3::new(0.16, 0.2, 0.075),
+                    Vec3::new(-0.54, 0.23, z),
+                    Finish::Display,
+                ),
+            );
         }
 
         // Fixed yoke and tilted receive tiles turn together on the roof sensor.
@@ -71,6 +92,7 @@ impl BuildingArt {
                 .translated_by(Vec3::Y * 6.5),
         );
         Self {
+            industry: industry::Art::new(meshes, materials),
             door: meshes.add(door),
             scanner: meshes.add(scanner),
             material: materials.add(StandardMaterial {
@@ -86,10 +108,12 @@ impl BuildingArt {
 pub(crate) enum Fitting {
     Door { unit: usize, side: f32 },
     Scanner { unit: usize },
+    Industry { unit: usize, part: industry::Part },
 }
 
 #[derive(Default)]
 pub(crate) struct Roster {
+    industry: industry::State,
     generation: Option<u64>,
     count: usize,
     shutters: std::collections::BTreeMap<usize, Shutter>,
@@ -103,7 +127,8 @@ struct Shutter {
 
 impl Shutter {
     fn sample(&mut self, tick: u32, tps: u32, active: bool, launch: Option<u32>) {
-        let elapsed = launch.map(|t| tick.saturating_sub(t) as f32 / tps as f32)
+        let elapsed = launch
+            .map(|t| tick.saturating_sub(t) as f32 / tps as f32)
             .unwrap_or(f32::INFINITY);
         self.fraction = match self.sampled.filter(|&old| old <= tick) {
             // On restore or rewind reconstruct from the authoritative state.
@@ -137,8 +162,13 @@ pub(crate) fn animate(
     visual: Res<Visual>,
     art: Res<BuildingArt>,
     mut roster: Local<Roster>,
+    mut dust: Option<ResMut<fire::Effects>>,
+    geometry: Option<Res<PolygonModels>>,
+    lab: Option<Res<laboratory::Laboratory>>,
     mut fittings: Query<(Entity, &Fitting, &mut Transform, &mut Visibility)>,
 ) {
+    let diagnostic =
+        geometry.is_some_and(|g| !g.0) || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
     if roster.generation != Some(scene.generation) || roster.count > scene.sim.units.len() {
         for (entity, ..) in &mut fittings {
             commands.entity(entity).despawn();
@@ -146,6 +176,7 @@ pub(crate) fn animate(
         roster.generation = Some(scene.generation);
         roster.count = 0;
         roster.shutters.clear();
+        roster.industry = default();
     }
     for id in roster.count..scene.sim.units.len() {
         let mut spawn = |mesh: &Handle<Mesh>, part| {
@@ -159,7 +190,13 @@ pub(crate) fn animate(
         };
         let unit = &scene.sim.units[id];
         let kind = unit.kind;
-        if kind == RangeUnitKind::Base && unit.authored_template().is_none() {
+        if kind == RangeUnitKind::GrebenStorage && scene.sim.allied(id) {
+            if let Some(faction) = scene.sim.faction(true) {
+                roster.industry.register(id);
+                art.industry
+                    .spawn(&mut commands, &art.material, id, faction);
+            }
+        } else if kind == RangeUnitKind::Base && unit.authored_template().is_none() {
             spawn(&art.scanner, Fitting::Scanner { unit: id });
         } else if door_size(kind).is_some() && unit.authored_template().is_none() {
             for side in [-1.0, 1.0] {
@@ -167,6 +204,9 @@ pub(crate) fn animate(
             }
         }
     }
+    roster
+        .industry
+        .update(&scene, diagnostic, dust.as_deref_mut());
     roster.count = scene.sim.units.len();
     let tps = sim_core::TICKS_PER_SECOND as u32;
     let period = 12 * tps;
@@ -174,7 +214,9 @@ pub(crate) fn animate(
         / period as f32;
     for (_, part, mut transform, mut visibility) in &mut fittings {
         let id = match *part {
-            Fitting::Door { unit, .. } | Fitting::Scanner { unit } => unit,
+            Fitting::Door { unit, .. }
+            | Fitting::Scanner { unit }
+            | Fitting::Industry { unit, .. } => unit,
         };
         let Some(u) = scene.sim.units.get(id) else {
             *visibility = Visibility::Hidden;
@@ -184,9 +226,14 @@ pub(crate) fn animate(
             *visibility = Visibility::Hidden;
             continue;
         }
-        let pose = visible(u, visual.previous.get(id), &scene);
-        let rotation = render::realtime::hull_rotation(pose.up, pose.yaw);
         *transform = match *part {
+            Fitting::Industry { part, .. } => {
+                let Some(pose) = roster.industry.pose(&scene, &visual, id, part, diagnostic) else {
+                    *visibility = Visibility::Hidden;
+                    continue;
+                };
+                pose
+            }
             Fitting::Scanner { .. } => {
                 let mount = [40, 54, 40];
                 if u.kind != RangeUnitKind::Base
@@ -197,6 +244,8 @@ pub(crate) fn animate(
                     *visibility = Visibility::Hidden;
                     continue;
                 }
+                let pose = visible(u, visual.previous.get(id), &scene);
+                let rotation = render::realtime::hull_rotation(pose.up, pose.yaw);
                 let at = u.world_pos(mount);
                 Transform::from_translation(Vec3::from_array(at.map(|v| v as f32)))
                     .with_rotation(rotation * Quat::from_rotation_y(phase))
@@ -232,6 +281,8 @@ pub(crate) fn animate(
                     height * 0.5,
                     side * (width - span) * 0.5,
                 );
+                let pose = visible(u, visual.previous.get(id), &scene);
+                let rotation = render::realtime::hull_rotation(pose.up, pose.yaw);
                 Transform::from_translation(pose.pos + rotation * local)
                     .with_rotation(rotation)
                     .with_scale(Vec3::new(CELL as f32, height, span))
