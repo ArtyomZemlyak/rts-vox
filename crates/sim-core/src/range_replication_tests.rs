@@ -64,6 +64,9 @@ fn station(drill_permille: Option<u16>, side: bool, short: bool) -> BlastRange {
         },
     ];
     if !side {
+        // Swap seats in place, just like Contest::deploy. Letting ownership
+        // turn the depot through 180° puts the ore in a reserved crawler bay.
+        layout.unit_yaws = (0..layout.units.len()).map(|i| layout.unit_yaw(i)).collect();
         for u in &mut layout.units {
             u.allied = !u.allied;
         }
@@ -89,7 +92,8 @@ fn station(drill_permille: Option<u16>, side: bool, short: bool) -> BlastRange {
     r.construction_phase();
     assert_eq!(r.replication.heads(side).len(), 1);
     assert!(r.replication.heads(side)[0].powered);
-    assert!(r.replication.heads(side)[0].ore_only);
+    assert!(r.replication.heads(side)[0].ore_only, "seat {side}");
+    assert_eq!(r.replication.heads(side)[0].center, [ORE[0] as i32, ORE[2] as i32]);
     r
 }
 
