@@ -286,7 +286,7 @@ mod tests {
         for page in [0, slot / veins::PATCH] {
             assert_ne!(veins::signature(&old, page), veins::signature(&now, page));
         }
-        let skin = veins::patch(&now, slot / veins::PATCH);
+        let skin = veins::patch(&now, slot / veins::PATCH, None);
         assert!(!skin.xyz.is_empty());
         assert!(skin.xyz.iter().all(|p| p[0] < 20. || (100.0..115.25).contains(&p[0])));
         // Deliberately present these snapshots as adjacent. The new flow
