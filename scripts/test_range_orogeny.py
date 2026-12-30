@@ -158,5 +158,44 @@ class Divide(unittest.TestCase):
         self.assertGreater(ice[0,3],.98)
 
 
+    def test_tilted_summit_pair_widens_one_crown_and_recedes_on_the_other(self):
+        z,x = (np.indices((117,125),dtype="f")-58)*80.
+        h = (3910.+1540.*np.exp(-((x+1440.)/925.)**2-(z/797.)**2)
+             +1950.*np.exp(-((x-1440.)/905.)**2-(z/997.)**2))
+        gate = np.ones_like(h)
+        prior = np.zeros_like(h)
+        links = []
+        rg._divide(h,prior,80.,gate,coordinates=(z,x),links=links)
+        self.assertEqual(len(links),1)
+        original = h+prior
+        after = h+rg._shape(h,80.,z,x,gate)
+        # The high crown moves down strike and occupies a wider area.
+        self.assertGreater(np.unravel_index(after.argmax(),h.shape)[1],78)
+        self.assertGreater(np.count_nonzero(after>after.max()-215.),
+                           2*np.count_nonzero(original>original.max()-215.))
+        self.assertLess(after[58,40],original[58,40]-205.)
+        self.assertGreater(after[58,81],original[58,81]+220.)
+        self.assertLess(after[58,58],min(after[58,40],after[58,81])-130.)
+        self.assertTrue(np.isfinite(after).all())
+        # An entrenched chasm must never acquire a suspended slab.
+        deep = h-2850.*np.exp(-((x+80.)/636.)**2)
+        links = []
+        rg._divide(deep,np.zeros_like(h),80.,gate,coordinates=(z,x),links=links)
+        self.assertEqual(links,[])
+
+    def test_small_and_rectangular_surveys_protect_the_playing_surface(self):
+        for nz,nx in ((40,40),(48,80),(152,204),(204,152)):
+            z,x = np.indices((nz,nx),dtype="f")
+            edge = np.minimum.reduce((z,x,nz-1-z,nx-1-x))*80.
+            reach = np.maximum(abs(z-(nz-1)/2),abs(x-(nx-1)/2))*80.-8.*max(nx,nz)
+            h = 272.+5780.*np.exp(-((x-.84*nx)/11.)**2-((z-.83*nz)/12.)**2)
+            d = rg.uplift(h,80.,max(nx,nz)*16.,272.)
+            self.assertFalse(d[(reach<=2700.)|(edge<=900.)].any())
+            if min(nx,nz)<64:
+                self.assertFalse(d.any())
+            else:
+                self.assertTrue(d.any())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,7 @@ def _saddle(near, peaks, j, i, pitch):
     return z[k]*pitch/length[k], x[k]*pitch/length[k], length[k], depth[k]
 
 
-def _divide(h, prior, pitch, gate, *, coordinates=None):
+def _divide(h, prior, pitch, gate, *, coordinates=None, links=None, walls=None):
     """Pitch absolute roof planes over the survey, retaining fluted toes."""
     near = gaussian_filter(h, 89./pitch)
     broad = gaussian_filter(h, 960./pitch)
@@ -65,6 +65,8 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
         prominence = level-float(broad[j,i])
         radius = min(3200., 1250.+1.4*prominence)
         link = _saddle(near,summits,j,i,pitch)
+        if links is not None and link is not None:
+            links.append((j,i,*link))
         reach = radius if link is None else max(radius,1.12*link[2])
         cells = int(np.ceil(reach/pitch))
         roi = np.s_[max(0,j-cells):j+cells+1, max(0,i-cells):i+cells+1]
@@ -86,6 +88,8 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
         lift = min(.18*level, (.62+.08*(1.-anisotropy))*prominence, 1070.-235.*anisotropy)
         if link is not None:
             lift *= .57
+        if walls is not None and link is None:
+            walls.append((j,i,*directions[strongest],radius,prominence,skew))
         top = level+lift
         roof = top-3.72*r
         channels = np.zeros_like(roof)
@@ -161,6 +165,140 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
         old[:] = np.where(np.maximum(old,mass)>0., np.maximum(old,mass), np.minimum(old,mass))
 
 
+def _massifs(h, shift, links, pitch, z, x):
+    """Carve supported summit pairs into a shared, tilted rock formation.
+
+    A mapped high pass supplies strike, length, relief and the weaker end
+    of the ridge. Keep the pass open and let the unsupported flank break
+    away below the hanging snowfield. No regular ridgeline lattice.
+    """
+    if not links:
+        return set()
+    surface = h+shift
+    change = np.zeros_like(h)
+    used = set()
+    # Highest viable partner first. Avoid stacking a ring of equal
+    # satellites at a junction or bridging across a deep valley.
+    for j,i,v,u,length,depth in links:
+        a,b = j+round(v*length/pitch),i+round(u*length/pitch)
+        if (a,b) in used or (j,i) in used:
+            continue
+        low,high = float(surface[j,i]),float(surface[a,b])
+        height = min(low,high)
+        fit = (_ramp(2800.,4500.,height)*_ramp(1250.,2390.,length)
+               *_ramp(.35,.24,depth/height)*_ramp(.48,.15,abs(low-high)/height))
+        if fit < .03:
+            continue
+        used.update(((j,i),(a,b)))
+        # Measure the actual pass. A notch near a lower summit leaves
+        # a long terrace on the higher side, and vice versa.
+        steps = max(9,round(length/pitch)+1)
+        axis = np.linspace(0.,1.,steps)
+        line = map_coordinates(h,(j+(a-j)*axis,i+(b-i)*axis),order=1)
+        saddle = float(np.clip(axis[np.argmin(line)],.31,.67))
+        burial = float(_ramp(.046,.26,depth/height))
+        relief = min(length*.36,.22*height,462.+.51*depth)
+        reach = int(np.ceil(.83*length/pitch))
+        roi = np.s_[max(0,min(j,a)-reach):max(j,a)+reach+1,
+                    max(0,min(i,b)-reach):max(i,b)+reach+1]
+        south = z[roi]-z[j,i]
+        east = x[roi]-x[j,i]
+        t = (south*v+east*u)/length
+        cross = south*u-east*v
+        # The scarp hangs over the more deeply eroded side. The other
+        # side carries a broad pitched bed with two breaks in slope.
+        span = .24*length/pitch
+        zs = j+(a-j)*axis
+        xs = i+(b-i)*axis
+        flank = [map_coordinates(h,(zs+q*u*span,xs-q*v*span),
+                                 order=1,mode='nearest').mean() for q in (1.,-1.)]
+        if flank[0]>flank[1]:
+            cross = -cross
+        contrast = _ramp(.01,.24,abs(flank[0]-flank[1])/height)
+        # Two overlapping strata meet at the pass. Recess one summit
+        # into an oblique ledge. Extend the other along the strike,
+        # exposing an offset cliff below the higher snow terrace.
+        trough = height-relief*(.32+.51*burial)
+        knots = [-.64,-.27,-.08,.09,.68*saddle,saddle,
+                 saddle+.35*(1.-saddle),.94,1.14,1.29,1.55]
+        levels = [low-2.4*relief,low-.75*relief,low-.52*relief,
+                  low-.54*relief,low-.44*relief,trough,
+                  high-.16*relief,high-.08*relief,high+.048*relief,
+                  high-.18*relief,high-2.1*relief]
+        offset = [.0,-.071,.013,.037,.014,-.04,-.053,.051,.064,-.017,-.09]
+        ridge = np.interp(t,knots,levels).astype('f')
+        across = cross-length*np.interp(t,knots,offset).astype('f')*(.65+.47*contrast)
+        depth_face = np.abs(across)
+        bench = length*(.085+.082*contrast)
+        slope = .36+.22*burial
+        back = slope*depth_face+1.05*np.maximum(0.,depth_face-bench)
+        ledge = length*(.11+.055*burial)+.14*relief*np.clip(t,-.2,1.2)
+        step = np.clip(depth_face-ledge,0.,.094*length)
+        front = (1.74+.46*contrast)*depth_face-1.56*step
+        wall = ridge-np.where(across>0.,front,back)
+        # Buttresses emerge where the upper slab changes direction.
+        # Keep the failure planes inclined across the adjoining beds.
+        for seam,grade in ((.68*saddle,.64),(.94,1.06)):
+            rib = length*(t-seam)+(.39-.55*seam)*across
+            apron = ridge-118.-grade*across-np.maximum(2.1*rib,-1.38*rib)
+            wall = np.where(across>0.,np.maximum(wall,apron),wall)
+        patch = surface[roi]
+        weight = (_ramp(-.56,-.15,t)*_ramp(1.51,1.21,t)
+                  *_ramp(.52,.20,depth_face/length)*fit)
+        weight *= _ramp(.41,.72,h[roi]/height)
+        # A lower shoulder must never recut the crown of a dominant
+        # detached summit. Constrain the work to the subordinate end.
+        dominance = _ramp(.16,.31,abs(high-low)/height)
+        weight *= 1.-dominance*_ramp(.44,.86,t if high>low else 1.-t)
+        correction = weight*np.clip(wall-patch,-.65*relief,.89*relief)
+        old = change[roi]
+        old[:] = np.where(abs(correction)>abs(old),correction,old)
+    shift += change
+    return used
+
+
+def _headwalls(h, shift, peaks, pitch, z, x):
+    """Follow the dip of two resistant beds across an isolated high wall."""
+    if not peaks:
+        return
+    surface = h+shift
+    change = np.zeros_like(h)
+    for j,i,v,u,radius,prominence,skew in peaks:
+        top = surface[j,i]
+        strength = _ramp(3150.,4800.,top)*_ramp(310.,840.,prominence)
+        if strength<.04:
+            continue
+        cells = int(np.ceil(radius/pitch))
+        roi = np.s_[max(0,j-cells):j+cells+1,max(0,i-cells):i+cells+1]
+        south = z[roi]-z[j,i]
+        east = x[roi]-x[j,i]
+        along = south*v+east*u
+        across = south*u-east*v
+        dist = np.hypot(south,east)/radius
+        # A tilted bed crops out in the headwall. A steeper fault displaces
+        # one end of the bed. Expose the shelf above the resistant stratum
+        # and shorten the weak rock below it. No repeated contour bands.
+        edge = across+.35*along
+        fault = _ramp(-.16,.07,edge/radius)
+        dip = (.27+.24*skew)*across-.22*along
+        span = min(565.,.46*prominence)
+        cap = top-(1.04+.51*skew)*prominence+dip+span*(fault-.5)
+        face = surface[roi]
+        depth = face-cap
+        def outcrop(d,width):
+            return (2.*_ramp(-.34,.18,d/width)-1.)*width-np.clip(d,-width,width)
+        seat = outcrop(depth,span)
+        apron = top-2.16*prominence-.29*across-.16*along
+        second = outcrop(face-apron,.76*span)
+        seat += second*_ramp(.07,.81,-edge/radius)
+        mask = (strength*_ramp(.08,.31,dist)*_ramp(1.,.64,dist)
+                *_ramp(.09,.40,(top-face)/prominence)*_ramp(.39,.62,face/top))
+        correction = .68*mask*seat
+        old = change[roi]
+        old[:] = np.where(abs(correction)>abs(old),correction,old)
+    shift += change
+
+
 def _spurs(h, wall, foot, pitch, gate):
     """Re-cut projecting noses along the descent of their parent slope.
 
@@ -224,7 +362,23 @@ def _shape(h, pitch, z, x, gate):
     shift = np.zeros_like(h)
     if not gate.any():
         return shift
-    _divide(h,shift,pitch,gate,coordinates=(z,x))
+    links,walls = [],[]
+    _divide(h,shift,pitch,gate,coordinates=(z,x),links=links,walls=walls)
+    original = shift.copy()
+    used = _massifs(h,shift,links,pitch,z,x)
+    _headwalls(h,shift,walls,pitch,z,x)
+    if links or walls:
+        # Filter the displacement only. Exposed structural edges in the
+        # underlying survey retain their pitch and location. High isolated
+        # tops are fixed survey points even when a second massif approaches.
+        cap = np.minimum(.14*np.maximum(h,0.),723.)
+        delta = np.clip(shift-original,-cap,cap)
+        field = gaussian_filter(delta,94./pitch)
+        restore = _ramp(.05,.62,abs(delta)/np.maximum(1.,cap))
+        shift = original+field*(.86+.14*restore)
+        for j,i,*_ in walls:
+            if (j,i) not in used:
+                shift[j,i] = original[j,i]
     wall = gaussian_filter(h,205./pitch)
     foot = gaussian_filter(h,619./pitch)
     joint = h-wall
