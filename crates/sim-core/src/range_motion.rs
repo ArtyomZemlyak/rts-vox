@@ -1247,6 +1247,8 @@ pub struct Motion {
     /// Immutable template capability, reconstructed before loading motion.
     /// This is not a tuned speed and does not add saved state.
     pub(super) emplaced: bool,
+    /// From the same immutable load paths as the terrain. Rebuilt on restore.
+    pub(super) root_grid: Option<std::sync::Arc<super::foundation::RootGrid>>,
     /// Reconstructed from kind; turn cadence and contact limits for Walker 04.
     walker_turn_guard: bool,
     /// Two-legged articulated rigs keep their contacts on their own sides.
@@ -2288,6 +2290,7 @@ impl Motion {
         let init_y = Fx::from_int(at[1]).sub(ride_drop);
         let mut motion = Self {
             emplaced: kind.emplacement(),
+            root_grid: None,
             walker_turn_guard: rigs.len() == 2 || matches!(kind, modding::range::RangeUnitKind::Walker04 | modding::range::RangeUnitKind::Commander),
             leg_side_guard: rigs.len()==2,
             flat_detours: !kind.emplacement() && kind != modding::range::RangeUnitKind::SkobaDrone,
@@ -3171,7 +3174,7 @@ impl Motion {
     /// A footing carries a rigid building, not a sprung vehicle. Check the
     /// actual world columns down to its buried toe; loose rubble cannot
     /// lift it or supply an attachment. A broken footing uses normal physics.
-    fn hold_foundation(&mut self, w: &World, b: &UnitBody) -> bool {
+    pub(super) fn hold_foundation(&mut self, w: &World, b: &UnitBody) -> bool {
         if !self.emplaced || self.pos[1] != Fx::from_int(self.pos[1].to_int_trunc()) {
             return false;
         }
@@ -3180,23 +3183,26 @@ impl Motion {
         let y = self.pos[1].to_int_trunc();
         let (c, s) = crate::ride::heading_of(self.drive.head);
         let mut count = 0;
-        // A slab distributes load across its footprint. Four vehicle corners
-        // made one shallow side hit release half the apparent supports.
-        for (sx, sz) in [
-            (-1, -1),
-            (-1, 0),
-            (-1, 1),
-            (0, -1),
-            (0, 0),
-            (0, 1),
-            (1, -1),
-            (1, 0),
-            (1, 1),
-        ] {
-            let dx = Fx::from_int(sx * shape.half[0].max(shape.support[0]));
-            let dz = Fx::from_int(sz * shape.half[1].max(shape.support[1]));
-            let x = self.pos[0].add(dx.mul(c)).sub(dz.mul(s)).to_int_trunc();
-            let z = self.pos[2].add(dx.mul(s)).add(dz.mul(c)).to_int_trunc();
+        let anchored = self.root_grid.as_ref().map(|grid| (grid, self.frame(b)));
+        let n = anchored.as_ref().map_or(9, |(g, _)| g.anchors.len());
+        for i in 0..n {
+            let [x, z] = if let Some((grid, frame)) = &anchored {
+                let a = &grid.anchors[i];
+                if y != grid.y || !a.attached(y, b, frame) {
+                    continue;
+                }
+                a.xz
+            } else {
+                // Original nine slab columns in the original iteration order.
+                let sx = i as i32 / 3 - 1;
+                let sz = i as i32 % 3 - 1;
+                let dx = Fx::from_int(sx * shape.half[0].max(shape.support[0]));
+                let dz = Fx::from_int(sz * shape.half[1].max(shape.support[1]));
+                [
+                    self.pos[0].add(dx.mul(c)).sub(dz.mul(s)).to_int_trunc(),
+                    self.pos[2].add(dx.mul(s)).add(dz.mul(c)).to_int_trunc(),
+                ]
+            };
             if x < 0 || z < 0 || y <= 0 || x >= w.nx as i32 || z >= w.nz as i32 {
                 continue;
             }

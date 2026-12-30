@@ -3323,7 +3323,7 @@ impl RangeTerrain {
     /// derived from stationary placements. Mobile rosters do not generate terrain.
     #[cfg(test)]
     fn changed_areas(old: &RangeLayout, next: &RangeLayout) -> Vec<([i32; 2], [i32; 2])> {
-        Self::changed_areas_from(old, next, foundation::Source { fitted: true, first_live: None })
+        Self::changed_areas_from(old, next, foundation::Source::current(true))
     }
 
     fn changed_areas_from(
@@ -3438,8 +3438,11 @@ impl RangeTerrain {
         Self::with_slabs(extended, layout, true)
     }
     fn with_slabs(extended: bool, layout: Option<RangeLayout>, fit_slabs: bool) -> Self {
+        Self::with_foundations(extended, layout, foundation::Source::current(fit_slabs))
+    }
+    fn with_foundations(extended: bool, layout: Option<RangeLayout>, source: foundation::Source) -> Self {
         Self {
-            index: range_index::Index::new(layout.as_ref(), fit_slabs),
+            index: range_index::Index::new(layout.as_ref(), source),
             extended,
             layout,
             tree_cache: None,
@@ -8379,9 +8382,11 @@ impl BlastRange {
         let ml_allied = self.battle.ai.ml_allied.clone();
         let ml_enemy = self.battle.ai.ml_enemy.clone();
         let walking_ml = self.walking_ml_override.clone();
-        let terrain = validator.prepare(&layout).map_err(|e| e.to_string())?;
+        let mut terrain = validator.prepare(&layout).map_err(|e| e.to_string())?;
+        let root_grids = std::mem::take(&mut terrain.index.root_grids);
         let foundation_source = foundation::Source {
             fitted: terrain.index.fitted_slabs,
+            sole: !root_grids.is_empty(),
             first_live: None,
         };
         completed("validate");
@@ -8407,6 +8412,7 @@ impl BlastRange {
                 world,
                 self.replica_mode,
                 foundation_source,
+                root_grids,
                 SceneInit::Layout,
                 &mut completed,
             )?;
@@ -8435,6 +8441,7 @@ impl BlastRange {
             world,
             self.replica_mode,
             foundation_source,
+            root_grids,
             SceneInit::Layout,
             &mut completed,
         )?;
@@ -8470,20 +8477,23 @@ impl BlastRange {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
         let mut foundation_source = match init {
             SceneInit::Restore(source) => source,
-            _ => foundation::Source { fitted: true, first_live: None },
+            _ => foundation::Source::current(true),
         };
-        let terrain = match &layout {
+        let mut terrain = match &layout {
             Some(map) => placement::Validator::default()
                 .prepare_source(map, foundation_source)
                 .map_err(|e| e.to_string())?,
             None => RangeTerrain::new(extended, None),
         };
+        let root_grids = std::mem::take(&mut terrain.index.root_grids);
+        let sole = !root_grids.is_empty();
         if matches!(init, SceneInit::Restore(_))
-            && terrain.index.fitted_slabs != foundation_source.fitted
+            && (terrain.index.fitted_slabs != foundation_source.fitted || sole != foundation_source.sole)
         {
             return Err("unexpected FND1 for the restored terrain".into());
         }
         foundation_source.fitted = terrain.index.fitted_slabs;
+        foundation_source.sole = sole;
         completed("validate");
         let terrain = terrain.with_tree_cache(size);
         completed("trees");
@@ -8502,6 +8512,7 @@ impl BlastRange {
             world,
             false,
             foundation_source,
+            root_grids,
             init,
             completed,
         )
@@ -8521,6 +8532,7 @@ impl BlastRange {
             world,
             false,
             foundation::Source::default(),
+            Default::default(),
             SceneInit::Layout,
             &mut |_| {},
         ).expect("generated walking arenas have no authored trains or ready state")
@@ -8534,6 +8546,7 @@ impl BlastRange {
         world: World,
         replica: bool,
         foundation_source: foundation::Source,
+        root_grids: foundation::RootGrids,
         init: SceneInit,
         completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
@@ -8594,6 +8607,7 @@ impl BlastRange {
                         if r.linked_parts { stock.link_stock(); }
                         stock
                     };
+                    unit.motion.root_grid = root_grids.get(&i).cloned();
                     let head = i32::from(r.unit_yaw(i)) * fx::angle::FULL / 4;
                     if unit.motion.drive.head != head {
                         unit.motion.drive.head = head;

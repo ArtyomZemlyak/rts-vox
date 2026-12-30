@@ -426,6 +426,9 @@ impl BlastRange {
                 world,
                 true,
                 self.foundation_source,
+                self.units.iter().enumerate().filter_map(|(i, u)| {
+                    u.motion.root_grid.clone().map(|grid| (i, grid))
+                }).collect(),
                 super::SceneInit::Published, // The worker supplies rails, roster and water.
                 &mut |_| {},
             )?

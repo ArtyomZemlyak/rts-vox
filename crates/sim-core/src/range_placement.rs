@@ -436,7 +436,7 @@ impl Validator {
         layout: &RangeLayout,
         fit_slabs: bool,
     ) -> Result<RangeTerrain, Rejection> {
-        self.prepare_source(layout, super::foundation::Source { fitted: fit_slabs, first_live: None })
+        self.prepare_source(layout, super::foundation::Source::current(fit_slabs))
     }
 
     pub(super) fn prepare_source(
@@ -462,7 +462,7 @@ impl Validator {
             ground.units.truncate(first);
             ground.unit_yaws.truncate(first);
         }
-        let terrain = RangeTerrain::with_slabs(true, Some(ground), source.fitted);
+        let terrain = RangeTerrain::with_foundations(true, Some(ground), source);
         let mut units = vec![(self.footprint(layout.gun_kind, false), layout.gun)];
         if layout.battle || layout.gun_point {
             units.clear();

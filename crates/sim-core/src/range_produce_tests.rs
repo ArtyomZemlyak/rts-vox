@@ -1725,7 +1725,7 @@ fn fitted_slabs_validate_the_live_roster_boundary() {
     map.unit_yaws = vec![0, 1, 2];
     map.units[1].kind = RangeUnitKind::TurretT1;
     assert_eq!(Source::default().encode(3), None);
-    let source = Source { fitted: false, first_live: Some(1) };
+    let source = Source { fitted: false, sole: false, first_live: Some(1) };
     assert_eq!(Source::decode(source.encode(3), &map), Some(source));
     // Neither a mobile slot, an empty suffix without a correction, nor
     // a count outside the roster can denote the first live building.

@@ -22,21 +22,23 @@ pub(super) struct Bin {
 pub(super) struct Index {
     pub foundations: Vec<modding::range::RangeBlock>,
     pub fitted_slabs: bool,
+    pub root_grids: super::foundation::RootGrids,
     nx: usize,
     bins: Vec<Bin>,
     empty: Bin,
 }
 impl Index {
-    pub fn new(layout: Option<&RangeLayout>, fit_slabs: bool) -> Self {
+    pub fn new(layout: Option<&RangeLayout>, source: super::foundation::Source) -> Self {
         let size = layout.map_or(modding::range::stock_size(), |r| r.size);
         let nx = (size[0] as usize).div_ceil(TILE);
         let nz = (size[2] as usize).div_ceil(TILE);
-        let (foundations, fitted_slabs) = layout
-            .map(|map| super::foundation::recipe(map, fit_slabs))
+        let (foundations, fitted_slabs, root_grids) = layout
+            .map(|map| super::foundation::recipe_for(map, source))
             .unwrap_or_default();
         let mut out = Self {
             foundations,
             fitted_slabs,
+            root_grids,
             nx,
             bins: vec![Bin::default(); nx * nz],
             empty: Bin::default(),

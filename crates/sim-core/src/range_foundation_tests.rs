@@ -453,7 +453,11 @@ fn bearing_grid(layout: &RangeLayout, id: usize) -> Vec<[i32; 2]> {
 fn bearing_count(terrain: &RangeTerrain, map: &RangeLayout, id: usize) -> usize {
     let y = map.units[id].at[1];
     let t = foundation::tuning();
-    bearing_grid(map, id).into_iter().filter(|&[x, z]| {
+    let grid = terrain.index.root_grids.get(&id).map_or_else(
+        || bearing_grid(map, id),
+        |grid| grid.anchors.iter().map(|a| a.xz).collect(),
+    );
+    grid.into_iter().filter(|&[x, z]| {
         let mut col = vec![0; y as usize];
         terrain.column(x as u32, z as u32, 0, &mut col);
         col.iter().enumerate().all(|(h, &mat)| {
@@ -497,7 +501,7 @@ fn fitted_slabs_only_change_deficient_ordinary_support_grids() {
 }
 
 #[test]
-fn fitted_slabs_follow_body_aliases_without_changing_the_rooted_grid() {
+fn fitted_slabs_follow_body_aliases_independently_of_root_piles() {
     use modding::range_frontier::{living_veins, Faction::*};
     for (a, b) in [(Mycelium, Cybers), (Cybers, Mycelium)] {
         let mut map = living_veins(a, b).unwrap();
@@ -517,6 +521,8 @@ fn fitted_slabs_follow_body_aliases_without_changing_the_rooted_grid() {
             let current = RangeTerrain::new(true, Some(map.clone()));
             assert_eq!(bearing_count(&legacy, &map, 0), if rooted { 9 } else { 1 });
             assert_eq!(bearing_count(&legacy, &map, other), 1);
+            assert_eq!(current.index.root_grids.contains_key(&0), piles);
+            assert!(!current.index.root_grids.contains_key(&other));
             for id in [0, other] {
                 assert_eq!(bearing_count(&current, &map, id), 9);
             }
@@ -611,4 +617,150 @@ fn fitted_slabs_protect_the_neighbour_even_when_the_root_is_placed_last() {
     }
     assert_eq!(first.material(357, 14, 320), modding::range::strata::MAT_BEDROCK);
     assert_eq!(first.material(363, 14, 320), foundation::tuning().material);
+}
+
+fn planted(yaw: u8) -> RangeLayout {
+    let mut map = slab_layout(RangeUnitKind::Base, yaw);
+    let mut living = RangeLayout::from_ron(include_str!("../../../data/range-living-veins.ron")).unwrap();
+    map.unit_bodies.insert(0, living.unit_bodies.remove(&0).unwrap());
+    map.units[0].allied = true;
+    map.rooted_colony = true;
+    map.root_piles = true;
+    map.colony = RangeLayout::from_ron(include_str!("../../../data/range-mycelium.ron")).unwrap().colony;
+    map.colony.as_mut().unwrap().root = [250, FLOOR, 320];
+    map
+}
+
+#[test]
+fn rooted_sole_columns_meet_real_cells_at_all_yaws_and_on_both_sides() {
+    let mut map = planted(0);
+    let b = RangeUnit::authored_body(RangeUnitKind::Base, map.unit_body(0).unwrap()).unwrap();
+    let mut unit = RangeUnit::with_body(RangeUnitKind::Base, map.units[0].at, b);
+    let mut previous = None;
+    for yaw in 0..4 {
+        map.unit_yaws[0] = yaw;
+        map.units[0].allied = yaw % 2 == 0;
+        map.colony.as_mut().unwrap().allied = map.units[0].allied;
+        unit.motion.drive.head = i32::from(yaw) * fx::angle::QUARTER;
+        unit.update_pose(unit.motion.drive.head);
+        let terrain = RangeTerrain::new(true, Some(map.clone()));
+        let grid = &terrain.index.root_grids[&0];
+        assert_eq!(bearing_count(&terrain, &map, 0), 9);
+        let mut cells = std::collections::BTreeSet::new();
+        for a in &grid.anchors {
+            assert!(cells.insert(a.cell));
+            assert_eq!(a.layers, 3);
+            let [x, z] = a.xz;
+            assert_eq!(local_in(&unit.body, [x, FLOOR, z], &unit.pose), Some([a.cell[0], 0, a.cell[1]]));
+            assert!(a.attached(FLOOR, &unit.body, &unit.pose));
+        }
+        assert_eq!(cells.len(), 9);
+        if let Some(first) = previous.replace(cells.clone()) {
+            assert_eq!(first, cells);
+        }
+    }
+    // A second instance can share the template without sharing a world point.
+    let mut other = map.units[0].clone();
+    other.at[0] += 160;
+    map.units.push(other);
+    map.unit_body_refs.insert(1, 0);
+    map.unit_yaws.push(0);
+    let (_, _, grids) = foundation::recipe(&map, true);
+    assert_eq!(grids.len(), 2);
+    for (a, b) in grids[&0].anchors.iter().zip(&grids[&1].anchors) {
+        assert_eq!(a.cell, b.cell);
+        assert_ne!(a.xz, b.xz);
+    }
+}
+
+#[test]
+fn rooted_sole_shares_the_damage_threshold_and_never_reselects_after_restore() {
+    let mut scene = BlastRange::with_layout(shell(), planted(3)).unwrap();
+    let grid = scene.units[0].motion.root_grid.clone().unwrap();
+    let holds = |r: &mut BlastRange| {
+        let u = &mut r.units[0];
+        u.motion.hold_foundation(&r.world, &u.body)
+    };
+    let cut = |r: &mut BlastRange, cell: [usize; 3]| {
+        let u = &mut r.units[0];
+        let (old, seg) = (u.removed.len(), u.seg_removed.len());
+        assert!(u.body.remove(cell[0], cell[1], cell[2]));
+        u.removed.push(cell.map(|v| v as u8));
+        u.revision += 1;
+        u.geom_rev += 1;
+        r.matter.annihilate_removed(0, u, old, seg);
+        u.refresh_damage(0);
+    };
+    assert!(holds(&mut scene));
+    let [x, z] = grid.anchors[0].cell;
+    let top = (3..usize::from(scene.units[0].body.vol.ny)).rev()
+        .find(|&y| scene.units[0].body.vol.get(x, y, z)).unwrap();
+    cut(&mut scene, [x, top, z]);
+    // Cut four independent columns in earth. A roof hit must not cost a fifth.
+    for a in &grid.anchors[1..5] {
+        scene.world.queue_dig(a.xz[0] as u32, (FLOOR-2) as u32, a.xz[1] as u32);
+    }
+    scene.world.flush();
+    assert!(holds(&mut scene));
+    // Cut the middle of the still-solid centre toe, leaving its bottom cell.
+    cut(&mut scene, [x, 1, z]);
+    assert!(!holds(&mut scene));
+    let saved = scene.snapshot();
+    let mut copy = BlastRange::restore(scene.config, &saved).unwrap();
+    assert_eq!(saved, copy.snapshot());
+    assert_eq!(copy.units[0].motion.root_grid.as_ref().unwrap(), &grid);
+    assert!(!holds(&mut copy));
+    assert!(copy.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rooted_sole_keeps_both_legacy_recipes_and_the_live_slot_boundary() {
+    use foundation::Source;
+    let mut map = planted(1);
+    for fitted in [false, true] {
+        if fitted {
+            let mut other = map.units[0].clone();
+            other.at = [160, FLOOR, 160];
+            other.kind = RangeUnitKind::TurretT1;
+            map.units.push(other);
+            map.unit_yaws.push(1);
+        }
+        let src = Source { fitted, sole: false, first_live: None };
+        let old = BlastRange::with_saved_layout_for_restore(shell(), map.clone(), src).unwrap();
+        let bytes = old.snapshot();
+        let loaded = BlastRange::restore(old.config, &bytes).unwrap();
+        assert_eq!(bytes, loaded.snapshot());
+        assert_eq!(loaded.foundation_source, src);
+        assert!(loaded.units[0].motion.root_grid.is_none());
+        assert!(!loaded.same_authored_terrain(&map));
+        let at = crate::blast::snapshot_payload_offset(&bytes);
+        if fitted {
+            assert_eq!(&bytes[at..at+6], b"FND1\x02\x80");
+        } else {
+            assert_ne!(&bytes[at..at+4], b"FND1");
+        }
+    }
+    let mut fresh = BlastRange::with_layout(shell(), map).unwrap();
+    let id = fresh.place_sandbox_unit(RangeUnitKind::TurretT1, true, [480, FLOOR, 470], 0).unwrap();
+    assert_eq!(id, 2);
+    let bytes = fresh.snapshot();
+    let at = crate::blast::snapshot_payload_offset(&bytes);
+    assert_eq!(&bytes[at..at+6], b"FND1\x02\xc0");
+    let loaded = BlastRange::restore(fresh.config, &bytes).unwrap();
+    assert_eq!(loaded.snapshot(), bytes);
+    assert!(loaded.units[0].motion.root_grid.is_some());
+    assert!(loaded.units[id].motion.root_grid.is_none());
+    assert_eq!(loaded.world.material(480, (FLOOR-1) as u32, 470), 1);
+    assert_eq!(loaded.foundation_source.first_live, Some(id));
+    let mut map = planted(0);
+    assert_eq!(Source::decode(Some(0x4001), &map).unwrap().encode(1), Some(0x4001));
+    for word in [0x4000, 0x4002, 0xc002, 0xffff] {
+        assert!(Source::decode(Some(word), &map).is_none());
+    }
+    map.root_piles = false;
+    assert!(Source::decode(Some(0x4001), &map).is_none());
+    map.root_piles = true;
+    map.unit_bodies.clear();
+    assert!(Source::decode(Some(0x4001), &map).is_none());
+    assert!(foundation::recipe(&map, true).2.is_empty());
 }
