@@ -113,8 +113,19 @@ pub(super) struct Tip {
     pub error: i16,
 }
 
+#[path = "range_mycelium_graft.rs"]
+mod graft;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Graft {
+    pub base: Id,
+    pub tip: Id,
+    pub end: Id,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Field {
+    pub graft: Option<Graft>,
     pub reach: u32,
     pub tuning: Growth,
     pub legacy: bool,
@@ -148,6 +159,7 @@ impl Field {
         }
         Self {
             reach,
+            graft: None,
             tuning,
             legacy: false,
             leaders,
@@ -327,6 +339,7 @@ impl Network {
         }
         for id in std::iter::once(0)
             .chain(f.tips().map(|t| t.id))
+            .chain(f.graft.map(|g| g.tip))
             .chain(self.routes.iter().map(|r| r.tip))
         {
             let n = &self.nodes[id as usize];
@@ -354,6 +367,13 @@ impl Network {
         let keep = |t: &Tip| self.nodes[t.id as usize].connected;
         f.leaders.retain(keep);
         f.laterals.retain(keep);
+        if let Some(g) = f.graft {
+            if g.valid(&self.nodes, f.tuning) {
+                self.nodes[g.tip as usize].front = true;
+            } else {
+                f.graft = None;
+            }
+        }
         for t in f.tips() {
             self.nodes[t.id as usize].front = true;
         }
@@ -422,6 +442,18 @@ impl Network {
             return;
         };
         f.begin_growth();
+        // A discretionary connection must never pin the last vacancy or
+        // compete with a stranded packet. Its existing cells remain real.
+        if f.graft.is_some()
+            && (free == 0
+                || self
+                    .packets
+                    .iter()
+                    .any(|p| !self.nodes[p.id as usize].connected))
+        {
+            f.graft = None;
+        }
+        let graft = f.graft;
         let timeout = f.tuning.idle_ticks;
         let reserve = (cap * usize::from(f.tuning.renewal_percent) / 100)
             .max((self.cfg.growth_budget as usize).min(cap / 4));
@@ -442,6 +474,7 @@ impl Network {
             .chain(self.pending.map(|p| p.id))
             .chain(self.packets.iter().map(|p| p.id))
             .chain(anchors.iter().copied())
+            .chain(graft.into_iter().flat_map(|g| [g.base, g.tip, g.end]))
             .chain(goals.iter().filter_map(|&p| self.collector(p)))
             .chain(
                 self.nodes
@@ -767,6 +800,16 @@ impl Network {
                 f.laterals.remove(i);
             }
             f.lateral(id, bearing, 1);
+            if mature
+                && !self.nodes[id as usize].scout
+                && self.nodes[id as usize].strength >= self.cfg.reinforcement
+            {
+                // A supplied bud can sustain a second successive fork.
+                // Its first fork and the per-tick growth budget are unchanged.
+                if let Some(t) = f.laterals.back_mut() {
+                    t.span = (t.span + g.frond * 2 / 3).min(2 * g.frond);
+                }
+            }
         }
     }
 
@@ -856,6 +899,7 @@ impl Network {
         // A larger scene budget should buy ramification, not a faster
         // straight advance. Avoid lending unused bud slots to leaders.
         let stride = u32::from(f.tuning.side_stride);
+        let weaving = mature || f.graft.is_some();
         self.bud(limit, mature);
         let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         let leading = if broad {
@@ -864,8 +908,13 @@ impl Network {
             self.cfg.growth_budget
         };
         let mut leads = 0;
-        let mut inserted = false;
-        for _ in 0..budget {
+        let fused = if weaving {
+            self.fuse_bend(ground, slots, budget)
+        } else {
+            0
+        };
+        let mut inserted = fused != 0;
+        for _ in fused..budget {
             if self.nodes.len() >= self.cfg.max_nodes as usize && !slots.available() {
                 break;
             }

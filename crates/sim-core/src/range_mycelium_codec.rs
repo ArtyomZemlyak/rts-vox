@@ -9,6 +9,7 @@ use modding::range_colony::Growth;
 const SURVEYED: u32 = u32::from_le_bytes(*b"MYC1");
 const FORAGING: u32 = u32::from_le_bytes(*b"MYC2");
 const LIVING: u32 = u32::from_le_bytes(*b"MYC3");
+const GRAFTING: u32 = u32::from_le_bytes(*b"MYC4");
 
 fn put(b: &mut Blob, p: Cell) {
     for a in p {
@@ -37,7 +38,9 @@ fn count(s: &mut Scan<'_>, limit: usize) -> Option<usize> {
 impl Network {
     pub fn save(&self, b: &mut Blob) {
         b.u32(if let Some(f) = &self.field {
-            if f.legacy {
+            if f.graft.is_some() {
+                GRAFTING
+            } else if f.legacy {
                 FORAGING
             } else {
                 LIVING
@@ -151,13 +154,18 @@ impl Network {
                     }
                 }
             }
+            if let Some(graft) = f.graft {
+                b.u32(graft.base);
+                b.u32(graft.tip);
+                b.u32(graft.end);
+            }
         }
     }
 
     pub fn load(s: &mut Scan<'_>) -> Option<Self> {
         let version = s.u32();
         let exploring = match version {
-            LIVING | FORAGING => true,
+            LIVING | FORAGING | GRAFTING => true,
             SURVEYED => false,
             _ => return None,
         };
@@ -342,7 +350,7 @@ impl Network {
                 side_stride: s.u16(),
                 ..Growth::stock()
             };
-            if version == LIVING {
+            if version != FORAGING {
                 tuning.bend = s.u16();
                 tuning.bud_ticks = s.u16();
                 tuning.renewal_percent = s.u16();
@@ -374,8 +382,12 @@ impl Network {
                         span: s.u16(),
                         fork: s.u16(),
                         depth: s.u8(),
-                        phase: if version == LIVING { s.u16() } else { 0 },
-                        error: if version == LIVING { s.u16() as i16 } else { 0 },
+                        phase: if version != FORAGING { s.u16() } else { 0 },
+                        error: if version != FORAGING {
+                            s.u16() as i16
+                        } else {
+                            0
+                        },
                     };
                     if t.error.unsigned_abs() > 64
                         || t.bearing >= BEARINGS
@@ -391,6 +403,18 @@ impl Network {
                     fronts.insert(t.id);
                     q.push_back(t);
                 }
+            }
+            if version == GRAFTING {
+                let graft = field::Graft {
+                    base: s.u32(),
+                    tip: s.u32(),
+                    end: s.u32(),
+                };
+                if !graft.valid(&net.nodes, tuning) {
+                    return None;
+                }
+                fronts.insert(graft.tip);
+                f.graft = Some(graft);
             }
             let bounds = field::Sensor {
                 at: net.root(),

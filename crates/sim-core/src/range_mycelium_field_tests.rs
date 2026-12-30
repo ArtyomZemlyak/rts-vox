@@ -542,8 +542,169 @@ fn mycelium_paid_trunk_can_bud_even_when_every_side_slot_is_busy() {
     assert_eq!(f.laterals.len(), field::LEADERS);
     let bud = f.laterals.back().unwrap();
     assert_eq!(bud.age, 0);
+    assert!(bud.span >= f.tuning.frond && bud.span <= 2 * f.tuning.frond);
     assert!(bud.id > tips[1] && bud.id < tips[2]);
     assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
     n.restore_tips();
+    restore(&n);
+}
+
+// A right-angle detour on real support, with a packet at the upstream end.
+// No discovered goals are supplied to the network.
+fn elbow(w: &World) -> Network {
+    let mut n = network();
+    n.cfg.growth_budget = 32;
+    let ground = Surface::new(w, None, &n);
+    let arm = i32::from(n.field.as_ref().unwrap().tuning.fork_interval);
+    for k in 1..=arm * 2 {
+        let p = [ROOT[0] + arm.min(k), ROOT[1], ROOT[2] + (k - arm).max(0)];
+        n.append(ground, p, n.nodes.len() as Id);
+    }
+    n.packets.push_back(Packet {
+        id: (n.nodes.len() - 1) as Id,
+        material: 17,
+        amount: 420,
+    });
+    n
+}
+
+#[test]
+fn mycelium_fusion_uses_real_adjacent_nodes_and_does_not_move_cargo() {
+    let w = world(&[]);
+    let mut n = elbow(&w);
+    let ground = Surface::new(&w, None, &n);
+    let mut slots = Vacancies::for_pass(&n);
+    let old = n.nodes.len();
+    let id = n.packets[0].id as usize;
+    let before = n.field.as_ref().unwrap().costs[id];
+    let cargo = n.cargo().next();
+    let mut used = 0;
+    loop {
+        assert_eq!(n.fuse_bend(ground, &mut slots, n.cfg.growth_budget), 1);
+        used += 1;
+        n.turn += 1;
+        n.restore_tips();
+        assert_eq!(n.nodes.len(), old + used);
+        assert_eq!(n.cargo().next(), cargo);
+        if n.field.as_ref().unwrap().graft.is_none() {
+            break;
+        }
+        assert!(used < old);
+        assert_eq!(&saved(&n)[..4], b"MYC4");
+        if used == 1 {
+            let mut broken = n.clone();
+            broken.field.as_mut().unwrap().graft.as_mut().unwrap().tip = Id::MAX;
+            assert!(Network::load(&mut Scan::new(&saved(&broken))).is_none());
+        }
+        n = restore(&n);
+    }
+    assert!(used > 1);
+    assert_eq!(&saved(&n)[..4], b"MYC3");
+    assert!(n.field.as_ref().unwrap().costs[id] < before);
+    assert!(n.nodes[old..].iter().all(|q| {
+        q.scout
+            && q.connected
+            && q.strength == 1
+            && adjacent(q.at, n.nodes[q.parent.unwrap() as usize].at)
+    }));
+    let mut twin = restore(&n);
+    n.transfer();
+    twin.transfer();
+    assert_eq!(n, twin);
+    assert!(n.nodes[old..].iter().any(|q| q.flow && !q.scout));
+    assert_eq!(n.delivery(), None);
+    for _ in 0..n.nodes.len() {
+        if n.delivery().is_some() {
+            break;
+        }
+        n.transfer();
+    }
+    assert_eq!(n.delivery(), Some((17, 420)));
+    assert!(n.accept(420));
+    assert!(!n.accept(420));
+}
+
+#[test]
+fn mycelium_fusion_rejects_flooding_pending_edits_and_unpaid_bends() {
+    let mut w = world(&[]);
+    let mut n = elbow(&w);
+    let slots = |n: &Network| Vacancies::for_pass(n);
+    let check = |n: &mut Network, w: &World, water: Option<&Water>, budget: u32| {
+        let before = saved(n);
+        let ground = Surface::new(w, water, n);
+        let mut free = slots(n);
+        assert_eq!(n.fuse_bend(ground, &mut free, budget), 0);
+        assert_eq!(saved(n), before);
+    };
+    check(&mut n, &w, None, 1);
+    let mut water = Water::new();
+    let [x, y, z] = ROOT.map(|v| v as u32);
+    assert!(water.edit_volume([x + 2, y, z + 2], true));
+    check(&mut n, &w, Some(&water), 32);
+    let packet = n.packets.pop_back().unwrap();
+    check(&mut n, &w, None, 32);
+    n.packets.push_back(packet);
+    w.queue_edit(Edit::dig_if(x + 2, y - 1, z + 2, 2));
+    check(&mut n, &w, None, 32);
+    w.flush();
+    check(&mut n, &w, None, 32);
+}
+
+#[test]
+fn mycelium_fusion_skips_blocked_favourite_and_cancels_a_cut_prefix() {
+    let w = world(&[]);
+    let mut n = elbow(&w);
+    let ground = Surface::new(&w, None, &n);
+    let good = n.packets[0].id;
+    let arm = i32::from(n.field.as_ref().unwrap().tuning.fork_interval);
+    for k in 1..=2 * arm {
+        let p = [ROOT[0] - arm.min(k), ROOT[1], ROOT[2] - (k - arm).max(0)];
+        n.append(ground, p, n.nodes.len() as Id);
+    }
+    // The first detour also wins the spatial tie. It is underwater.
+    n.packets.push_front(Packet {
+        id: (n.nodes.len() - 1) as Id,
+        material: 17,
+        amount: 420,
+    });
+    let mut water = Water::new();
+    let [x, y, z] = ROOT.map(|v| v as u32);
+    assert!(water.edit_volume([x - 2, y, z - 2], true));
+    let ground = Surface::new(&w, Some(&water), &n);
+    let mut slots = Vacancies::for_pass(&n);
+    assert_eq!(n.fuse_bend(ground, &mut slots, 32), 1);
+    n.restore_tips();
+    let graft = n.field.as_ref().unwrap().graft.unwrap();
+    assert_eq!(graft.end, good);
+    let cut = n.nodes[graft.tip as usize].at;
+    assert_eq!(n.fuse_bend(ground, &mut slots, 32), 1);
+    assert!(n.cut(cut));
+    assert!(n.field.as_ref().unwrap().graft.is_none());
+    assert_eq!(n.cargo().map(|p| p.2).sum::<u64>(), 840);
+    assert!(n.cut(ROOT));
+    assert_eq!(n.fuse_bend(ground, &mut slots, 32), 0);
+    assert_eq!(n.take_stranded().unwrap().2, 420);
+    assert_eq!(n.take_stranded().unwrap().2, 420);
+    assert!(n.take_stranded().is_none());
+}
+
+#[test]
+fn mycelium_fusion_yields_the_last_slot_to_transport() {
+    let w = world(&[]);
+    let mut n = elbow(&w);
+    n.cfg.max_nodes = n.nodes.len() as u32 + 1;
+    let ground = Surface::new(&w, None, &n);
+    let mut slots = Vacancies::for_pass(&n);
+    assert_eq!(n.fuse_bend(ground, &mut slots, 32), 1);
+    n.restore_tips();
+    let graft = n.field.as_ref().unwrap().graft.unwrap();
+    assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+    n.retire(&[], &[]);
+    n.restore_tips();
+    assert!(n.field.as_ref().unwrap().graft.is_none());
+    assert!(!n.nodes[graft.tip as usize].live);
+    assert!(n.nodes[graft.end as usize].connected);
+    assert_eq!(n.cargo().next().unwrap().2, 420);
+    assert!(Vacancies::for_pass(&n).available());
     restore(&n);
 }
