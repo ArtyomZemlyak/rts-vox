@@ -288,9 +288,19 @@ impl Tree {
         // Keep the external forest at twelve vertices / six faces. Trade one
         // vertical plane for a folded pair of branches. A pair of crossed
         // uprights needs a little more span to preserve low-angle coverage.
-        let exterior = matches!(site, CrownSite::Exterior(..));
+        let outside = matches!(site, CrownSite::Exterior(..));
+        // A/B at fixed placement, coverage and camera on optimized dev clients.
+        static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let reference = cfg!(debug_assertions) && outside && *REFERENCE.get_or_init(|| {
+            let old = std::env::var("RTS_VOX_UPRIGHT_REFERENCE").as_deref() == Ok("1");
+            println!("FOREST_REFERENCE upright={old}");
+            old
+        });
+        let exterior = outside && !reference;
         let n = if exterior { 2 } else { 3 };
-        let width = if let CrownSite::Exterior(surface, _) = site {
+        let width = if reference {
+            width
+        } else if let CrownSite::Exterior(surface, _) = site {
             // Constrain the whole envelope, including an off-centre atlas
             // pivot, to remain outside the playable rectangle at rest.
             let bounds = Vec2::from_array(surface.size.map(|d| d as f32));
@@ -321,6 +331,9 @@ impl Tree {
             add(1., 0.);
             add(0., 0.);
             geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
+        }
+        if reference {
+            return;
         }
         // At map scale the three upright silhouettes converge to lines
         // above the tree. Fold an irregular patch of the same needles
