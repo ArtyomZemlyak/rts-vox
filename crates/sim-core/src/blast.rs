@@ -7694,6 +7694,7 @@ pub struct BlastRange {
     pub battle: battle::Battle,
     expedition: Option<expedition::Progress>,
     frontier: Option<frontier::Progress>,
+    industry_work: Vec<frontier::IndustryWork>,
     replication: replication::Replication,
     colony: Option<Box<colony::Colony>>,
     colony_view: Option<std::sync::Arc<colony::ColonyView>>,
@@ -8646,6 +8647,7 @@ impl BlastRange {
             material_defaults: material_tuning::defaults(&matter.economy.mats),
             frontier: layout.as_ref().and_then(|l| l.frontier).map(|_| frontier::Progress::default()),
             replication: replication::Replication::default(),
+            industry_work: Vec::new(),
             expedition: layout.as_ref().and_then(|l| l.expedition.as_ref()).map(|_| expedition::Progress::default()),
             colony: None,
             colony_view: None,
@@ -10160,7 +10162,13 @@ impl BlastRange {
         bytes: &[u8],
         limits: SnapshotLimits,
     ) -> Result<Self, SnapshotDecodeError> {
-        Self::restore_bounded_observed(config, bytes, limits, |_, _, _| {})
+        Self::restore_bounded_observed(config, bytes, limits, false, |_, _, _| {})
+    }
+
+    /// Restore for an explicitly serial replay or gameplay receipt. Retain
+    /// the normal decoder limits without briefly allocating a navigation pool.
+    pub fn restore_serial(config: ExplosionConfig, bytes: &[u8]) -> Option<Self> {
+        Self::restore_bounded_observed(config, bytes, SnapshotLimits::DEFAULT, true, |_, _, _| {}).ok()
     }
     /// Pure decoder progress for diagnostics. Offset and optional unit index
     /// describe the last entered section if the snapshot is refused. Observing
@@ -10170,13 +10178,14 @@ impl BlastRange {
         bytes: &[u8],
         observe: impl FnMut(&'static str, usize, Option<usize>),
     ) -> Option<Self> {
-        Self::restore_bounded_observed(config, bytes, SnapshotLimits::DEFAULT, observe).ok()
+        Self::restore_bounded_observed(config, bytes, SnapshotLimits::DEFAULT, false, observe).ok()
     }
 
     fn restore_bounded_observed(
         config: ExplosionConfig,
         bytes: &[u8],
         limits: SnapshotLimits,
+        serial: bool,
         observe: impl FnMut(&'static str, usize, Option<usize>),
     ) -> Result<Self, SnapshotDecodeError> {
         if bytes.len() > limits.encoded_bytes {
@@ -10186,10 +10195,17 @@ impl BlastRange {
             });
         }
         let mut error = SnapshotDecodeError::InvalidSnapshot;
-        Self::restore_inner(config, bytes, observe, |size| {
+        let mut r = Self::restore_inner(config, bytes, observe, |size| {
             limits.check_world(size).map_err(|why| error = why).ok()
         })
-        .ok_or(error)
+        .ok_or(error)?;
+        if serial {
+            r.set_physics_workers(1);
+            r.set_navigation_workers(1);
+        } else if r.battle_mode() && r.units.len() >= 16 {
+            r.set_navigation_workers(default_navigation_workers(r.units.len()));
+        }
+        Ok(r)
     }
 
     fn restore_inner(
@@ -11498,9 +11514,6 @@ impl BlastRange {
         r.restore_expedition(saved_expedition)?;
         r.restore_colony(saved_colony)?;
         r.restore_frontier(saved_frontier)?;
-        if r.battle_mode() && r.units.len() >= 16 {
-            r.set_navigation_workers(default_navigation_workers(r.units.len()));
-        }
         Some(r)
     }
 
@@ -14134,6 +14147,9 @@ impl BlastRange {
         self.world.flush();
         self.world.max_edits_per_tick = normal_edit_budget;
         self.heat.record_confirmed_burnouts(self.world.completed());
+        if !self.industry_work.is_empty() {
+            self.industry_work.retain(|w| (self.tick + 1).wrapping_sub(w.tick) < 8);
+        }
         self.credit_digs();
         self.credit_lab_edits();
         self.credit_rail_borer_digs();

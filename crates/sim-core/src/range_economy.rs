@@ -1909,6 +1909,9 @@ impl BlastRange {
                     .min(u128::from(raw)) as u64;
                 let delivered = e.ledger.refine(e.ground,store,fits,num,den);
                 self.replication.credit(side,delivered);
+                super::frontier::record_work(&mut self.industry_work, super::frontier::IndustryWork {
+                    tick: self.tick + 1, station: slot, edge: Some([edit.x as i32, edit.y as i32, edit.z as i32]), amount: fits,
+                });
                 let cap = m.data.regions_config().dock_energy_reserve_cap;
                 m.regions.credit_dock_energy(r.slot,fits,power,cap);
                 fits

@@ -2,8 +2,40 @@
 //! extraction records, never a container or a source of spendable matter.
 use super::{battle::Phase, replication::Replication, BlastRange, RangeUnitKind};
 use fx::blob::{Blob, Scan};
+use modding::range::strata::{MAT_ORE_ENERGY, MAT_ORE_FERRITE, MAT_ORE_RICH};
 use modding::range_frontier::{Contest, Faction};
-use modding::range_strata::{MAT_ORE_ENERGY, MAT_ORE_FERRITE, MAT_ORE_RICH};
+
+/// Confirmed work for the presentation layer. A station emits at most one
+/// event per completed tick. Surface points are actual debited voxel cells.
+/// This bounded history has no authority and never feeds back into gameplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndustryWork {
+    pub tick: u32,
+    pub station: usize,
+    pub edge: Option<[i32; 3]>,
+    pub amount: u64,
+}
+
+pub(super) fn record_work(history: &mut Vec<IndustryWork>, event: IndustryWork) {
+    if event.amount == 0 {
+        return;
+    }
+    let mut count = 0;
+    for hit in history
+        .iter_mut()
+        .rev()
+        .take_while(|h| h.tick == event.tick)
+    {
+        if hit.station == event.station {
+            hit.amount = hit.amount.saturating_add(event.amount);
+            return;
+        }
+        count += 1;
+    }
+    if count < 64 {
+        history.push(event);
+    }
+}
 
 pub(super) const TAG: u32 = u32::from_le_bytes(*b"FRN1");
 
@@ -121,6 +153,10 @@ impl Progress {
 }
 
 impl BlastRange {
+    pub fn industry_work(&self) -> &[IndustryWork] {
+        &self.industry_work
+    }
+
     pub fn faction(&self, allied: bool) -> Option<Faction> {
         Some(self.layout.as_ref()?.frontier?.faction(allied))
     }
@@ -300,6 +336,15 @@ impl BlastRange {
             let made = self.matter.economy.ledger.generate(haul.store(side), mass);
             // Credit exactly what fit. Total ledger inputs bound this sum.
             p.side_mut(side).fabricated += made;
+            record_work(
+                &mut self.industry_work,
+                IndustryWork {
+                    tick: self.tick + 1,
+                    station: id,
+                    edge: None,
+                    amount: made,
+                },
+            );
         }
         self.frontier = Some(p);
     }

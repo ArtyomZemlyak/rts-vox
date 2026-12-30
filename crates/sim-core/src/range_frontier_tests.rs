@@ -143,7 +143,14 @@ fn frontier_restore_resumes_both_sides_and_rejects_bad_counters() {
     assert!(p.rival.fabricated > 0);
     assert_eq!(a.build_replica().unwrap().frontier(), a.frontier());
     let bytes = a.snapshot();
-    let mut b = BlastRange::restore(a.config, &bytes).expect("mid-match save");
+    let mut b = BlastRange::restore_serial(a.config, &bytes).expect("mid-match save");
+    assert_eq!(b.worker_counts(), [1, 1]);
+    assert!(!a.industry_work().is_empty());
+    assert_eq!(
+        a.build_replica().unwrap().industry_work(),
+        a.industry_work()
+    );
+    assert!(b.industry_work().is_empty());
     b.set_physics_workers(1);
     b.set_navigation_workers(1);
     assert_eq!(a.state_hash(), b.state_hash());
