@@ -10,18 +10,22 @@
 
 // Two pairs of corners per z slice. All axes use the same smooth interpolation
 // at lattice boundaries, even at negative local coordinates.
-fn tissue_hash(p: vec4<f32>) -> vec4<f32> {
-    var a = fract(p * 0.1031);
-    a *= a + vec4(33.33);
-    a *= a + a;
-    return fract(a);
+fn tissue_hash(p: vec4<u32>) -> vec4<f32> {
+    // Keep fine pores distinct even at the far corner of a 1.6 km map.
+    var a = (p ^ (p >> vec4(16u))) * vec4(0x7feb352du);
+    a = (a ^ (a >> vec4(15u))) * vec4(0x846ca68bu);
+    return vec4<f32>((a ^ (a >> vec4(16u))) & vec4(0xffffffu)) * (1. / 16777216.);
 }
 fn tissue_value(p: vec3<f32>) -> f32 {
     let cell = floor(p);
     let f = fract(p);
     let w = f*f*(3.-2.*f);
-    let k = vec4(dot(cell,vec3(1.,59.,131.))) + vec4(0.,1.,59.,60.);
-    let z = mix(tissue_hash(k),tissue_hash(k+vec4(131.)),vec4(w.z));
+    let i = bitcast<vec3<u32>>(vec3<i32>(cell));
+    let xstep = 374761393u;
+    let ystep = 668265263u;
+    let zstep = 2246822519u;
+    let k = vec4(i.x*xstep+i.y*ystep+i.z*zstep) + vec4(0u,xstep,ystep,xstep+ystep);
+    let z = mix(tissue_hash(k),tissue_hash(k+vec4(zstep)),vec4(w.z));
     let x = mix(z.xz,z.yw,vec2(w.x));
     return mix(x.x,x.y,w.y);
 }
