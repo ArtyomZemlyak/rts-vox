@@ -144,7 +144,7 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
         out[i] = x, y, z, nx * r, ny * r, nz * r, u, v, tint
 
 
-def _shoot_point(base, axes, length, bank, droop, rise, width, twist, edge, f):
+def _shoot_point(base, axes, length, bank, droop, rise, width, twist, close, edge, f):
     """A tapering shoulder turns into a spray. The wood follows the midrib."""
     x, h, z = base
     ax, az = axes
@@ -152,11 +152,21 @@ def _shoot_point(base, axes, length, bank, droop, rise, width, twist, edge, f):
     # and bank together, including on shoots with just one quad.
     a = width * length * edge * (0.86 + 0.23 * f + 0.21 * sin(pi * f))
     b = bank + twist * f
-    w = a * cos(b) + length * twist * 0.32 * f * f
+    slope = sin(b)
+    across = cos(b)
+    if close:
+        # Narrow tree instances stretch Y relative to XZ. A steep bank
+        # then projects the two sides of a spray as long vertical strips.
+        # Retain a shoulder across the rib and ease the outer twist.
+        # Both adjustments vanish on the woody centre line (edge zero).
+        tilt = slope * slope
+        across = 0.78 + 0.15 * tilt
+        slope *= 1.04 - 0.32 * f - 0.25 * tilt
+    w = a * across + length * twist * 0.32 * f * f
     r = length * f * (1.0 - 0.18 * droop) - a * twist * 0.24 * f
     return (
         x + ax * r - az * w,
-        h + a * sin(b) + length * (f * rise - droop * f**1.8),
+        h + a * slope + length * (f * rise - droop * f**1.8),
         z + az * r + ax * w,
     )
 
@@ -186,7 +196,7 @@ def _shoots(recipe, arm, lod):
         rise = 0.15 * y + rng.uniform(0.04, 0.19) + 0.19 * (t - 0.50)
         tip = partial(
             _shoot_point, base, axes, length, bank, droop, rise,
-            0.48 if lod == 0 else 0.7, twist,
+            0.48 if lod == 0 else 0.7, twist, lod == 0,
         )
         uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
         color = shade(tint, rng.uniform(0.86, 1.12))
