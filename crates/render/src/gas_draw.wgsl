@@ -4917,11 +4917,16 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
             let clear=smoothstep(15.,mix(1310.,2730.,broad),away);
             let grey=dot(outside,vec3(.2126,.7152,.0722));
             let cool=mix(outside,vec3(grey),.17)*vec3(.79,.845,.92);
-            // Ease only the connecting line as the view spans the shorter side.
+            // Keep a precise local placement guide. At strategic altitude the
+            // line would outline the entire battlefield. Retain only isolated
+            // 100 m ticks, fading the intermediate marks in world space.
             let span_dm=min_footprint*f32(full_dims.y);
-            let overview=smoothstep(.40,.84,span_dm*max(p.survey_grid.x,p.survey_grid.y));
-            let ink=max(edge*(1.-.34*overview),tick)*(.4+.46*broad);
-            outside=mix(outside,cool,clear)+vec3(.032,.184,.284)*ink;
+            let overview=smoothstep(.22,.72,span_dm*max(p.survey_grid.x,p.survey_grid.y));
+            let major=1.-smoothstep(.10,.34,abs(fract(along*.001+.5)-.5));
+            let guide=edge*(1.-overview);
+            let mark=tick*mix(1.,.56*major,overview);
+            let ink=max(guide,mark)*(.4+.46*broad);
+            outside=mix(outside,cool,clear*(1.-.48*overview))+vec3(.032,.184,.284)*ink;
         }
         return TerrainOut(vec4(outside,1.),0u);
     }
@@ -5626,14 +5631,18 @@ fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
         let wide=smoothstep(.42,.93,span*max(p.survey_grid.x,p.survey_grid.y));
         let end=vec2(1.)/p.survey_grid.xy;
         let setback=length(world_pos.xz-clamp(world_pos.xz,vec2(0.),end));
-        let apron=wide*smoothstep(80.,1600.,setback);
-        if apron>0. {
+        if wide>0. && setback>80. {
+            // Depth follows the relief at the perimeter instead of laying
+            // a uniform rectangular band over valley floors and trees.
+            let alpine=smoothstep(530.,1610.,world_pos.y-p.terrain_wrap.w+1.);
+            let basin=noise2_grad(world_pos.xz/1270.+vec2(7.,3.)).x;
+            let reach=mix(2070.,3050.,basin)*(1.-.29*alpine);
+            let apron=wide*smoothstep(80.,reach,setback);
             let up_dir=vec3(0.,1.,0.);
             let sky_fill=surface_irradiance(scene_sky,up_dir,eval_sky_sh(up_dir));
             let sun_fill=surface_sun(scene_sky,world_pos,sun)*max(0.,sun.y)*cloud_light(world_pos);
-            let alpine=smoothstep(530.,1610.,world_pos.y-p.terrain_wrap.w+1.);
             let slope_light=vec3(.096,.099,.109)*(sky_fill+.52*sun_fill);
-            bg=vec4(mix(bg.rgb,slope_light,(.18+.27*alpine)*apron),bg.a);
+            bg=vec4(mix(bg.rgb,slope_light,(.105+.345*alpine)*apron),bg.a);
         }
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
