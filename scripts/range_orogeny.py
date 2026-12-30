@@ -165,7 +165,7 @@ def _divide(h, prior, pitch, gate, *, coordinates=None, links=None, walls=None):
         old[:] = np.where(np.maximum(old,mass)>0., np.maximum(old,mass), np.minimum(old,mass))
 
 
-def _massifs(h, shift, links, pitch, z, x):
+def _massifs(h, shift, links, pitch, z, x, *, rugged=True):
     """Carve supported summit pairs into a shared, tilted rock formation.
 
     A mapped high pass supplies strike, length, relief and the weaker end
@@ -226,6 +226,16 @@ def _massifs(h, shift, links, pitch, z, x):
                   high-.16*relief,high-.08*relief,high+.048*relief,
                   high-.18*relief,high-2.1*relief]
         offset = [.0,-.071,.013,.037,.014,-.04,-.053,.051,.064,-.017,-.09]
+        if rugged:
+            # The lower cornice fails along the high side of the pass.
+            # A shallow pass leaves a slanted spur and a short, sharp
+            # scarp. In deeper saddles the spur has less underlying rock.
+            tilt = (1.-burial)*(.38+.47*contrast)
+            knots[1:5] = [-.32,-.08,.17*saddle,.71*saddle]
+            levels[1:6] = [low-1.63*relief,low-.85*relief,
+                           low+(.07+.62*tilt)*relief,low-(.77+.16*tilt)*relief,
+                           trough-.85*tilt*relief]
+            offset[1:5] = [-.14,-.036,.058,-.079]
         ridge = np.interp(t,knots,levels).astype('f')
         across = cross-length*np.interp(t,knots,offset).astype('f')*(.65+.47*contrast)
         depth_face = np.abs(across)
@@ -358,14 +368,81 @@ def _spurs(h, wall, foot, pitch, gate):
     return (cap-h)*hold*_ramp(5400.,4150.,h)
 
 
-def _shape(h, pitch, z, x, gate):
+def _gorges(rock, pitch, gate):
+    """Open unequal shoulders above entrenched notches, before routing runoff."""
+    cut = np.zeros_like(rock)
+    if pitch > 180. or not gate.any():
+        return cut
+    # Relative depth selects a gorge even along an open mountain flank.
+    # Compare the local floor with its enclosing drainage basin.
+    local = gaussian_filter(rock,141./pitch)
+    relief = gaussian_filter(rock,761./pitch)-local
+    radius = max(3,round(516./pitch))
+    candidates = ((relief > 241.) & (gate>.27) & (rock>820.) & (rock<3440.)
+                  & (relief == maximum_filter(relief,2*radius+1)))
+    if not candidates.any():
+        return cut
+    gz,gx = np.gradient(local,pitch)
+    for j,i in zip(*np.nonzero(candidates)):
+        if not candidates[j,i]:
+            continue
+        z0,x0 = max(0,j-radius),max(0,i-radius)
+        sample = np.s_[z0:j+radius+1,x0:i+radius+1]
+        candidates[sample] = False
+        # The dominant gradient direction crosses opposite walls. Its
+        # perpendicular follows the slot. Reject bowls and one-sided banks.
+        a,b = gz[sample],gx[sample]
+        xx,zz,zx = (b*b).sum(),(a*a).sum(),(a*b).sum()
+        angle = .5*np.arctan2(2.*zx,xx-zz)
+        v,u = -np.cos(angle),np.sin(angle)
+        coherence = np.hypot(xx-zz,2.*zx)/max(1.,xx+zz)
+        depth = float(relief[j,i])
+        span = np.clip(690.+.88*depth,940.,1730.)
+        run = span/pitch
+        def pair(v,u):
+            dz,dx = .42*run*v,.42*run*u
+            return map_coordinates(local,([j+dz,j-dz],[i+dx,i-dx]),order=1,mode='nearest')
+        front,back = pair(v,u)
+        if front>back:
+            v,u = -v,-u
+        left,right = pair(u,-v)
+        contrast = min(left,right)-local[j,i]
+        strength = (_ramp(.17,.52,coherence)*_ramp(131.,419.,contrast)
+                    *_ramp(241.,673.,depth)*_ramp(3440.,2470.,rock[j,i]))
+        if strength<.04:
+            continue
+        # A canted bed fails on the weak side. An axial bend below the
+        # lip exposes a second, narrower tread on the buttressed side.
+        sign = 1. if left<right else -1.
+        bias = _ramp(.04,.93,abs(left-right)/depth)
+        cells = int(np.ceil(1.8*run))
+        z0,x0 = max(0,j-cells),max(0,i-cells)
+        roi = np.s_[z0:j+cells+1,x0:i+cells+1]
+        z,x = np.ogrid[z0:min(j+cells+1,rock.shape[0]),x0:min(i+cells+1,rock.shape[1])]
+        z,x = (z-j).astype('f')*pitch,(x-i).astype('f')*pitch
+        down = z*v+x*u
+        cross = sign*(z*u-x*v)
+        runout = np.clip(down,-.35*span,.96*span)
+        edge = cross-(.18+.23*bias)*runout+.51*np.maximum(0.,runout-.39*span)
+        seat = local[j,i]-.12*depth-.34*down+1.6*np.maximum(0.,-down-.17*span)
+        weak = .63*edge+2.03*np.clip(edge-.19*span-.21*down,0.,.17*span)
+        strong = -2.49*edge-2.14*np.clip(-edge-.19*span+.18*down,0.,.20*span)
+        plane = seat+np.maximum(weak,strong)
+        weight = (_ramp(-.83,-.33,down/span)*_ramp(1.41,.69,down/span)
+                  *_ramp(.91,.54,abs(cross)/span)*strength)
+        erosion = np.clip(rock[roi]-plane,0.,min(734.,.76*depth))
+        cut[roi] = np.maximum(cut[roi],erosion*weight)
+    return gaussian_filter(cut,76./pitch)*gate
+
+
+def _shape(h, pitch, z, x, gate, *, rugged=True):
     shift = np.zeros_like(h)
     if not gate.any():
         return shift
     links,walls = [],[]
     _divide(h,shift,pitch,gate,coordinates=(z,x),links=links,walls=walls)
     original = shift.copy()
-    used = _massifs(h,shift,links,pitch,z,x)
+    used = _massifs(h,shift,links,pitch,z,x,rugged=rugged)
     _headwalls(h,shift,walls,pitch,z,x)
     if links or walls:
         # Filter the displacement only. Exposed structural edges in the
@@ -407,14 +484,22 @@ def _shape(h, pitch, z, x, gate):
     weather = weather*(1.-bench_low)+.625*low*bench_low
     spur = _spurs(h,wall,foot,pitch,gate)
     shift += (weather*_ramp(435.,0.,abs(spur)) + spur)*_ramp(570.,65.,shift)
-    return (np.clip(shift,-.27*np.maximum(0.,h),.31*np.maximum(0.,h))*gate).astype('f')
+    shift = (np.clip(shift,-.27*np.maximum(0.,h),.31*np.maximum(0.,h))*gate).astype('f')
+    if rugged:
+        floor = -.27*np.maximum(0.,h)*gate
+        shift = np.maximum(floor,shift-_gorges(h+shift,pitch,gate))
+    return shift
 
 
 # Minimum descent per grid hop, sufficient for 5% on a diagonal.
 _FALL = .071
 
 
-def _catchments(rock, pitch, gate, room=None):
+def _bed_budget(rock, gate, foothills):
+    return np.minimum(171.,(.17 if foothills else .080)*rock)*gate
+
+
+def _catchments(rock, pitch, gate, room=None, *, upper=None):
     """Trace a few connected headwaters to low outlets on the final divide.
 
     Work backwards from the toes. The least permitted elevation for a
@@ -431,6 +516,14 @@ def _catchments(rock, pitch, gate, room=None):
         return
     toe = np.clip(.24*high,915.,1460.)
     head = min(3610.,max(toe+1030.,.61*high))
+    foothills = upper is not None
+    if foothills:
+        # A lower valley can sit behind a broad shoulder. Follow the
+        # actual pass to a second outlet above the protected base belt.
+        toe = 790.
+        head = 1610.
+        work &= rock < 2610.
+        work &= ~upper
     active = work & (rock>toe)
     active[[0,-1],:] = False
     active[:,[0,-1]] = False
@@ -452,7 +545,7 @@ def _catchments(rock, pitch, gate, room=None):
     nx = rock.shape[1]
     level = rock.ravel().tolist()
     free = bytearray(active.tobytes())
-    budget = np.minimum(171.,.080*rock)*gate
+    budget = _bed_budget(rock,gate,foothills)
     if room is not None:
         budget = np.minimum(budget,room)
     allowance = budget.ravel().tolist()
@@ -485,9 +578,12 @@ def _catchments(rock, pitch, gate, room=None):
         if q not in branch or area[k]>area[branch[q]]:
             branch[q] = k
 
+    if foothills:
+        radius = max(1,round(308./pitch))
+        overlap = maximum_filter(upper,2*radius+1)
     used = []
     for k in sorted(roots,key=lambda k:-area[k]):
-        if area[k]<455000.:
+        if area[k] < (243000. if foothills else 455000.):
             break
         nodes = [k]
         while nodes[-1] in branch:
@@ -497,18 +593,39 @@ def _catchments(rock, pitch, gate, room=None):
         if len(nodes)<7 or max(level[q] for q in nodes)<.92*head:
             continue
         path = np.column_stack(np.unravel_index(nodes[::-1],rock.shape))
+        # Below a shared bend retain only the independent reach.
+        # This avoids two parallel trenches in the same narrow slot.
+        if foothills:
+            common = np.flatnonzero(overlap[tuple(path.T)])
+            if common.size:
+                path = path[common[-1]:]
+                if len(path)<7:
+                    continue
         span = np.linalg.norm(path[-1]-path[0])*pitch
         if span<1270.:
             continue
         # Let the larger basin own the shared apron. The number of
         # major troughs depends on their physical separation.
-        if any(np.linalg.norm(path[-1]-q)*pitch<1710. for q in used):
+        spacing = 953. if foothills else 1710.
+        if any(np.linalg.norm(path[-1]-q)*pitch<spacing for q in used):
             continue
         used.append(path[-1])
         yield path,float(area[k])
 
 
-def _troughs(rock,pitch,gate,room=None):
+def _routes(rock, pitch, gate, room, rugged):
+    """Leave the upper bed intact when a lower outlet drains the same valley."""
+    occupied = np.zeros_like(gate,dtype=bool) if rugged else None
+    for path,area in _catchments(rock,pitch,gate,room):
+        if rugged:
+            occupied[tuple(path.T)] = True
+        yield path,area,False
+    if rugged:
+        for path,area in _catchments(rock,pitch,gate,room,upper=occupied):
+            yield path,area,True
+
+
+def _troughs(rock,pitch,gate,room=None,*,rugged=False):
     """Connected headwall, trunk and spreading colluvium on one height grid."""
     from scipy.ndimage import gaussian_filter1d
     cuts = np.zeros_like(rock)
@@ -517,7 +634,7 @@ def _troughs(rock,pitch,gate,room=None):
     axes = []
     if room is None:
         room = .27*np.maximum(rock,0.)*gate
-    for path,area in _catchments(rock,pitch,gate,room):
+    for path,area,lower_belt in _routes(rock,pitch,gate,room,rugged):
         if terrain is None:
             terrain = gaussian_filter(rock,330./pitch)
             gz,gx = np.gradient(terrain,pitch)
@@ -534,13 +651,15 @@ def _troughs(rock,pitch,gate,room=None):
         rows,cols = path.T
         level = rock[rows,cols]
         width = (248.+157.*scale)*(.72+.50*run)
+        if lower_belt:
+            width *= .77
         # Lower the lip of a hanging basin, preserving the divide and
         # the discharge level. A shallow, broad start favours snow retention.
         taper = _ramp(0.,.21,run)*_ramp(1.,.72,run)
         depth = (189.+177.*scale)*taper
         want = np.minimum(.21*level,depth)*gate[rows,cols]
         fall = np.arange(len(path))*_FALL*pitch
-        lower = level-np.maximum(want,np.minimum(171.,.080*level)*gate[rows,cols])
+        lower = level-np.maximum(want,_bed_budget(level,gate[rows,cols],lower_belt))
         lower[-1] = level[-1]
         floor = np.maximum.accumulate((lower+fall)[::-1])[::-1]
         profile = np.maximum(level-want+fall,floor)
@@ -660,7 +779,7 @@ def _troughs(rock,pitch,gate,room=None):
 
 
 
-def uplift(height, pitch, side, datum):
+def uplift(height, pitch, side, datum, *, rugged=True):
     """Sculpt the outer highland. Protect the common inner belt and border."""
     if (height.ndim != 2 or min(height.shape)<3 or not np.isfinite(height).all()
             or not np.isfinite([pitch, side, datum]).all() or pitch <= 0. or side <= 0.):
@@ -672,7 +791,7 @@ def uplift(height, pitch, side, datum):
     reach = np.maximum(abs(z),abs(x))-.5*side
     edge = np.minimum((h.shape[0]-1)*.5*pitch-abs(z),(h.shape[1]-1)*.5*pitch-abs(x))
     gate = _ramp(2700.,4360.,reach)*_ramp(900.,1770.,edge)*_ramp(530.,875.,h)
-    shift = _shape(h,pitch,z,x,gate)
+    shift = _shape(h,pitch,z,x,gate,rugged=rugged)
     room = np.maximum(0.,shift+.27*np.maximum(h,0.)*gate)
-    shift += _troughs(h+shift,pitch,gate,room)
+    shift += _troughs(h+shift,pitch,gate,room,rugged=rugged)
     return np.clip(shift,-.27*np.maximum(h,0.)*gate,.31*np.maximum(h,0.)*gate).astype('f')

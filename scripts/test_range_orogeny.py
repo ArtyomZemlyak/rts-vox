@@ -183,6 +183,60 @@ class Divide(unittest.TestCase):
         rg._divide(deep,np.zeros_like(h),80.,gate,coordinates=(z,x),links=links)
         self.assertEqual(links,[])
 
+    def test_wedge_reshapes_the_weaker_crown_only(self):
+        z,x = (np.indices((117,125),dtype="f")-58)*80.
+        h = (3910.+1540.*np.exp(-((x+1440.)/925.)**2-(z/797.)**2)
+             +1950.*np.exp(-((x-1440.)/905.)**2-(z/997.)**2))
+        gate = np.ones_like(h)
+        prior = rg._shape(h,80.,z,x,gate,rugged=False)
+        wedge = rg._shape(h,80.,z,x,gate,rugged=True)
+        change = wedge-prior
+        self.assertGreater(change[58,43],200.)
+        self.assertLess(change[58,35],-200.)
+        self.assertLess(change[58,53],-200.)
+        np.testing.assert_array_equal(wedge[x>890.],prior[x>890.])
+
+    def test_open_slot_tracks_bank_strength_and_respects_mask(self):
+        z,x = np.indices((86,95),dtype="f")*80.
+        x -= 47*80.
+        z -= 3400.
+        floor = 1270.+.07*z
+        banks = np.minimum(1720.,2.9*abs(x)+.56*x)*np.exp(-(z/1290.)**2)
+        rock = floor+banks
+        gate = np.ones_like(rock)
+        self.assertFalse(rg._gorges(floor,80.,gate).any())
+        self.assertFalse(rg._gorges(floor+.08*banks,80.,gate).any())
+        cut = rg._gorges(rock,80.,gate)
+        self.assertGreater(np.count_nonzero(cut>200.),100)
+        self.assertGreater(cut[:,:47].sum(),1.4*cut[:,48:].sum())
+        reverse = rg._gorges(rock[:,::-1],80.,gate)[:,::-1]
+        np.testing.assert_allclose(reverse,cut,atol=.01)
+        gate[:,:44] = 0.
+        self.assertFalse(rg._gorges(rock,80.,gate)[:,:44].any())
+
+    def test_low_outlet_and_no_parallel_trench_in_a_single_valley(self):
+        z,x = np.indices((86,95),dtype="f")*80.
+        x -= 47*80.
+        for grade,low in ((.14,True),(.39,False)):
+            rock = 610.+grade*z+780.*(1.-np.exp(-(x/720.)**2))
+            gate = np.ones_like(rock)
+            paths = list(rg._routes(rock,80.,gate,None,True))
+            self.assertEqual(len(paths),1)
+            path,area,lower = paths[0]
+            self.assertEqual(lower,low)
+            delta = rg._troughs(rock,80.,gate,rugged=True)
+            self.assertLess(delta.min(),-115.)
+            self.assertGreater(delta.max(),20.)
+            self.assertTrue((delta>=-.27*rock-.001).all())
+            bed = (rock+delta)[tuple(path.T)]
+            self.assertLess(np.diff(bed).max(),-rg._FALL*80.+.002)
+            classic = rg._troughs(rock,80.,gate,rugged=False)
+            if low:
+                self.assertFalse(classic.any())
+                self.assertLessEqual(bed[-1],790.)
+            else:
+                np.testing.assert_array_equal(delta,classic)
+
     def test_small_and_rectangular_surveys_protect_the_playing_surface(self):
         for nz,nx in ((40,40),(48,80),(152,204),(204,152)):
             z,x = np.indices((nz,nx),dtype="f")
