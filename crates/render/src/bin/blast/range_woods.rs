@@ -7,6 +7,9 @@ use render::{gas::canopy::CanopyGrid, world_props::instances::{grove_variation, 
 use sim_core::blast::road_contains;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+#[path = "range_woods/whorl.rs"]
+mod whorl;
+
 const TILE: i32 = 448;
 use super::world_bindings::tree_preview::pines;
 #[cfg(test)]
@@ -307,7 +310,8 @@ impl Tree {
         if !matches!(site, CrownSite::Exterior(..)) {
             let j = geo.positions.len() as u32;
             let turn = (seed.rotate_left(13) & 255) as f32 * (std::f32::consts::FRAC_PI_2 / 256.);
-            vertex(geo, Vec3::Y * (0.74 * height), Vec3::Y, 0.74, pivot.x, 0.175);
+            let cap = whorl::for_chart(tile as usize, pivot.x, matches!(site, CrownSite::Scattered(..)));
+            vertex(geo, Vec3::Y * (cap.height * height), Vec3::Y, cap.height, cap.peak.x, cap.peak.y);
             // Adjacent faces share their UV edge. Flip the twig fan and
             // vary its reach so tips follow the gaps of the source tree.
             let whorl = [
@@ -318,9 +322,10 @@ impl Tree {
             ];
             for (k, (t, reach, u, v)) in whorl.into_iter().enumerate() {
                 let (x, z) = (turn + k as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                let (t, reach, uv) = cap.tip(t, reach, u, v);
                 let arm = Vec3::new(x, 0., z) * reach;
-                let local = arm * (0.427 * width) + Vec3::Y * (t * height);
-                vertex(geo, local, Vec3::Y + arm * 0.81, t, pivot.x + u, v);
+                let local = arm * (cap.radius * width) + Vec3::Y * (t * height);
+                vertex(geo, local, Vec3::Y + arm * 0.81, t, uv.x, uv.y);
             }
             for k in 0..4 {
                 geo.indices.extend([j, j + 1 + k, j + 1 + (k + 1) % 4]);

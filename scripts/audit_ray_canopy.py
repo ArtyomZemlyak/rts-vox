@@ -78,6 +78,22 @@ def atlas(file, columns):
     return raw, pixels
 
 
+def whorl_band(raw, tile):
+    # Same 32 x 56 grid and zero-based ranks as range_woods/whorl.rs.
+    samples = []
+    for j in range(56):
+        begin = (tile//4*512+8*j+4)*1024 + tile%4*256
+        samples.extend((j, i) for i in range(32) if raw[begin+8*i+4] >= 108)
+    if len(samples) < 16:
+        return None
+    top = samples[len(samples)//4][0]
+    edge = samples[3*len(samples)//4][0]
+    if edge - top < 8:
+        return None
+    xs = [i for j, i in samples if j == top]
+    return (top+.5)/64, (sum(xs)/len(xs)+.5)/32, (edge+.5)/64
+
+
 def cards(raw):
     for tile in range(8):
         def row(y):
@@ -94,9 +110,17 @@ def cards(raw):
         a, b, c, d = uv(0, 1), uv(1, 1), uv(1, 0), uv(0, 0)
         yield a, b, c
         yield a, c, d
-        fan = [uv(centre+u, v) for u, v in ((.320, .744), (-.290, .709), (.348, .674), (-.283, .744))]
+        band = whorl_band(raw, tile)
+        peak, origin, scale, shift = uv(centre, .175), centre, 1., 0.
+        if band is not None:
+            top, axis, edge = band
+            open_bole = max(0., min(1., (.51-.5*(top+edge))/.12))
+            peak = uv(.25+.5*axis, top-.12*(1.-open_bole))
+            origin, scale, shift = .5, 1.08-.28*open_bole, edge-.72
+        tips = ((.320, .744), (-.290, .709), (.348, .674), (-.283, .744))
+        fan = [uv(origin+u*scale, v+shift) for u, v in tips]
         for i in range(4):
-            yield uv(centre, .175), fan[i], fan[(i+1) % 4]
+            yield peak, fan[i], fan[(i+1) % 4]
 
 
 def taps(side):
