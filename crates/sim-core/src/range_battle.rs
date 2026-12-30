@@ -3945,7 +3945,7 @@ impl BlastRange {
                                     dx.mul(dx).add(dz.mul(dz))
                                 };
                                 let target = if kind == RangeUnitKind::NuclearSilo
-                                    || matches!(eff_order, Order::Pilot { .. })
+                                    || eff_order.point().is_some()
                                 {
                                     None
                                 } else if let Order::Attack(i) = eff_order {
@@ -4218,9 +4218,9 @@ impl BlastRange {
                 (pre.target, pre.target_distance)
             } else {
                 let target = if kind == RangeUnitKind::NuclearSilo
-                    || matches!(a.order, Order::Pilot { .. })
+                    || a.order.point().is_some()
                 {
-                    None // A manual point cannot inherit moving automatic targets.
+                    None // A ground shot and a pilot aim both have explicit coordinates.
                 } else if let Order::Attack(i) = a.order {
                     hostile(i).then_some(i)
                 } else {
@@ -4230,7 +4230,10 @@ impl BlastRange {
                 };
                 (target, target.map(distance))
             };
-            let target_changed = a.target != target;
+            // Old saves may cache the nearest hostile alongside a ground
+            // order. Drop the stale ID without invalidating the FIFO ticket.
+            // Committing a different order already resets the charge.
+            let target_changed = a.target != target && a.order.point().is_none();
             if target_changed {
                 if kind != RangeUnitKind::Spider || a.burst == 0 {
                     a.charge = None;

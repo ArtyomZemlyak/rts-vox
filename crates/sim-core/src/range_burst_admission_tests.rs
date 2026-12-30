@@ -252,6 +252,23 @@ fn a_side_waits_on_its_own_half_and_never_blocks_the_other() {
 }
 
 #[test]
+fn captured_neighbour_cannot_restart_a_manual_ground_salvo() {
+    let mut r = contention();
+    // A saved point order from before the target fix could still contain
+    // the id of the nearest hostile. The explicit point remains authoritative.
+    assert_eq!(r.battle.actors[1].target, Some(2));
+    assert!(r.transfer_colony_control(2, true));
+    assert_eq!(r.battle.actors[1].target, None);
+    assert_eq!(r.battle.actors[1].charge, Some(0));
+    for _ in 0..6 {
+        release_one(&mut r);
+    }
+    assert_eq!(r.battle.fire_gate(1), Some(FireGate::Fired));
+    assert_eq!(r.battle.actors[1].fired, 1);
+    assert_eq!(r.battle.actors[1].order, Order::Ground([600, 20, 336]));
+}
+
+#[test]
 fn captured_rounds_still_occupy_the_shooting_sides_half_of_the_wave_budget() {
     let mut r = contention();
     // All allied slots are full of tank rounds. The tank changes hands,
@@ -259,6 +276,8 @@ fn captured_rounds_still_occupy_the_shooting_sides_half_of_the_wave_budget() {
     assert!(r.transfer_colony_control(0, false));
     assert!(r.battle.rounds.iter().all(|p| p.fired_by_allied(&r)));
     orders(&mut r);
+    assert_eq!(r.battle.actors[1].target, None);
+    assert_eq!(r.battle.actors[1].charge, Some(0));
     assert_eq!(r.battle.fire_gate(1), Some(FireGate::WaveCapacity));
     assert_eq!(r.battle.actors[1].fired, 0);
 }

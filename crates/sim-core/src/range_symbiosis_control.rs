@@ -41,6 +41,11 @@ impl BlastRange {
         for (i, actor) in self.battle.actors.iter_mut().enumerate() {
             let command = matches!(actor.order,
                 Order::Attack(t) | Order::Repair(t) | Order::Support(t) if t == id);
+            // A pre-existing manual ground shot can carry a cached target
+            // from an older save. Its aim and charge do not belong to it.
+            if actor.order.point().is_some() && actor.target == Some(id) {
+                actor.target = None;
+            }
             if i == id || command || actor.target == Some(id) {
                 stop_active_beam(actor, self.units[i].kind, self.tick);
                 actor.target = None;
