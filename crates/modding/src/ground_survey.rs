@@ -61,6 +61,10 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
     if let Some(lenses) = map.ore_lenses {
         extra.extend_from_slice(b"ore-lenses/1\0");
         extra.extend_from_slice(&lenses.seed.to_le_bytes());
+        if lenses.retention() != 0 {
+            extra.extend_from_slice(b"ore-retention/1\0");
+            extra.push(lenses.retention());
+        }
     }
     if let Some(bed) = map.rockbed {
         extra.extend_from_slice(b"rockbed/1\0");
@@ -77,10 +81,15 @@ mod tests {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-alpine-pass.ron")).unwrap();
         let k = terrain_key(&map);
-        map.ore_lenses = Some(crate::range::OreLenses { seed: 0 });
+        map.ore_lenses = Some(crate::range::OreLenses::new(0));
         let lenses = terrain_key(&map);
         assert_ne!(k, lenses);
-        map.ore_lenses = Some(crate::range::OreLenses { seed: 1 });
+        let original = map.ore_lenses.unwrap();
+        map.ore_lenses = Some(original.retaining(70).unwrap());
+        assert_ne!(lenses, terrain_key(&map));
+        map.ore_lenses = Some(original.retaining(0).unwrap());
+        assert_eq!(lenses, terrain_key(&map));
+        map.ore_lenses = Some(crate::range::OreLenses::new(1));
         assert_ne!(lenses, terrain_key(&map));
         map.ore_lenses = None;
         assert_eq!(k, terrain_key(&map));

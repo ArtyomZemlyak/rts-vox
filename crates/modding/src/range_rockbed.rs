@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(map.mound_height(2, 152, 140), None);
         let bed_key = terrain_key(&map);
         assert_ne!(key, bed_key);
-        map.ore_lenses = Some(OreLenses { seed: 39101 });
+        map.ore_lenses = Some(OreLenses::new(39101));
         let combined = terrain_key(&map);
         assert_ne!(bed_key, combined);
         assert_eq!(RangeLayout::from_ron(&map.to_ron().unwrap()).unwrap(), map);

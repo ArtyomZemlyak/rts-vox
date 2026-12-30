@@ -2765,6 +2765,6 @@ fn ore_lenses_skip_rectangular_plate_watches_only_when_enabled() {
         RangeBlock { min: [64, 92, 64], max: [128, 99, 128], material: 3 },
     ];
     assert_eq!(Watch::of(&map).0.len(), 3);
-    map.ore_lenses = Some(modding::range::OreLenses { seed: 0 });
+    map.ore_lenses = Some(modding::range::OreLenses::new(0));
     assert_eq!(Watch::of(&map).0, vec![&map.blocks[2]]);
 }

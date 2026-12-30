@@ -709,8 +709,11 @@ fn ore_lenses_column_runs_and_points_keep_real_overlays_and_expose_the_substrate
         RangeBlock { min: [87,32,94], max: [92,53,98], material: 0 },
     ];
     let mut shaped = layout.clone();
-    shaped.ore_lenses = Some(modding::range::OreLenses { seed: 39 });
+    shaped.ore_lenses = Some(modding::range::OreLenses::new(39));
     assert!(!RangeTerrain::changed_areas(&layout, &shaped).is_empty());
+    let mut dense = shaped.clone();
+    dense.ore_lenses = Some(shaped.ore_lenses.unwrap().retaining(70).unwrap());
+    assert!(!RangeTerrain::changed_areas(&shaped, &dense).is_empty());
     let gen = RangeTerrain::new(true, Some(shaped.clone()));
     let mut seen = [false; 20];
     for z in 82..108 {
@@ -738,7 +741,7 @@ fn ore_lenses_column_runs_and_points_keep_real_overlays_and_expose_the_substrate
 fn ore_lenses_snapshot_keeps_edited_voxel_and_collision() {
     let mut map = modding::map_studio::plain(512,48).unwrap();
     map.authored_surface = true;
-    map.ore_lenses = Some(modding::range::OreLenses { seed: 39 });
+    map.ore_lenses = Some(modding::range::OreLenses::new(39));
     map.blocks.push(RangeBlock { min: [70,34,82], max: [112,48,108], material: 18 });
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
     let mut sim = BlastRange::with_layout(cfg,map).unwrap();
@@ -750,7 +753,7 @@ fn ore_lenses_snapshot_keeps_edited_voxel_and_collision() {
     assert_eq!(sim.world.material(91,47,95),0);
     let restored = BlastRange::restore(sim.config,&sim.snapshot()).unwrap();
     assert_eq!(restored.state_hash(),sim.state_hash());
-    assert_eq!(restored.layout.as_ref().unwrap().ore_lenses,Some(modding::range::OreLenses { seed: 39 }));
+    assert_eq!(restored.layout.as_ref().unwrap().ore_lenses,Some(modding::range::OreLenses::new(39)));
     assert_eq!(restored.world.material(91,47,95),0);
     assert!(!restored.world.solid(91,47,95));
     assert_eq!(restored.world.material(91,46,95),18);
@@ -771,7 +774,10 @@ fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
     let mut previous = layout.clone();
     for (bed,ore) in [(Some(4101),Some(39101)),(Some(0),Some(39101)),(None,Some(39101)),(None,None)] {
         layout.rockbed = bed.map(|seed| Rockbed {seed});
-        layout.ore_lenses = ore.map(|seed| OreLenses {seed});
+        layout.ore_lenses = ore.map(OreLenses::new);
+        if bed == Some(0) {
+            layout.ore_lenses = Some(layout.ore_lenses.unwrap().retaining(70).unwrap());
+        }
         assert!(!RangeTerrain::changed_areas(&previous,&layout).is_empty());
         sim = sim.rebuilt_with_layout(config,layout.clone(),&validator).unwrap();
         let fresh = BlastRange::with_layout(config,layout.clone()).unwrap();

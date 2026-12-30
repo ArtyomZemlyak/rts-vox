@@ -1647,7 +1647,7 @@ mod tests {
         let mut map = modding::map_studio::plain(512,48).unwrap();
         map.authored_surface = true;
         map.rockbed = Some(modding::range::Rockbed { seed: 4101 });
-        map.ore_lenses = Some(modding::range::OreLenses { seed: 39101 });
+        map.ore_lenses = Some(modding::range::OreLenses::new(39101));
         map.mounds = vec![RangeMound { min: [64,48,64], max: [211,140,213] }];
         map.rock_mounds = vec![0];
         map.blocks = vec![RangeBlock { min: [268,47,250], max: [411,48,376], material: 17 }];
@@ -1661,7 +1661,7 @@ mod tests {
     fn ore_lenses_fast_survey_samples_the_physical_footprint() {
         let mut map = modding::map_studio::plain(512,48).unwrap();
         map.authored_surface = true;
-        map.ore_lenses = Some(modding::range::OreLenses { seed: 39101 });
+        map.ore_lenses = Some(modding::range::OreLenses::new(39101));
         map.blocks = vec![RangeBlock { min: [64,47,64], max: [224,48,224], material: 17 }];
         let old = RangeTerrain::survey_layout(map.clone());
         let fast = sample_columns_fast(&map,32,32);

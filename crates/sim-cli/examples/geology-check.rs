@@ -587,7 +587,7 @@ mod tests {
         let original = n(&m);
         assert_eq!(original.cells, 41 * 25 * 13);
         assert_eq!(original.faces.len(), 41 * 25);
-        m.ore_lenses = Some(modding::range::OreLenses { seed: 39101 });
+        m.ore_lenses = Some(modding::range::OreLenses::new(39101));
         let cut = n(&m);
         assert!(cut.cells > 0 && cut.cells < original.cells);
         assert!(!cut.faces.is_empty() && cut.faces.len() < original.faces.len());

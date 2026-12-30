@@ -7,9 +7,40 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct OreLenses {
     pub seed: u32,
+    /// How strongly to retain the host block, 0..=100. This controls the
+    /// erosion of each bank, roof and sole, not a promised fraction of IU.
+    #[serde(default, skip_serializing_if = "zero", deserialize_with = "checked_retention")]
+    retention: u8,
+}
+
+fn zero(value: &u8) -> bool {
+    *value == 0
+}
+
+fn checked_retention<'de, D: serde::Deserializer<'de>>(data: D) -> Result<u8, D::Error> {
+    let value = u8::deserialize(data)?;
+    if value > 100 {
+        return Err(serde::de::Error::custom("ore lens retention must be 0..=100"));
+    }
+    Ok(value)
 }
 
 impl OreLenses {
+    pub const fn new(seed: u32) -> Self {
+        Self { seed, retention: 0 }
+    }
+
+    pub fn retaining(self, retention: u8) -> Result<Self, &'static str> {
+        if retention > 100 {
+            return Err("ore lens retention must be 0..=100");
+        }
+        Ok(Self { retention, ..self })
+    }
+
+    pub const fn retention(self) -> u8 {
+        self.retention
+    }
+
     // Keep identity independent of block order, overlay count and vertical
     // shifts of the ground datum. All arithmetic is bounded by the layout
     // validator (positive dimensions no larger than 16,384 cells).
@@ -45,6 +76,22 @@ impl OreLenses {
         let calibre = 805 + ((key >> 16) & 127) as i32;
         let half = (calibre - (calibre - 77) * along / 1024 + bank as i32 - 128)
             .max(1024 / m + 2048 / n + 4);
+        // Restore width towards the nearer envelope edge, independently on
+        // each bank. Keep deeper notches where the existing fault turns and
+        // the original chips thin the bank. No extra spatial noise or scan.
+        let keep = i32::from(self.retention);
+        let erode = 100 - keep;
+        let half = if keep == 0 {
+            half
+        } else {
+            let side = if t < centre { 1 } else { -1 };
+            let shore = 1024 + side * centre;
+            let notch = (128 + side * bend + 255 - bank as i32) / 2;
+            let pressure = notch * notch / 32;
+            let loss = (erode * (512 + (pressure - 512) * keep / 100)).min(51_200);
+            let fill = 51_200 - loss * erode / 100;
+            half + (shore - half).max(0) * fill / 51_200
+        };
         let across = (t - centre).abs();
         if m >= 4 && across > half {
             return None;
@@ -57,10 +104,18 @@ impl OreLenses {
         }
         let edge = (across * 1024 / half).min(1024);
         let wear = (along + edge * edge / 1024 + ((chips >> 16) & 127) as i32).min(1792);
-        let toe = (b.min[1] + spare * wear / 4096).min(b.max[1] - 1);
+        // Keep the mass of the buried section before filling the crown.
+        // In particular, a thin soil cap can still break a broad outcrop.
+        let sole = if keep == 0 { wear } else { wear * erode * erode / 10_000 };
+        let toe = (b.min[1] + spare * sole / 4096).min(b.max[1] - 1);
         let du = (u - n / 2) * 2048 / n;
         let dv = (v - m / 2) * 2048 / m;
         let crest = (wear + (a + 1024) / 5 - 420).clamp(0, (du * du + dv * dv) / 512);
+        let crest = if keep == 0 {
+            crest
+        } else {
+            (crest - keep * 1024 / 100).max(0) * erode / (100 - keep / 2)
+        };
         let crown = b.max[1] - spare * crest / 4096;
         Some((toe, crown, b.material))
     }
@@ -128,6 +183,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ore_lenses_retention_is_optional_and_bounded() {
+        let old: OreLenses = ron::from_str("(seed:39101)").unwrap();
+        assert_eq!(old, OreLenses::new(39101));
+        assert_eq!(ron::to_string(&old).unwrap(), "(seed:39101)");
+        let kept = old.retaining(70).unwrap();
+        let saved = ron::to_string(&kept).unwrap();
+        assert_eq!(saved, "(seed:39101,retention:70)");
+        assert_eq!(ron::from_str::<OreLenses>(&saved).unwrap(), kept);
+        assert!(ron::from_str::<OreLenses>("(seed:0,retention:101)").is_err());
+        assert!(old.retaining(101).is_err());
+    }
+
+    #[test]
+    fn ore_lenses_retention_only_restores_cells_inside_the_block() {
+        let mut map = crate::map_studio::plain(512, 48).unwrap();
+        for (w, d, bottom) in [(41, 25, 47), (24, 141, 8), (3, 9, 45), (18, 18, 17)] {
+            let b = RangeBlock {
+                min: [95, bottom, 84],
+                max: [95 + w, 48, 84 + d],
+                material: 18,
+            };
+            let lenses = OreLenses::new(39101);
+            for z in 84..84 + d {
+                for x in 95..95 + w {
+                    let mut last = None;
+                    for keep in [0, 1, 40, 60, 70, 80, 99, 100] {
+                        map.ore_lenses = Some(lenses.retaining(keep).unwrap());
+                        let now = map.block_span(&b, x, z);
+                        if let Some((lo, hi, _)) = last {
+                            let (a, c, material) = now.unwrap();
+                            assert!(bottom <= a && a <= lo && lo < hi && hi <= c && c <= 48);
+                            assert_eq!(material, b.material);
+                        }
+                        last = now;
+                    }
+                    assert_eq!(last, Some((bottom, 48, 18)));
+                }
+            }
+            map.ore_lenses = Some(lenses.retaining(70).unwrap());
+            assert_eq!(map.block_span(&b, b.max[0], b.min[2]), None);
+            let [x, top, z] = map.block_top_toward(&b, 0, 0);
+            assert_eq!(top, 47);
+            assert_eq!(map.block_span(&b, x, z).unwrap().1, 48);
+        }
+    }
+
+    #[test]
     fn ore_lenses_legacy_text_and_overlay_order_are_stable() {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-mycelium-branches.ron"))
@@ -138,7 +240,7 @@ mod tests {
         let corner = [b.min[0], b.min[2]];
         assert_eq!(map.block_span(&b, corner[0], corner[1]), Some((47, 48, 17)));
         assert_eq!(map.block_top_toward(&b, 0, 0), [corner[0], 47, corner[1]]);
-        map.ore_lenses = Some(OreLenses { seed: 39101 });
+        map.ore_lenses = Some(OreLenses::new(39101));
         let round = RangeLayout::from_ron(&map.to_ron().unwrap()).unwrap();
         assert_eq!(round, map);
         let area = |r: &RangeLayout| {
@@ -164,7 +266,7 @@ mod tests {
     fn ore_lenses_share_a_connected_core_and_return_real_depth_hints() {
         let mut map = crate::map_studio::plain(512, 48).unwrap();
         for seed in [0, 39101, u32::MAX] {
-            map.ore_lenses = Some(OreLenses { seed });
+            map.ore_lenses = Some(OreLenses::new(seed));
             for material in [0, 1, 11, 17, 18, 19] {
                 let b = RangeBlock {
                     min: [90, 24, 82],
