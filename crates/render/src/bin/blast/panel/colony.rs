@@ -17,8 +17,47 @@ const BODY: f32 = 92.;
 const LINKS: f32 = 22.;
 const ROW: f32 = 24.;
 
+/// A live observation near the order, not a claim that the marker
+/// created a particular branch. Coordinates are horizontal decimetres.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AtMarker {
+    nearest_sq: Option<u64>,
+    growing: bool,
+    flowing: bool,
+}
+
+impl AtMarker {
+    const NEAR_SQ: u64 = 50 * 50;
+
+    fn observe(&mut self, [x, z]: [i32; 2], at: [i32; 3], front: bool, flow: bool) {
+        let d = u64::from(x.abs_diff(at[0])).pow(2) + u64::from(z.abs_diff(at[2])).pow(2);
+        self.nearest_sq = Some(self.nearest_sq.map_or(d, |best| best.min(d)));
+        if d <= Self::NEAR_SQ {
+            self.growing |= front;
+            self.flowing |= flow;
+        }
+    }
+
+    fn caption(&self) -> Option<(String, Color)> {
+        let d = self.nearest_sq?;
+        if d > Self::NEAR_SQ {
+            // Round up so we never announce arrival outside the neighbourhood.
+            let metres = (d - 1).isqrt() / 10 + 1;
+            return Some((format!("До метки {metres} м"), theme::INSTRUMENT));
+        }
+        let (text, ink) = match (self.growing, self.flowing) {
+            (true, true) => ("Метка · рост и поток", theme::CYAN),
+            (true, false) => ("Рост у метки", theme::CYAN),
+            (false, true) => ("Поток у метки", theme::TEXT),
+            (false, false) => ("Сеть у метки", theme::INSTRUMENT),
+        };
+        Some((text.into(), ink))
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Readout {
+    marker: AtMarker,
     root_dead: bool,
     nodes: usize,
     isolated: usize,
@@ -33,7 +72,7 @@ struct Readout {
 }
 
 impl Readout {
-    fn read(view: &ColonyView, parents: &mut Vec<u8>) -> Self {
+    fn read(view: &ColonyView, parents: &mut Vec<u8>, marker: Option<[i32; 2]>) -> Self {
         let tree = colony_camera::branching(view, parents);
         let mut out = Self {
             root_dead: view.nodes.first().is_some_and(|n| !n.live),
@@ -48,6 +87,9 @@ impl Readout {
             if !n.connected {
                 out.isolated += 1;
                 continue;
+            }
+            if let Some(point) = marker {
+                out.marker.observe(point, n.at, n.front, n.flow);
             }
             out.nodes += 1;
             out.growth += n.front as usize;
@@ -78,6 +120,8 @@ impl Readout {
             ("Нет связи".into(), theme::AMBER)
         } else if self.isolated > 0 && !links_visible {
             self.disconnected()
+        } else if let Some(local) = self.marker.caption() {
+            local
         } else if self.growth > 0 && self.collectors > 0 && links_visible {
             ("Рост и сбор".into(), theme::CYAN)
         } else if self.growth > 0 {
@@ -331,6 +375,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame {
+    marker: Option<[i32; 2]>,
     quota: Option<u64>,
     generation: u64,
     tick: u32,
@@ -378,6 +423,7 @@ fn display(node: &mut Mut<Node>, visible: bool) {
 pub fn refresh(
     scene: Res<Scene>,
     edit: Res<Workshop>,
+    snapshot: Option<Res<super::super::ui_snapshot::UiSnapshot>>,
     (lab, pilot, menu, settings, geo, mining): (
         Option<Res<laboratory::Laboratory>>,
         Option<Res<pilot::Pilot>>,
@@ -434,9 +480,18 @@ pub fn refresh(
         .map_or((Interaction::None, false), |hit| {
             (*hit, hit.is_changed() && *hit == Interaction::Pressed)
         });
+    // Use the same owner-only marker published for the radar. It can
+    // change while paused, so include it in the frame key independently
+    // of the simulation tick or the currently selected vehicle.
+    use sim_core::blast::battle::Phase;
+    let marker = contest
+        .filter(|(rules, _)| frontier::own_colony(*rules))
+        .filter(|_| matches!(scene.sim.battle.phase, Phase::Setup | Phase::Fighting))
+        .and_then(|_| snapshot.as_ref()?.survey.dots[guide::DOTS - 1]);
     draw(
         view,
         Screen {
+            marker,
             quota: contest.map(|(rules, _)| rules.quota(true)),
             viewport,
             top,
@@ -463,6 +518,7 @@ pub fn refresh(
 }
 
 struct Screen {
+    marker: Option<[i32; 2]>,
     quota: Option<u64>,
     cameras: bool,
     growth: bool,
@@ -483,6 +539,7 @@ fn draw(
     mut state: Local<State>,
 ) {
     let Screen {
+        marker,
         quota,
         cameras,
         growth,
@@ -518,6 +575,7 @@ fn draw(
         state.folded = !state.folded;
     }
     let frame = Frame {
+        marker,
         quota,
         generation,
         tick: view.tick,
@@ -542,7 +600,7 @@ fn draw(
         return;
     }
     state.last = Some(frame);
-    let data = Readout::read(view, &mut state.parents);
+    let data = Readout::read(view, &mut state.parents, frame.marker);
     let (rows, title) = page(view, frame.selected);
     for (slot, mut node) in &mut nodes {
         match *slot {
@@ -699,7 +757,7 @@ mod tests {
         assert_eq!(mass(100_000), "1");
         assert_eq!(mass(123_400_000), "1 234");
         assert_eq!(mass(u64::MAX), "184 трлн");
-        let r = Readout::read(&view(), &mut vec![]);
+        let r = Readout::read(&view(), &mut vec![], None);
         assert_eq!((r.transit, r.delivered, r.lost), (420, 520, 60));
     }
 
@@ -721,7 +779,7 @@ mod tests {
         .unwrap();
         let mut scratch = vec![];
         v.nodes = network.nodes().to_vec();
-        assert_eq!(Readout::read(&v, &mut scratch).tips, 0);
+        assert_eq!(Readout::read(&v, &mut scratch, None).tips, 0);
         for i in [0, 1, 1, 1, 1] {
             let mut n = v.nodes[0].clone();
             n.parent = Some(i);
@@ -731,7 +789,7 @@ mod tests {
         v.nodes[3].source = true;
         v.nodes[4].connected = false;
         v.nodes[5].live = false;
-        let r = Readout::read(&v, &mut scratch);
+        let r = Readout::read(&v, &mut scratch, None);
         assert_eq!(
             (r.nodes, r.tips, r.growth, r.collectors, r.isolated),
             (4, 2, 1, 1, 1)
@@ -743,16 +801,16 @@ mod tests {
         assert_eq!(r.disconnected(), ("Без связи  1".into(), theme::AMBER));
         assert_eq!(r.phase(false), r.disconnected());
         v.nodes[4].live = false;
-        let recovered = Readout::read(&v, &mut scratch);
+        let recovered = Readout::read(&v, &mut scratch, None);
         assert_eq!(recovered.isolated, 0);
         assert_eq!(recovered.phase(false).0, "Рост 1");
         v.nodes[0].live = false;
-        let root_lost = Readout::read(&v, &mut scratch);
+        let root_lost = Readout::read(&v, &mut scratch, None);
         assert_eq!(root_lost.phase(false).0, "Корень погиб");
         assert_eq!(root_lost.phase(true).0, "Корень погиб");
         v.nodes[0].live = true;
         v.nodes.truncate(2);
-        assert_eq!(Readout::read(&v, &mut scratch).tips, 1);
+        assert_eq!(Readout::read(&v, &mut scratch, None).tips, 1);
     }
 
     #[test]
@@ -807,8 +865,12 @@ mod tests {
     #[derive(Resource)]
     struct Source(Option<ColonyView>, u64, bool);
 
+    #[derive(Resource)]
+    struct Mark([i32; 2]);
+
     fn publish(
         source: Res<Source>,
+        mark: Option<Res<Mark>>,
         nodes: Query<(&Slot, &mut Node)>,
         text: Query<(&Field, &mut Text, &mut TextColor)>,
         state: Local<State>,
@@ -816,6 +878,7 @@ mod tests {
         draw(
             source.0.as_ref(),
             Screen {
+                marker: mark.map(|m| m.0),
                 quota: None,
                 viewport: Vec2::new(1280., 720.),
                 top: 108.,
@@ -856,6 +919,77 @@ mod tests {
         }
         labels.sort();
         assert_eq!(labels.as_slice(), ids);
+    }
+
+    fn marked_view() -> ColonyView {
+        let mut v = view();
+        let network = Network::new(
+            v.root,
+            Config {
+                max_nodes: 32,
+                search_budget: 32,
+                growth_budget: 8,
+                packet_limit: 4,
+                hops_per_tick: 1,
+                reinforcement: 2,
+                decay: 1,
+            },
+        )
+        .unwrap();
+        v.nodes = network.nodes().to_vec();
+        v.nodes[0].front = false;
+        v
+    }
+
+    #[test]
+    fn colony_marker_distinguishes_front_traffic_and_quiet_tissue() {
+        let mut v = marked_view();
+        let point = [110, 10];
+        let observe = |v: &ColonyView| Readout::read(v, &mut vec![], Some(point));
+        let mut tip = v.nodes[0].clone();
+        tip.at = [80, 10, 50]; // 3-4-5 m from the mark, at the inclusive boundary.
+        tip.parent = Some(0);
+        v.nodes.push(tip.clone());
+        assert_eq!(observe(&v).phase(true).0, "Сеть у метки");
+        v.nodes[1].front = true;
+        assert_eq!(observe(&v).phase(true).0, "Рост у метки");
+        tip.at = [109, 10, 10];
+        tip.flow = true;
+        v.nodes.push(tip);
+        assert_eq!(observe(&v).phase(true).0, "Метка · рост и поток");
+        v.nodes[1].live = false;
+        assert_eq!(observe(&v).phase(true).0, "Поток у метки");
+        v.nodes[2].connected = false;
+        assert_eq!(observe(&v).phase(true).0, "До метки 10 м");
+        assert_eq!(observe(&v).phase(false), observe(&v).disconnected());
+        v.nodes[0].live = false;
+        assert_eq!(observe(&v).phase(true).0, "Корень погиб");
+    }
+
+    #[test]
+    fn colony_marker_refreshes_while_paused_and_clears_without_a_tick() {
+        let mut app = App::new();
+        let camera = app.world_mut().spawn(Camera2d).id();
+        build(&mut app.world_mut().commands(), camera, &TextFont::default());
+        app.world_mut().flush();
+        let v = marked_view();
+        let ordinary = Readout::read(&v, &mut vec![], None).phase(true).0;
+        app.insert_resource(Source(Some(v), 1, false))
+            .add_systems(Update, publish);
+        let phase = |app: &mut App| {
+            app.update();
+            let world = app.world_mut();
+            world.query::<(&Field, &Text)>().iter(world)
+                .find(|(f, _)| matches!(f, Field::Phase))
+                .unwrap().1.0.clone()
+        };
+        assert_eq!(phase(&mut app), ordinary);
+        app.insert_resource(Mark([61, 10]));
+        assert_eq!(phase(&mut app), "До метки 6 м");
+        app.insert_resource(Mark([60, 10]));
+        assert_eq!(phase(&mut app), "Сеть у метки");
+        app.world_mut().remove_resource::<Mark>();
+        assert_eq!(phase(&mut app), ordinary);
     }
 
     #[test]
