@@ -593,7 +593,9 @@ mod tests {
     fn physical_columns_agree_for_deep_lens_and_legacy_first_vein() {
         let mut m = ore_prefix(branches(), 1).unwrap();
         m.ore_lenses = None;
-        m.blocks[0].min[1] = m.ground_level - 13;
+        // The legacy physical census used this deepened 41 × 25 bed.
+        m.blocks[0].min = [721, m.ground_level - 13, 512];
+        m.blocks[0].max = [762, m.ground_level, 537];
         let n = |map: &RangeLayout| {
             let read = Validator.checked_columns(map).unwrap();
             let mut check = [93; 2];

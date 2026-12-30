@@ -405,6 +405,9 @@ mod tests {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-mycelium-branches.ron"))
                 .unwrap();
+        // Keep the legacy 41 × 25 × 1 bed fixed when the playable map is repainted.
+        map.blocks[0].min = [721, 47, 512];
+        map.blocks[0].max = [762, 48, 537];
         map.ore_lenses = None;
         let stock = map.to_ron().unwrap();
         assert!(!stock.contains("ore_lenses"));
