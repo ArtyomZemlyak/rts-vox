@@ -178,3 +178,21 @@ test('physical crosslinks, scout flags and traffic bands rewind across reused sl
 });
 test('a graph refuses stale long crossings',t=>packageTrial(t,false,null,'stale'));
 test('a graph refuses incomplete census files',t=>packageTrial(t,false,null,'partial'));
+
+test('combat viewer also reads untagged 14-bit bridge data',t=>{
+  const js=packageTrial(t,false,null,'complete');
+  const match=/const run=(.+);/.exec(js);
+  const data=JSON.parse(match[1]);
+  assert.equal(data.frames[0].linkBits,15);
+  delete data.frames[0].linkBits;
+  for(const f of data.frames)f.links=f.links.map(v=>{
+    const code=Math.abs(v);
+    return Math.sign(v)*((code>>>15)*16384+(code&32767));
+  });
+  const legacy=js.replace(match[0],'const run='+JSON.stringify(data)+';');
+  const seek=viewer(legacy);
+  assert.equal(seek(3).graph[1],1);
+  assert.equal(seek(1).graph[1],0);
+  data.frames[0].linkBits=17;
+  assert.throws(()=>viewer(js.replace(match[0],'const run='+JSON.stringify(data)+';')),/разрядность/);
+});

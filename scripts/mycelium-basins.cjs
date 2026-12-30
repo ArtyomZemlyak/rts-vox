@@ -187,7 +187,7 @@ function main(args){
   }
   const raw=JSON.stringify(cases);
   const payload=gzipSync(raw,{level:6}).toString("base64");
-  const html=page.replace("/*APP*/",()=> "("+browser.toString()+")('"+payload+"');");
+  const html=page.replace("/*APP*/",()=> "("+browser.toString()+")('"+payload+"',"+require("./mycelium-graph.cjs").linkWidth.toString()+");");
   fs.writeFileSync(out,html,{flag:"wx"});
   console.log(out,Buffer.byteLength(html),"bytes",cases.map(c=>c.hash).join(" "));
 }
@@ -339,7 +339,7 @@ dialog .row{justify-content:space-between}
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
-async function browser(payload) {
+async function browser(payload,linkWidth) {
   "use strict";
   const $=id=>document.getElementById(id), put=(el,s)=>{s=String(s);if(el.textContent!==s)el.textContent=s;};
   try {
@@ -469,7 +469,7 @@ async function browser(payload) {
       const canvas=find("canvas");
       canvas.setAttribute("aria-label","Карта сети · "+title);
       const item={
-        ...record, index, card, canvas, plot:find("figure"), action, hint:find(".bubble"),
+        ...record, shift:linkWidth(record.f), index, card, canvas, plot:find("figure"), action, hint:find(".bubble"),
         metrics:[...card.querySelectorAll("dd")], tag:find(".tag"), bar:find(".bar i"), progress:find("output"),
         details:find(".content"), context:canvas.getContext("2d",{alpha:false}),
         oreShapes:record.columns?.map(oreShape),
@@ -674,7 +674,7 @@ async function browser(payload) {
       ctx.lineCap=ctx.lineJoin="round";
       const layers=new Map(), ages=new Map(), seams=new Path2D(), dormant=new Path2D();
       for(const code of c.bridges){
-        const a=nodes[code>>14],b=nodes[code&16383];
+        const a=nodes[code>>>c.shift],b=nodes[code&((1<<c.shift)-1)];
         if(!(a.state&1) || !(b.state&1))continue;
         const path=a.state===3?seams:dormant;
         path.moveTo(X(a.x),Z(a.z));path.lineTo(X(b.x),Z(b.z));

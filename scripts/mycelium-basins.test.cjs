@@ -62,15 +62,24 @@ test('a stale bridge is rejected when an endpoint dies',t=>{
 });
 test('crosslinks round-trip in the highest two slots, including removal',t=>{
   const graph = require('./mycelium-graph.cjs'), dir=fixture(t);
-  const n=16384, a=n-2, b=n-1;
+  const n=32768, a=n-2, b=n-1;
   const frames=[0,1].map(t=>({a:[t,n,n,n,0]}));
   const points=Array.from({length:n},(_,i)=>[i,1,3,i===0?-1:0,3]);
+  const pairs=[[1,b],[2,16383],[16383,16384],[a,b]];
+  points[1]=[b,1,4,0,3];
+  points[2]=[16383,1,4,0,3];
+  // The first two legal edges would collide in the old packing radix.
+  assert.equal(16384+b,2*16384+16383);
   const check=graph(dir,frames,(_dir,channel,_schema,emit)=>{
     if(channel==='strands') for(let id=0;id<n;id++)emit([0,id,0,0]);
-    if(channel==='crosslinks'){emit([0,a,b,1]);emit([1,a,b,0])}
-    if(channel==='canopy'){emit([0,0,1,0,0,0]);emit([1,0,0,0,0,0])}
+    if(channel==='crosslinks')for(const [i,j] of pairs){emit([0,i,j,1]);emit([1,i,j,0])}
+    if(channel==='canopy'){emit([0,0,pairs.length,0,0,0]);emit([1,0,0,0,0,0])}
   });
-  assert.deepEqual(frames.map(f=>f.links),[[a*n+b],[-a*n-b]]);
+  assert.equal(graph.linkWidth(frames),15);
+  const codes=pairs.map(([i,j])=>i*n+j);
+  assert.deepEqual(frames.map(f=>f.links),[codes,codes.map(x=>-x)]);
+  assert.equal(new Set(codes).size,pairs.length);
+  assert.deepEqual(codes.map(k=>[k>>>15,k&32767]),pairs);
   for(const f of frames)check(f,points);
   assert.throws(()=>graph(dir,[{}],(_dir,ch,_schema,emit)=>{
     if(ch==='crosslinks')emit([0,b,n,1]);
@@ -93,4 +102,15 @@ test('source counts must match the recorded shortlist',t=>{
   const dir=fixture(t);
   fs.writeFileSync(path.join(dir,'sensed.csv'),'tick,x,y,z,material,present\n');
   assert.throws(()=>record(dir),/known faces/);
+});
+
+test('untagged edges are 14 bit, and incompatible widths fail closed',()=>{
+  const {linkWidth}=require('./mycelium-graph.cjs');
+  for(const frame of ['a','tick']){
+    const old=[{[frame]:[0,16384],canopy:[]}];
+    assert.equal(linkWidth(old),14);
+    assert.throws(()=>linkWidth([...old,{[frame]:[1,16385]}]),/разрядность/);
+    assert.throws(()=>linkWidth([{linkBits:16}]),/разрядность/);
+    assert.throws(()=>linkWidth([{linkBits:null}]),/разрядность/);
+  }
 });

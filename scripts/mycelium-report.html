@@ -56,6 +56,8 @@ td:last-child,th:last-child{text-align:left;width:25%}
 <script>
 'use strict';
 const run=/*MYCELIUM_RECORDING*/null;
+const linkWidth=/*MYCELIUM_LINK_WIDTH*/null;
+let shift;
 const $=id=>document.getElementById(id), fmt=n=>n.toLocaleString('ru'), stamp=t=>(t/20).toFixed(2).replace('.',',')+' с';
 const map=$('map'), ctx=map.getContext('2d');
 const modes={Bind:'Оплетение',Bore:'Бурение',Seize:'Перехват'};
@@ -150,7 +152,7 @@ function combat(t){
     (data.observations?'В ядре показаны занятые ячейки. Кнопки рядом с ядром ведут по тактам потери ячеек. Гибель фиксирует движок. Совпадение с бурением не устанавливает причину.':'Старая запись без наблюдений за ядром. Отсоединение и завершение проходки не означают гибель.'));
 }
 function load(simple) {
-  stop();probe=simple;data=simple?run.probe:run;frame=-1;net=[];markers=[];events=[];changes=new Map();
+  stop();probe=simple;data=simple?run.probe:run;shift=linkWidth(data.frames);frame=-1;net=[];markers=[];events=[];changes=new Map();
   let a=data.frames,controls=$('events');controls.replaceChildren();
   $('mainRun').setAttribute('aria-selected',!simple);$('probe').setAttribute('aria-selected',simple);
   $('attackLegend').hidden=simple;
@@ -205,7 +207,7 @@ function draw() {
     ctx.strokeStyle='#507b68';ctx.lineWidth=.85;
     ctx.beginPath();
     for(const code of bridges){
-      const i=code>>14,j=code&16383;
+      const i=code>>>shift,j=code&((1<<shift)-1);
       if(!net[i][0] || !net[j][0])continue;
       const [u,v]=xy(positions[i]),[a,b]=xy(positions[j]);
       ctx.moveTo(u,v);ctx.lineTo(a,b);

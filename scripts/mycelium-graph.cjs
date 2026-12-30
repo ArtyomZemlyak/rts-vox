@@ -1,9 +1,8 @@
 // Shared channels for verified basin and combat recordings. Keep old captures
 // readable, but reject partially copied new recordings and stale slot links.
 'use strict';
-// Two fourteen-bit endpoints per edge, matching range_colony::MAX_NODES.
-// A signed addition or removal still fits within 28 bits.
-const MAX_NODES = 1 << 14;
+// One sign for addition/removal, two 15-bit slots (range_colony::MAX_NODES).
+const LINK_BITS=15, MAX_NODES=1<<LINK_BITS;
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
@@ -14,6 +13,7 @@ module.exports=function graph(dir,frames,csv){
   if(!files.some(Boolean))return null;
   assert.ok(files.every(Boolean),'incomplete graph channels');
   const first=(t)=>{assert.ok(frames[t],'invalid graph time');return frames[t]};
+  frames[0].linkBits=LINK_BITS;
   for(const f of frames){f.bits=[];f.links=[];f.sense=[]}
   csv(dir,names[0],'tick,id,mask,band',([t,id,mask,band])=>{
     assert.ok(id>=0 && id<MAX_NODES && mask>=0 && mask<=15 && band>=0 && band<=16);
@@ -58,7 +58,7 @@ module.exports=function graph(dir,frames,csv){
       scouts+=(bits>>3)&1;flow+=(bits>>2)&1;fronts+=bits&1;fed+=Number(bits>=32);
     }
     for(const code of edges){
-      const i=code>>14,j=code&16383,a=positions[i],b=positions[j];
+      const i=code>>>LINK_BITS,j=code&(MAX_NODES-1),a=positions[i],b=positions[j];
       if(j>=row[1] || !a || !b)throw Error('missing crossing endpoint');
       const ai=network?network[i][0]+2*network[i][1]:a[4],bj=network?network[j][0]+2*network[j][1]:b[4];
       if(!(ai&1) || ai!==bj || (network?network[i][2]:a[3])===j || (network?network[j][2]:b[3])===i ||
@@ -68,4 +68,14 @@ module.exports=function graph(dir,frames,csv){
     }
     assert.deepEqual(f.canopy,[scouts,bridges,flow,fed,fronts],'graph census at '+tick);
   };
+};
+
+// Embedded in both offline players. Captures packaged before the format tag
+// used 14 bits per endpoint. Never infer width from the largest active slot.
+module.exports.linkWidth=function linkWidth(frames){
+  const bits=frames[0].linkBits===undefined?14:frames[0].linkBits;
+  const last=frames[frames.length-1];
+  if((bits!==14 && bits!==15) || (frames[0].canopy && (last.a||last.tick)[1]>(1<<bits)))
+    throw Error("Несовместимая разрядность связей");
+  return bits;
 };

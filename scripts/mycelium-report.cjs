@@ -145,6 +145,8 @@ if (probe) {
 const token = '/*MYCELIUM_RECORDING*/null';
 const template=read(__dirname,'mycelium-report.html');
 assert.equal(template.split(token).length,2);
-const html=template.replace(token,()=>JSON.stringify(data).replace(/</g,'\\u003c'));
+const width='/*MYCELIUM_LINK_WIDTH*/null';
+assert.equal(template.split(width).length,2);
+const html=template.replace(width,()=>require('./mycelium-graph.cjs').linkWidth.toString()).replace(token,()=>JSON.stringify(data).replace(/</g,'\\u003c'));
 fs.writeFileSync(out,html,{flag:'wx'});
 console.log(data.hash, data.frames.length, data.points.length, Buffer.byteLength(html));
