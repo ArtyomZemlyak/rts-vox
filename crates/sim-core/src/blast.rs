@@ -3369,7 +3369,7 @@ impl RangeTerrain {
         }
         // A profile change can affect equal ordered ends. Retain the same
         // tree and shoulder margin as every other mound edit.
-        let (old_mounds, next_mounds) = if old.rockbed != next.rockbed && !old.rock_mounds.is_empty() {
+        let (old_mounds, next_mounds) = if old.rockbed != next.rockbed && !old.mounds.is_empty() {
             (0..old.mounds.len(), 0..next.mounds.len())
         } else {
             changed_span(&old.mounds, &next.mounds)

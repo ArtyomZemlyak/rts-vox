@@ -289,10 +289,11 @@ fn slope_break(mut elevation: impl FnMut(i32) -> i32) -> Option<Break> {
 // Closed boulders are normalized to a unit box before packing. Test a
 // footprint inside both scans, in the tilted local frame. Deep ledges
 // which would expose a slab's underside are unsuitable for loose rubble.
-fn seat_boulder(pose: &mut Transform, mut elevation: impl FnMut(i32, i32) -> i32) -> bool {
-    if pose.scale.x < 4. {
-        return true;
-    }
+fn seat_boulder(pose: &mut Transform, elevation: impl FnMut(i32, i32) -> i32) -> bool {
+    pose.scale.x < 4. || seat_contacts(pose, elevation)
+}
+
+fn seat_contacts(pose: &mut Transform, mut elevation: impl FnMut(i32, i32) -> i32) -> bool {
     let h = pose.scale.y;
     let mut sink = 0.0f32;
     for (u, v) in FOOTPRINT {
@@ -511,6 +512,26 @@ fn linked_outcrops(layers: u32, layout: Option<&RangeLayout>) -> bool {
         || layout.is_some_and(|map| map.rockbed.is_some())
 }
 
+// A frame 11 m wide can occupy most of a small hill. Use the short
+// dimension of the supporting outcrop, not the width of the battlefield.
+// Separate two exposed lips even where the nominal child would be too small.
+fn massif_spacing(map: Option<&RangeLayout>) -> i32 {
+    let Some(map) = map else { return 58 };
+    let width = map.mounds.iter().map(minor_span).filter(|&s| s >= 96).min();
+    let size = map.size[0].max(map.size[2]) as i32;
+    width.map_or(58, |s| (s / 4).max(size / 120).clamp(36, 58))
+}
+
+fn minor_span(m: &modding::range::RangeMound) -> i32 {
+    (m.max[0] - m.min[0]).min(m.max[2] - m.min[2])
+}
+
+fn local_span(map: &RangeLayout, x: i32, z: i32) -> Option<f32> {
+    map.mounds.iter().filter(|m| {
+        x >= m.min[0] && x < m.max[0] && z >= m.min[2] && z < m.max[2]
+    }).map(minor_span).min().map(|n| (n as f32 * 0.29).clamp(38., 102.))
+}
+
 /// Survey-driven cliff outcrop, talus skirt, and scree-fan rock placement for all non-PG maps.
 /// Uses map-relative elevation (`sim.ground_level()`), separate cliff vs scree budgets, per-tile
 /// quotas, and 2D coprime grid permutations so 1 km² rocky maps receive uniform coverage across
@@ -581,7 +602,8 @@ fn place_survey_rocks(
 
     // 1. Steep cliff, canyon-wall, peak, and volcanic-rift rock faces + cliff-foot talus skirts.
     //    Bounded by its own `MAX_CLIFF_STONES` budget, per-tile quota, and 2D coprime permutation.
-    let cliff_step = 58i32;
+    let fractured = layout.filter(|map| map.rockbed.is_some_and(|bed| bed.massifs));
+    let cliff_step = massif_spacing(fractured);
     let cliff_nx = (((w - 48) + cliff_step - 1) / cliff_step).max(0) as usize;
     let cliff_nz = (((d - 48) + cliff_step - 1) / cliff_step).max(0) as usize;
     let mut cliff_emitted = 0usize;
@@ -614,8 +636,12 @@ fn place_survey_rocks(
                 continue;
             }
             let down = cliff / slope;
+            let local = fractured.and_then(|map| local_span(map, x, z));
             if slope > 0.48 && rock > 0.42 && r(20) < 0.88 {
-                let span = 44.0 + 70.0 * r(24);
+                let span = local.map_or_else(
+                    || 44.0 + 70.0 * r(24),
+                    |cap| 31. + (cap - 31.) * (0.24 + 0.76 * r(24)),
+                );
                 try_stone(
                     &mut cliff_emitted,
                     MAX_CLIFF_STONES,
@@ -674,7 +700,10 @@ fn place_survey_rocks(
             if foot_slope <= 0.72
                 && r(21) < 0.24 + 0.38 * rock + 0.22 * slope.min(1.0)
             {
-                let size = 8.5 + 30.0 * r(32).powi(2);
+                let size = local.map_or_else(
+                    || 8.5 + 30.0 * r(32).powi(2),
+                    |cap| 5.0 + cap * 0.32 * r(32).powi(2),
+                );
                 try_stone(
                     &mut cliff_emitted,
                     MAX_CLIFF_STONES,
@@ -848,6 +877,14 @@ fn place(
                 continue;
             };
             let [x, _, z] = std::array::from_fn(|i| (mound.min[i] + mound.max[i]) / 2);
+            // Preserve the physical skyline. A closed scan centred on
+            // every large summit reads as a repeated cap, even when buried.
+            if independent.is_some()
+                && layout.rockbed.is_some_and(|bed| bed.massifs)
+                && minor_span(mound) >= 96
+            {
+                continue;
+            }
             let top = mound.max[1];
             let anchor = [x, top, z];
             if ground(sim, x, z) != top || !natural(sim, anchor) {
@@ -959,8 +996,17 @@ fn place(
                 return false;
             }
         }
-        if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
-            return false;
+        if !face {
+            let floor = |u, v| ground(sim, u, v);
+            // On a stepped face even a small loose stone can cross a joint.
+            let seated = if independent.is_some_and(|m| m.rockbed.is_some_and(|b| b.massifs)) {
+                seat_contacts(&mut pose, floor)
+            } else {
+                seat_boulder(&mut pose, floor)
+            };
+            if !seated {
+                return false;
+            }
         }
         // Fit first. Both open LODs share a conservative extent, while
         // the closed boulders and crest stones use a centred unit box.
@@ -1511,12 +1557,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn massif_small_chips_cannot_bridge_an_unsupported_lip() {
+        let mut pose = Transform {
+            translation: Vec3::new(8.5, 32., 8.5),
+            scale: Vec3::new(3., 1.2, 2.),
+            ..default()
+        };
+        assert!(!seat_contacts(&mut pose, |x, _| if x >= 9 { 27 } else { 32 }));
+        assert!(seat_contacts(&mut pose, |_, _| 32));
+        assert!(pose.translation.y <= 32.);
+    }
+
+    #[test]
+    fn massif_uses_local_ledge_scale_and_bounds_survey_work() {
+        let mut map = modding::map_studio::plain(512, 48).unwrap();
+        assert_eq!(massif_spacing(None), 58);
+        map.mounds = vec![modding::range::RangeMound {
+            min: [70, 48, 90], max: [221, 134, 412],
+        }];
+        assert_eq!(massif_spacing(Some(&map)), 37);
+        assert_eq!(local_span(&map, 221, 91), None);
+        assert!((local_span(&map, 120, 190).unwrap() - 43.79).abs() < 0.01);
+        map.size[0] = 10_000;
+        assert_eq!(massif_spacing(Some(&map)), 58);
+    }
+
+    #[test]
     fn rockbed_links_auto_survey_faces_without_an_extra_layer() {
         use render::ground_survey::{LAYERS, SCREE_LAYERS};
         let mut map = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
         assert!(!linked_outcrops(LAYERS, Some(&map)));
         assert!(linked_outcrops(SCREE_LAYERS, Some(&map)));
-        map.rockbed = Some(modding::range::Rockbed { seed: 7 });
+        map.rockbed = Some(modding::range::Rockbed::new(7));
         assert!(linked_outcrops(LAYERS, Some(&map)));
         assert_eq!(transported_stone(None), (0., 0.));
         let size = Vec3::new(28., 12., 28.);

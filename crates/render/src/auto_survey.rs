@@ -1663,15 +1663,19 @@ mod tests {
     fn rockbed_and_ore_lenses_fast_survey_match_simulation() {
         let mut map = modding::map_studio::plain(512,48).unwrap();
         map.authored_surface = true;
-        map.rockbed = Some(modding::range::Rockbed { seed: 4101 });
+        map.rockbed = Some(modding::range::Rockbed::new(4101));
         map.ore_lenses = Some(modding::range::OreLenses::new(39101));
         map.mounds = vec![RangeMound { min: [64,48,64], max: [211,140,213] }];
         map.rock_mounds = vec![0];
         map.blocks = vec![RangeBlock { min: [268,47,250], max: [411,48,376], material: 17 }];
-        let fast = sample_columns_fast(&map,32,32);
-        assert!(fast.iter().any(|c| c[0]>100 && c[1]==6));
-        assert!(fast.iter().any(|c| c[1]==17));
-        assert_eq!(fast,RangeTerrain::survey_layout(map));
+        map.mounds.push(RangeMound { min: [304,48,72], max: [488,143,232] });
+        for massifs in [false, true] {
+            map.rockbed.as_mut().unwrap().massifs = massifs;
+            let fast = sample_columns_fast(&map,32,32);
+            assert!(fast.iter().any(|c| c[0]>100 && c[1]==6));
+            assert!(fast.iter().any(|c| c[1]==17));
+            assert_eq!(fast,RangeTerrain::survey_layout(map.clone()));
+        }
     }
 
     #[test]

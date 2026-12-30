@@ -760,6 +760,46 @@ fn ore_lenses_snapshot_keeps_edited_voxel_and_collision() {
 }
 
 #[test]
+fn massif_preserves_tree_sites_and_reseats_trunks_in_cached_columns() {
+    let mut layout = modding::map_studio::plain(1024, 80).unwrap();
+    layout.scattered_forest = true;
+    layout.forest_regions = Some(vec![modding::range::RangeForest {
+        min: [500, 500], max: [892, 892], density: 100, fade_at_edge: false,
+        habitat: String::new(), tree_height: Some([45, 60]),
+    }]);
+    layout.mounds.push(modding::range::RangeMound {
+        min: [504, 80, 540], max: [846, 188, 786],
+    });
+    layout.rock_mounds = vec![0];
+    layout.rockbed = Some(modding::range::Rockbed::new(41));
+    let old = RangeTerrain::survey_trees(layout.clone());
+    layout.rockbed.as_mut().unwrap().massifs = true;
+    let new = RangeTerrain::survey_trees(layout.clone());
+    let cache = RangeTerrain::new(true, Some(layout.clone())).with_tree_cache(layout.size);
+    assert_eq!(old.len(), new.len());
+    let mut changed = 0;
+    for ([a, h, b, n], [x, y, z, count]) in old.into_iter().zip(new) {
+        assert_eq!((x,z,count), (a,b,n));
+        changed += usize::from(h != y);
+        assert_eq!(cache.column_of(x, z).soil_height(), y);
+        assert_ne!(cache.material(x, y-1, z), 0);
+        assert_eq!(cache.material(x, y, z), 5);
+    }
+    assert!(changed > 5);
+}
+
+#[test]
+fn massif_invalidates_soil_mounds_without_a_rock_material_list() {
+    let mut layout = modding::map_studio::plain(512,48).unwrap();
+    layout.mounds.push(modding::range::RangeMound { min: [70,48,80], max: [211,135,183] });
+    layout.rock_mounds.clear();
+    let mut next = layout.clone();
+    next.rockbed = Some(modding::range::Rockbed {seed: 7, massifs: true});
+    assert!(!RangeTerrain::changed_areas(&layout,&next).is_empty());
+    assert!(!RangeTerrain::changed_areas(&next,&layout).is_empty());
+}
+
+#[test]
 fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
     use modding::range::{OreLenses, RangeMound, Rockbed};
     let mut layout = modding::map_studio::plain(512,48).unwrap();
@@ -772,8 +812,14 @@ fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
     let mut sim = BlastRange::with_layout(config, layout.clone()).unwrap();
     let legacy = sim.state_hash();
     let mut previous = layout.clone();
-    for (bed,ore) in [(Some(4101),Some(39101)),(Some(0),Some(39101)),(None,Some(39101)),(None,None)] {
-        layout.rockbed = bed.map(|seed| Rockbed {seed});
+    for (bed,ore,massifs) in [
+        (Some(4101),Some(39101),false),
+        (Some(4101),Some(39101),true),
+        (Some(0),Some(39101),false),
+        (None,Some(39101),false),
+        (None,None,false),
+    ] {
+        layout.rockbed = bed.map(|seed| Rockbed {seed, massifs});
         layout.ore_lenses = ore.map(OreLenses::new);
         if bed == Some(0) {
             layout.ore_lenses = Some(layout.ore_lenses.unwrap().retaining(70).unwrap());
@@ -806,8 +852,13 @@ fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
         assert_eq!(sim.world.material(140,47,131),18);
         sim.world.queue_edit(voxel::Edit::dig_if(140,47,131,18));
         sim.world.flush();
-        let restored = BlastRange::restore(sim.config,&sim.snapshot()).unwrap();
+        let snap = sim.snapshot();
+        let text = sim.layout.as_ref().unwrap().to_ron().unwrap();
+        assert_eq!(text.contains("massifs"), massifs);
+        assert!(snap.windows(text.len()).any(|bytes| bytes == text.as_bytes()));
+        let restored = BlastRange::restore(sim.config,&snap).unwrap();
         assert_eq!(restored.state_hash(),sim.state_hash());
+        assert_eq!(restored.layout.as_ref().unwrap().rockbed, layout.rockbed);
         assert!(!restored.world.solid(140,47,131));
         assert_eq!(restored.world.material(140,47,131),0);
         previous = layout.clone();

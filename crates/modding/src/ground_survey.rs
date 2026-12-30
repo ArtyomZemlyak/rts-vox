@@ -76,6 +76,9 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
     if let Some(bed) = map.rockbed {
         extra.extend_from_slice(b"rockbed/1\0");
         extra.extend_from_slice(&bed.seed.to_le_bytes());
+        if bed.massifs {
+            extra.extend_from_slice(b"massifs/1\0");
+        }
     }
     checksum([domain, extra.as_slice(), text.as_bytes()])
 }
