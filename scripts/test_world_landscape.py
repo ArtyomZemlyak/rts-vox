@@ -110,6 +110,10 @@ class Landscape(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<Q",packed,32)[0],t.key)
         self.assertEqual(struct.unpack_from("<Q",packed,40)[0],ws.checksum(packed[:40],packed[48:]))
         baseline = ws.encode(t,previous,old["suns"],old["apron"])
+        # Repeat after switching profiles. A prior bake must not change
+        # the next one through the noise sequence or shared survey arrays.
+        self.assertEqual(ws.encode(t,bake(t,old),old["suns"],old["apron"]),baseline)
+        self.assertEqual(ws.encode(t,bake(t,new),new["suns"],new["apron"]),packed)
         report = check_range_mountains.compare(baseline,packed)
         self.assertGreater(report["outer_changed"],100)
         with self.assertRaisesRegex(ValueError,"No change"):
@@ -120,6 +124,22 @@ class Landscape(unittest.TestCase):
             check_range_mountains.compare(baseline,ws.encode(t,damaged,new["suns"],new["apron"]))
         short = field(16,24)
         np.testing.assert_array_equal(bake(short,choose(short)),bake(short,choose(short,"alpine")))
+
+    def test_custom_map_has_room_for_real_orogeny_beyond_the_protected_rim(self):
+        # The 48-row V10 fixture exercises the alpine base and snow, but
+        # the protected margins meet before uplift can form spurs there.
+        # Check just the outside height chart on a 4096 dm plain.
+        height = np.full((256,256),80.,dtype="f")
+        actual,_ = landscape._backdrop(height,80.,alpine=True)
+        with patch.object(landscape.range_orogeny,"uplift",return_value=np.zeros_like(height)):
+            base,_ = landscape._backdrop(height,80.,alpine=True)
+        delta = abs(actual-base)
+        self.assertGreater(np.count_nonzero(delta > 10.),1000)
+        self.assertGreater(delta.max(),100.)
+        z,x = (np.indices(height.shape,dtype="f")-127.5)*5*ws.PITCH
+        protected = np.maximum(abs(x),abs(z)) <= 2048.+2700.
+        np.testing.assert_array_equal(actual[protected],base[protected])
+        self.assertTrue((height == 80.).all())
 
     def test_exterior_continues_current_samples_and_shares_half_step_heights(self):
         h = field().height

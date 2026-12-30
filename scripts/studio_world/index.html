@@ -213,6 +213,13 @@
     </details>
     <h3>2. Соберите карту</h3>
     <p>Проверьте путь и фактическое имя файла в команде, особенно после повторной загрузки. Используйте ту же исходную сцену и свободную папку назначения.</p>
+    <label for="mountains">Дальний рельеф</label>
+    <select id="mountains" aria-describedby="mountainGuide">
+      <option value="">Как на исходной карте</option>
+      <option value="landscape">Продолжение склонов</option>
+      <option value="alpine">Альпийский хребет</option>
+    </select>
+    <p id="mountainGuide">Фон за границей поля появится в игре после сборки. Выбор хранится в команде и выпуске карты. Для изменения самого поля используйте кисть «Гребень».</p>
     <div id="tankGuide" hidden>
       <div class="inlineActions">
         <strong id="tankStatus" role="status">Без танка</strong>

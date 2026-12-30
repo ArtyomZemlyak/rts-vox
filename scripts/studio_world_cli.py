@@ -372,6 +372,12 @@ def editor(args, layers):
     if "spawn" in project and not project.get("canSpawn"):
         raise ValueError("The source does not support moving the player tank in this editor. "
                          "Rebuild with --no-spawn to remove it or keep the original map.")
+    # Keep inherited terrain distinct from an explicit command template.
+    # The sampler measures map size in dm, independently of the brush grid.
+    project["hasHorizon"] = bool(world_build.ws.terrain_belt.rings(
+        project["size"][2] // world_build.ws.PITCH))
+    if getattr(args, "mountains", None):
+        project["mountainPreset"] = args.mountains
     commands = identify(args.plan, project)
     overview = packed(layers)
     if commands:
@@ -693,9 +699,11 @@ def main(argv=None):
                              help="explicitly omit bodies and list each skipped instance")
         if name == "river":
             studio_river.options(sub)
-        if name == "build":
+        if name in ("editor", "build"):
             sub.add_argument("--mountains", choices=("alpine", "landscape"),
-                             help="Override the off-map terrain, retaining physical brush strokes")
+                             help="Set the exterior in the editor's build command or published map, "
+                                  "retaining physical brush strokes")
+        if name == "build":
             deployment = sub.add_mutually_exclusive_group()
             deployment.add_argument("--spawn", type=int, nargs=2, metavar=("X", "Z"),
                                     help="place the player tank on a flat dry pad after edits (dm)")

@@ -54,6 +54,30 @@ test("generated build command keeps the current scene, owners, base and output v
   assert.doesNotMatch(js,/innerHTML|insertAdjacentHTML/);
 });
 
+test("exterior choice is independent of the plan, source, spawn and template",()=>{
+  const base={source:"a".repeat(64),size:[2048,512,2048],zoneCount:0,canSpawn:true,spawn:[320,224]};
+  for (const buildExample of [undefined,'world build "__PLAN__" --scene "долина.ron" --out "out/a"']) {
+    const p={...base,buildExample,mountains:"alpine"};
+    const tank=tankStart(p), log=history(p,{set(){}});
+    const inherited=buildCommand(p);
+    assert.equal(inherited.template,!buildExample);
+    assert.doesNotMatch(inherited.text,/--mountains/);
+    assert.equal(buildCommand(p,tank,"landscape").text,
+      inherited.text.replace(" --spawn"," --mountains landscape --spawn"));
+    assert.equal(buildCommand({...p,mountainPreset:"alpine"}).text,
+      inherited.text.replace(" --spawn"," --mountains alpine --spawn"));
+    assert.deepEqual(buildCommand({...p,mountainPreset:"alpine"},tank,""),inherited);
+    for (const profile of ["mesa","ALPINE","alpine --out other",["alpine"],null])
+      assert.deepEqual(buildCommand(p,tank,profile),inherited);
+    assert.equal(needsUnloadWarning(log,tank,null,null,true),true);
+    assert.equal(needsUnloadWarning(log,tank,null,null,false),false);
+    tank.clear();
+    assert.match(buildCommand(p,tank,"alpine").text,/ --mountains alpine --no-spawn$/);
+    assert.deepEqual(log.plan(),{schema:"studio-world/1",source:p.source,commands:[]});
+    assert.equal(log.dirty,false);
+  }
+});
+
 test("only supported unzoned maps can pick or clear a player start",()=>{
   const blank={size:[512,512,512],canSpawn:true,zoneCount:0,spawn:[320,224]};
   for(const overrides of [{canSpawn:undefined},{canSpawn:false},{canSpawn:1},{zoneCount:7}]){
@@ -274,7 +298,7 @@ test("all guide buttons and UI references are backed by controls in this shell",
     assert.ok(ids.includes(m[1]),m[1]);
   for(const m of js.matchAll(/\bel\("([^"]+)"\)/g))
     assert.ok(ids.includes(m[1]) || js.includes('.id="'+m[1]+'"'),m[1]);
-  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","copyLayout","layoutX","layoutZ","objectsOnly","layoutGuide","layoutExample","layoutItem","chooseLayout","layoutFile","top","restoreTank","tankFeedback"])
+  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","copyLayout","layoutX","layoutZ","objectsOnly","layoutGuide","layoutExample","layoutItem","chooseLayout","layoutFile","top","restoreTank","tankFeedback","mountains","mountainGuide"])
     assert.ok(ids.includes(id),id);
   assert.match(html,/<button type="button"[^>]*id="restoreTank" hidden>/);
   assert.match(html,/world verify "out\/map"/);

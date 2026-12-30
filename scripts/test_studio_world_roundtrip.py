@@ -107,6 +107,37 @@ class Roundtrip(unittest.TestCase):
         self.assertEqual(layers[0]["commands"], self.plan["commands"])
         self.assertEqual(layers[0]["source"], self.plan["source"])
 
+    def test_editor_and_build_keep_skyline_outside_legacy_plans(self):
+        shape = self.layers[0]["size"]
+        self.layers[0].update(mountains="alpine", commands=self.plan["commands"])
+        with patch.object(cli, "native"), patch.object(cli, "source", return_value=(self.raw, self.layers)), \
+                patch.object(cli, "workshop_items", return_value=[]), \
+                patch.object(cli, "workshop_examples", return_value={}), \
+                patch.object(assets, "bundle", return_value={}), patch.object(assets, "decorate"), \
+                patch.object(cli, "document", side_effect=cli.encoded):
+            for size, override in ((512, None), (768, "landscape"), (2048, "alpine")):
+                shape[2] = size
+                page = self.root / f"editor-{size}.html"
+                options = ["--mountains", override] if override else []
+                cli.main(["editor", "--scene", str(self.base), "--out", str(page), *options])
+                project = json.loads(page.read_bytes())
+                self.assertEqual(project["hasHorizon"], size >= 768)
+                self.assertEqual(project["mountains"], "alpine")
+                self.assertEqual(project.get("mountainPreset"), override)
+                self.assertEqual(cli.maps.wrap(project, project["commands"]), self.plan)
+            with patch.object(cli, "build", return_value=dict(blocks=0, layers=24, state="ok")) as publish, \
+                    patch.object(cli, "args_for", return_value=[]):
+                for override in (None, "landscape", "alpine"):
+                    options = ["--mountains", override] if override else []
+                    cli.main(["build", "--scene", str(self.base), "--out", str(self.root / "out"), *options])
+                    _, layers, plan, *_ = publish.call_args.args
+                    self.assertEqual(layers[0]["mountains"], override or "alpine")
+                    self.assertEqual(plan, self.plan)
+            for action in ("editor", "build"):
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    cli.main([action, "--scene", str(self.base), "--out", str(self.root / "unused"),
+                              "--mountains", "mesa"])
+
     def test_optional_spawn_reopens_without_changing_source_or_history(self):
         self.publish()
         self.assertNotIn("--drive", cli.args_for(self.folder))

@@ -248,8 +248,8 @@
       }
     };
   }
-  function needsUnloadWarning(log,tank,draft,gesture) {
-    return !!(log.dirty || tank.changed || draft || gesture);
+  function needsUnloadWarning(log,tank,draft,gesture,profileChanged=false) {
+    return !!(log.dirty || tank.changed || draft || gesture || profileChanged);
   }
   function coordinates(p,values) {
     if (values.some(v=>!v.trim())) return {error:"Заполните все координаты. Например, 92,7 м — это 927 дм."};
@@ -290,11 +290,15 @@
     const out=/^out\/ford-check(?:-next(?:-\d+)?)?$/.test(p.fordTarget)?p.fordTarget:"out/ford-check";
     return {text:'python scripts/asset-studio.py world ford "'+target+'" --from '+x+' '+z+' --to '+u+' '+v+' --out "'+out+'"'};
   }
-  function buildCommand(p,tank=tankStart(p)) {
+  // An empty selection inherits the verified source. Keep both templates
+  // on a closed list of CLI options, separate from the physical edit log.
+  const mountainProfile=value=>value==="alpine" || value==="landscape" ? value : "";
+  function buildCommand(p,tank=tankStart(p),profile=p.mountainPreset) {
     const example=p.buildExample;
+    const options=(mountainProfile(profile) ? " --mountains "+profile : "")+tank.options;
     if (typeof example==="string" && example.includes("__PLAN__"))
-      return {text:example.replace("__PLAN__",PLAN_FILE)+tank.options,template:false};
-    return {text:'python scripts/asset-studio.py world build "world-plan.json" --scene "scene.ron" --out "out/map"'+tank.options,template:true};
+      return {text:example.replace("__PLAN__",PLAN_FILE)+options,template:false};
+    return {text:'python scripts/asset-studio.py world build "world-plan.json" --scene "scene.ron" --out "out/map"'+options,template:true};
   }
   const normal=s=>s.toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/,/g,".");
   function matches(key,m,term) {
@@ -407,6 +411,14 @@
     let lastLevel=null;
     const showHint = s => write(el("hint"),s);
     const tank=tankStart(p,bridge.spawnIssue);
+    const mountains=el("mountains"), preset=mountainProfile(p.mountainPreset);
+    mountains.value=preset;
+    mountains.options[0].textContent="Как на исходной карте · "+
+      (p.mountains==="alpine" ? "альпийский хребет" : "продолжение склонов");
+    if (p.hasHorizon===false) {
+      mountains.disabled=true;
+      write(el("mountainGuide"),"Длина карты по Z меньше 76,8 м. В этой съёмке нет внешнего рельефа. Для изменения поля используйте кисть «Гребень».");
+    }
     let previousPan=false, tankIssue="";
     const attached=() => !!draft || !!gesture || tank.picking;
     const modes = tools.map(([key,title],i)=>{
@@ -427,7 +439,7 @@
       el("save").classList.toggle("pending",log.dirty);
       write(el("usage"),"Правки  "+log.current.length+" / "+LIMIT);
       write(el("fileStatus"),busy ? "Сборка…" : tankIssue ? "Проверьте старт" : log.dirty ? "Не сохранено" :
-        tank.changed ? "Старт изменён" : fileAction);
+        mountains.value!==preset ? "Рельеф фона изменён" : tank.changed ? "Старт изменён" : fileAction);
       measurement();
       el("draft").hidden=!draft;
       if (draft) {
@@ -1130,7 +1142,8 @@
       resetBuildCopy?.();
       resetNoticeCopy?.();
       write(el("tankFeedback"),"");
-      cli=buildCommand(p,tank);
+      cli=buildCommand(p,tank,mountains.value);
+      if (!el("command").hidden) el("command").textContent=cli.text;
       el("buildCode").textContent=cli.text;
       if (!tank.enabled) return;
       el("tankGuide").hidden=false;
@@ -1156,6 +1169,10 @@
       help("filesGuide");
       el("pickTank").focus();
     }
+    mountains.onchange=()=>{
+      updateBuild();
+      present();
+    };
     updateBuild();
     if (!cli.template && typeof p.verifyExample==="string" && p.verifyExample.trim())
       el("verifyCode").textContent=p.verifyExample;
@@ -1203,7 +1220,8 @@
           return;
         }
         const tankNote=tank.options ? "Параметр танка есть только в команде сборки. " : "";
-        notify(status+" "+size+". "+tankNote+"В команде проверьте путь и имя "+PLAN_FILE+". "+note,
+        const terrainNote=mountains.value ? "Дальний рельеф задан командой сборки. " : "";
+        notify(status+" "+size+". "+tankNote+terrainNote+"В команде проверьте путь и имя "+PLAN_FILE+". "+note,
                large,cli.text);
       } catch(e) { report(e); }
       finally { saving=false; present(); }
@@ -1491,7 +1509,7 @@
     el("undo").onclick=()=>historyMove(false);
     el("redo").onclick=()=>historyMove(true);
     window.addEventListener("beforeunload",e=>{
-      if (!needsUnloadWarning(log,tank,draft,gesture)) return;
+      if (!needsUnloadWarning(log,tank,draft,gesture,mountains.value!==preset)) return;
       e.preventDefault();
       e.returnValue=true;
     });
