@@ -64,7 +64,10 @@ impl RangeMound {
         let nz = norm(z, 2);
         let t = (Q * Q - nx * nx - nz * nz).max(0);
         let rise = self.max[1] - self.min[1];
-        let legacy = (i64::from(rise) * t * t / (Q * Q * Q * Q)) as i32;
+        // Keep the fractional legacy rise in Q10 dm until the toe has been
+        // shaped. The integer quotient still selects exactly the old cells.
+        let support = i64::from(rise) * t * t / (Q * Q * Q);
+        let legacy = (support / Q) as i32;
         let width = self.max[0] - self.min[0];
         let depth = self.max[2] - self.min[2];
         let Some(profile) =
@@ -89,7 +92,18 @@ impl RangeMound {
             // humps and small knock-outs retain the first profile.
             let large = self.large_exposure();
             let level = massif(key, along, across, (t / Q) as i32, large);
-            return Some(self.min[1] + (rise * level / 1024).max(1));
+            let mut height = (rise * level / 1024).max(1);
+            if large {
+                // A plane can already be several cells high at the first
+                // occupied column. Use s² for the first 2.5 dm of ellipse
+                // rise s, then continue along its tangent (gain 5). The
+                // tangent avoids moving the step a few cells uphill. Both
+                // branches are >= 1 on occupied ground, and meet at C1.
+                let u = support.min(5 * Q / 2);
+                let toe = u * (2 * support - u) / (Q * Q);
+                height = i64::from(height).min(toe) as i32;
+            }
+            return Some(self.min[1] + height);
         }
         let bed = section(key, along, across);
         let delta = (bed - core).clamp(-(core * 7 / 16).min(259), 264);
@@ -196,7 +210,9 @@ fn massif(key: u32, u: i32, v: i32, t: i32, large: bool) -> i32 {
     let width = 108 + byte(3) / 3;
     let bed = |a: i32| (a * s).clamp(-width, width) - s.clamp(-width, width);
     let front = (144 + q + u / 6).clamp(0, 256);
-    let rock = stone + ((256 - front) * bed(2) / 2 + front * bed(5)) / 256;
+    // Spread the step over a third of the contact half-width. A thinner
+    // transition collapses to a single wall on tall, narrow outcrops.
+    let rock = stone + ((256 - front) * bed(2) / 2 + front * bed(3)) / 256;
 
     // Let the planar buttresses spread into talus. The radial terms only
     // limit the toe inside the legacy support, never the summit footprint.
@@ -372,6 +388,44 @@ mod tests {
             assert_eq!(section(false), legacy);
             assert_eq!(section(true), expected);
         }
+    }
+
+    #[test]
+    fn massif_toe_starts_inside_the_original_support_and_rejoins_the_face() {
+        let m = RangeMound {
+            min: [0, 48, 0],
+            max: [330, 164, 211],
+        };
+        let bed = Some(Rockbed {
+            massifs: true,
+            ..Rockbed::new(0xf9ac_5b24)
+        });
+        let section: [i32; 12] = std::array::from_fn(|i| {
+            let z = 6 + i as i32;
+            let h = m.profiled_height(192, z, bed).unwrap() - 48;
+            assert_eq!(h > 0, m.height(192, z).unwrap() > 48);
+            h
+        });
+        // Retain sub-cell position along the slope. Squaring the integer
+        // quotient instead produces another staircase a few cells inland.
+        assert_eq!(section, [0, 1, 2, 4, 7, 10, 14, 18, 20, 21, 22, 23]);
+    }
+
+    #[test]
+    fn massif_contact_spreads_across_a_steep_face_without_losing_the_ledge() {
+        let m = RangeMound {
+            min: [0, 48, 0],
+            max: [722, 219, 220],
+        };
+        let bed = Some(Rockbed {
+            massifs: true,
+            ..Rockbed::new(0x2af2_e36f)
+        });
+        let heights = [66, 70, 74].map(|z| {
+            [436, 440, 444].map(|x| m.profiled_height(x, z, bed).unwrap() - 48)
+        });
+        assert_eq!(heights, [[70, 67, 65], [92, 89, 87], [100, 100, 100]]);
+        assert_eq!(m.profiled_height(361, 110, bed), Some(219));
     }
 
     #[test]
