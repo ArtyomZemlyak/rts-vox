@@ -87,8 +87,15 @@ impl Skin {
             if k == 0 {
                 first = axis;
             }
-            across = (across-axis*axis.dot(across)).try_normalize()
-                .unwrap_or_else(|| axis.any_orthonormal_vector());
+            let lateral = across-axis*axis.dot(across);
+            // At a vertical start a one-ulp length error can leave a
+            // nonzero residual parallel to the axis. Normalizing it
+            // collapses the whole ring and its proxy into a line.
+            across = if lateral.length_squared() < 1e-8 {
+                axis.any_orthonormal_vector()
+            } else {
+                lateral.normalize()
+            };
             let side = axis.cross(across);
             let cone = if joint.is_some() { 0. } else {
                 ((after-before)/chord.length().max(0.001)).clamp(-2.0, 2.0)
@@ -667,6 +674,25 @@ mod tests {
         }
         assert!(low <= 0.15 && (11.0..14.0).contains(&high));
         assert!((6.0..9.0).contains(&radius));
+    }
+
+    #[test]
+    fn mycelium_vertical_sweep_does_not_normalize_a_parallel_residual() {
+        // Actual f32 rise of a short knot shoulder at y=80.
+        let a = Vec3::new(833.5, 79.90618, 215.5);
+        let b = Vec3::new(a.x, 80.05102, a.z);
+        for (start, end) in [(a, b), (b, a)] {
+            let mut skin = Skin::default();
+            skin.strand(&[(start, 0.11), (end, 0.41)], 6, IVORY, GOLD);
+            check_closed(&skin);
+            for (k, (p, r)) in [(start, 0.11), (end, 0.41)].into_iter().enumerate() {
+                for v in &skin.xyz[k*6..k*6+6] {
+                    let delta = Vec3::from(*v) - p;
+                    assert!(delta.y.abs() < 1e-5);
+                    assert!((delta.length()/r-1.).abs() < 0.061);
+                }
+            }
+        }
     }
 
     #[test]
