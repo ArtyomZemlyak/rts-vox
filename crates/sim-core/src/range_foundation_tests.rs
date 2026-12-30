@@ -423,3 +423,192 @@ fn warm_reset_rebuilds_moved_and_removed_footings() {
         BlastRange::with_layout(shell(), l).unwrap().state_hash()
     );
 }
+
+fn bearing_grid(layout: &RangeLayout, id: usize) -> Vec<[i32; 2]> {
+    let def = &layout.units[id];
+    let unit = if let Some(body) = layout.unit_body(id) {
+        RangeUnit::with_body(def.kind, def.at, RangeUnit::authored_body(def.kind, body).unwrap())
+    } else {
+        RangeUnit::of_kind(def.kind, def.at)
+    };
+    let shape = unit.motion.probe_shape(&unit.body);
+    let (c, s) = crate::ride::heading_of(i32::from(layout.unit_yaw(id)) * fx::angle::QUARTER);
+    let mut out = Vec::new();
+    for sx in -1..=1 {
+        for sz in -1..=1 {
+            let dx = Fx::from_int(sx * shape.half[0].max(shape.support[0]));
+            let dz = Fx::from_int(sz * shape.half[1].max(shape.support[1]));
+            out.push([
+                unit.motion.pos[0].add(dx.mul(c)).sub(dz.mul(s)).to_int_trunc(),
+                unit.motion.pos[2].add(dx.mul(s)).add(dz.mul(c)).to_int_trunc(),
+            ]);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    assert_eq!(out.len(), 9);
+    out
+}
+
+fn bearing_count(terrain: &RangeTerrain, map: &RangeLayout, id: usize) -> usize {
+    let y = map.units[id].at[1];
+    let t = foundation::tuning();
+    bearing_grid(map, id).into_iter().filter(|&[x, z]| {
+        let mut col = vec![0; y as usize];
+        terrain.column(x as u32, z as u32, 0, &mut col);
+        col.iter().enumerate().all(|(h, &mat)| {
+            assert_eq!(mat, terrain.material(x as u32, h as u32, z as u32));
+            if (h as i32) < y - t.depth { mat != 0 } else { mat == t.material }
+        })
+    }).count()
+}
+
+fn slab_layout(kind: RangeUnitKind, yaw: u8) -> RangeLayout {
+    let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    map.course = None;
+    map.blocks.clear();
+    map.battle = true;
+    map.clear_min = [64, 64];
+    map.clear_max = [600, 600];
+    map.units.truncate(1);
+    map.units[0].kind = kind;
+    map.units[0].at = [320, FLOOR, 320];
+    map.unit_yaws = vec![yaw];
+    map
+}
+
+#[test]
+fn fitted_slabs_only_change_deficient_ordinary_support_grids() {
+    use RangeUnitKind::*;
+    for kind in [TurretT1, TurretT2, PowerPlantT1] {
+        for yaw in 0..4 {
+            let map = slab_layout(kind, yaw);
+            let legacy = RangeTerrain::with_slabs(true, Some(map.clone()), false);
+            let current = RangeTerrain::new(true, Some(map.clone()));
+            let changes = yaw % 2 == 1 && kind != TurretT2;
+            assert_eq!(current.index.fitted_slabs, changes, "{kind:?} {yaw}");
+            assert_eq!(bearing_count(&legacy, &map, 0), if changes { 3 } else { 9 });
+            assert_eq!(bearing_count(&current, &map, 0), 9);
+            if !changes {
+                assert_eq!(current.index.foundations, legacy.index.foundations);
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_slabs_follow_body_aliases_without_changing_the_rooted_grid() {
+    use modding::range_frontier::{living_veins, Faction::*};
+    for (a, b) in [(Mycelium, Cybers), (Cybers, Mycelium)] {
+        let mut map = living_veins(a, b).unwrap();
+        let other = map.units.iter().position(|u| {
+            u.kind == RangeUnitKind::Base && u.allied != map.units[0].allied
+        }).unwrap();
+        assert!(!foundation::recipe(&map, true).1);
+        map.unit_body_refs.insert(other, 0);
+        map.unit_yaws.resize(map.units.len(), 0);
+        map.unit_yaws[other] = 3;
+        map.unit_yaws[0] = 1;
+        for (rooted, piles) in [(false, false), (true, false), (true, true)] {
+            map.rooted_colony = rooted;
+            map.root_piles = piles;
+            map.validate().unwrap();
+            let legacy = RangeTerrain::with_slabs(true, Some(map.clone()), false);
+            let current = RangeTerrain::new(true, Some(map.clone()));
+            assert_eq!(bearing_count(&legacy, &map, 0), if rooted { 9 } else { 1 });
+            assert_eq!(bearing_count(&legacy, &map, other), 1);
+            for id in [0, other] {
+                assert_eq!(bearing_count(&current, &map, id), 9);
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_slabs_restore_the_saved_generator_and_reset_to_the_new_one() {
+    let map = slab_layout(RangeUnitKind::TurretT1, 1);
+    let mut fresh = BlastRange::with_layout(shell(), map.clone()).unwrap();
+    let before = fresh.snapshot();
+    let pos = crate::blast::snapshot_payload_offset(&before);
+    assert_eq!(&before[pos..pos + 4], &foundation::TAG.to_le_bytes());
+    let mut old_bytes = before.clone();
+    // This undamaged map uses the same authored RON and initial actor state.
+    old_bytes.drain(pos..pos + 6);
+    let mut old = BlastRange::restore(shell(), &old_bytes).unwrap();
+    assert_eq!(old.snapshot(), old_bytes);
+    assert!(!old.same_authored_terrain(&map));
+    assert_ne!(old.world.material(320, 15, 345), foundation::tuning().material);
+    let reset = old.rebuilt_with_layout(shell(), map.clone(), &placement::Validator::default()).unwrap();
+    assert_eq!(reset.snapshot(), before);
+    assert_eq!(reset.world.material(320, 15, 345), foundation::tuning().material);
+    drop(reset);
+    drop(old);
+    fresh.control();
+    let at = fresh.units[0].motion.pos;
+    fresh.units[0].motion.hull.vy = Fx::from_int(10);
+    fresh.step();
+    assert_eq!(fresh.units[0].motion.pos, at);
+    assert_eq!(fresh.units[0].motion.hull.vy, Fx::ZERO);
+    fresh.world.queue_dig(320, 15, 345);
+    fresh.world.flush();
+    let saved = fresh.snapshot();
+    let restored = BlastRange::restore(shell(), &saved).unwrap();
+    assert_eq!(restored.snapshot(), saved);
+    assert_eq!(restored.world.material(320, 15, 345), 0);
+    assert_eq!(restored.world.material(320, 14, 345), foundation::tuning().material);
+}
+
+#[test]
+fn fitted_slabs_reject_a_spurious_envelope() {
+    let map = slab_layout(RangeUnitKind::TurretT1, 0);
+    let mut bytes = BlastRange::with_layout(shell(), map).unwrap().snapshot();
+    let pos = crate::blast::snapshot_payload_offset(&bytes);
+    let forged = foundation::TAG.to_le_bytes().into_iter().chain(0x8001u16.to_le_bytes());
+    bytes.splice(pos..pos, forged);
+    assert!(BlastRange::restore(shell(), &bytes).is_none());
+}
+
+
+#[test]
+fn fitted_slabs_protect_the_neighbour_even_when_the_root_is_placed_last() {
+    let mut map = slab_layout(RangeUnitKind::TurretT1, 0);
+    map.units[0].at[0] += 68;
+    map.units.push(modding::range::RangeUnitDef {
+        allied: true,
+        kind: RangeUnitKind::Base,
+        at: [320, FLOOR, 320],
+        weapon: None,
+    });
+    map.unit_yaws.push(0);
+    map.rooted_colony = true;
+    map.root_piles = true;
+    map.colony = RangeLayout::from_ron(include_str!("../../../data/range-mycelium.ron")).unwrap().colony;
+    map.colony.as_mut().unwrap().root = [250, FLOOR, 320];
+    map.allow_overlap = false;
+    let validator = placement::Validator::default();
+    // The bodies have a 10 dm gap. T1's bearing at x=363 still lies inside
+    // the collar of the outer pile at x=360, one cell below its top.
+    let old = validator.prepare_with_slabs(&map, false).unwrap();
+    assert_eq!(old.material(363, 14, 320), modding::range::strata::MAT_BEDROCK);
+    assert_eq!(bearing_count(&old, &map, 0), 8);
+    let first = validator.prepare(&map).unwrap();
+    assert!(first.index.fitted_slabs);
+    for id in 0..2 {
+        assert_eq!(bearing_count(&first, &map, id), 9);
+    }
+    map.units.swap(0, 1);
+    let second = validator.prepare(&map).unwrap();
+    assert!(!second.index.fitted_slabs);
+    for id in 0..2 {
+        assert_eq!(bearing_count(&second, &map, id), 9);
+    }
+    for x in 356..=364 {
+        for z in 318..=322 {
+            for y in 4..16 {
+                assert_eq!(first.material(x, y, z), second.material(x, y, z));
+            }
+        }
+    }
+    assert_eq!(first.material(357, 14, 320), modding::range::strata::MAT_BEDROCK);
+    assert_eq!(first.material(363, 14, 320), foundation::tuning().material);
+}

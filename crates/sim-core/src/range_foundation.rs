@@ -12,11 +12,75 @@ pub(super) fn tuning() -> &'static modding::foundation::Foundation {
 }
 
 pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
+    recipe(layout, true).0
+}
+
+// Like the adjacent snapshot envelopes, the tag is only present if the
+// corrected recipe actually changes terrain. No additional layout option.
+pub(super) const TAG: u32 = u32::from_le_bytes(*b"FND1");
+
+// A free-placement roster can grow without regenerating any ground.
+// Freeze the first such *building*, since mobile slots contribute no blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Source {
+    pub fitted: bool,
+    pub first_live: Option<usize>,
+}
+
+impl Source {
+    const FITTED: u16 = 1 << 15;
+
+    pub fn encode(self, slots: usize) -> Option<u16> {
+        const _: () = assert!(modding::range::MAX_RANGE_UNITS < (1 << 15));
+        let n = self.first_live.unwrap_or(slots);
+        (self.fitted || self.first_live.is_some())
+            .then_some(n as u16 | if self.fitted { Self::FITTED } else { 0 })
+    }
+
+    pub fn decode(word: Option<u16>, map: &RangeLayout) -> Option<Self> {
+        let Some(word) = word else { return Some(Self::default()) };
+        let fitted = word & Self::FITTED != 0;
+        let n = usize::from(word & !Self::FITTED);
+        let tail = map.units.get(n..)?;
+        if tail.is_empty() {
+            return fitted.then_some(Self { fitted, first_live: None });
+        }
+        // Only plain, explicitly oriented sandbox actors can join the
+        // layout live. Production and rolling stock have their own codecs.
+        if !tail[0].kind.emplacement()
+            || map.unit_yaws.len() != map.units.len()
+            || map.economy.as_ref().is_some_and(|e| e.production.is_some())
+            || tail.iter().enumerate().any(|(i, u)| {
+                u.kind.rail_car() || u.weapon.is_some() || map.unit_body(n + i).is_some()
+            })
+            || map.rail_trains.iter().any(|r| r.mounts.iter().any(|m| m.unit_index >= n))
+        {
+            return None;
+        }
+        Some(Self { fitted, first_live: Some(n) })
+    }
+}
+
+pub(super) fn recipe(
+    layout: &RangeLayout,
+    fit_slabs: bool,
+) -> (Vec<modding::range::RangeBlock>, bool) {
+    recipe_for(layout, Source { fitted: fit_slabs, first_live: None })
+}
+
+pub(super) fn recipe_for(
+    layout: &RangeLayout,
+    source: Source,
+) -> (Vec<modding::range::RangeBlock>, bool) {
+    let fit_slabs = source.fitted;
     let t = tuning();
     let mut out = Vec::new();
-    for (kind, at, rooted) in layout
+    let mut changed = false;
+    let mut collar_conflict = false;
+    for (kind, at, index, rooted) in layout
         .units
         .iter()
+        .take(source.first_live.unwrap_or(layout.units.len()))
         .enumerate()
         .filter(|&(idx, _)| {
             !layout
@@ -28,14 +92,15 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
             let rooted = layout.rooted_colony
                 && u.kind == RangeUnitKind::Base
                 && layout.colony.is_some_and(|s| s.allied == u.allied);
-            (u.kind, u.at, rooted.then_some(i))
+            (u.kind, u.at, Some(i), rooted)
         })
-        .chain((!layout.battle).then_some((layout.gun_kind, layout.gun, None)))
-        .filter(|(kind, _, _)| kind.emplacement())
+        .chain((!layout.battle).then_some((layout.gun_kind, layout.gun, None, false)))
+        .filter(|(kind, _, _, _)| kind.emplacement())
     {
         let unit = RangeUnit::of_kind(kind, at);
         let mut shape = unit.motion.probe_shape(&unit.body);
-        if let Some(i) = rooted {
+        let stock = std::array::from_fn::<_, 2, _>(|a| shape.half[a].max(shape.support[a]));
+        if let Some(i) = index {
             // The support grid follows the actual authored body. Avoid
             // constructing or decoding a second copy of its voxel volume.
             if let Some(def) = layout.unit_body(i) {
@@ -45,8 +110,17 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
             }
         }
         let mut span = std::array::from_fn::<_, 2, _>(|a| shape.half[a].max(shape.support[a]));
-        if rooted.is_some_and(|i| layout.unit_yaw(i) % 2 != 0) {
+        if index.is_some_and(|i| layout.unit_yaw(i) % 2 != 0) {
             span.swap(0, 1);
+        }
+        if !rooted {
+            // Preserve the original slab and its damage wherever all nine
+            // bearings already fit. Legacy saves always used that slab.
+            if fit_slabs && (0..2).any(|a| span[a] > stock[a] + t.margin) {
+                changed = true;
+            } else {
+                span = stock;
+            }
         }
         let half = span.map(|r| r + t.margin);
         let mut slab = modding::range::RangeBlock {
@@ -54,11 +128,24 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
             max: [at[0] + half[0] + 1, at[1], at[2] + half[1] + 1],
             material: t.material,
         };
-        if rooted.is_some() && layout.root_piles && slab.max[1] - slab.min[1] >= 2 {
+        if rooted && layout.root_piles && slab.max[1] - slab.min[1] >= 2 {
+            let start = out.len();
             mineral_roots(&mut out, &slab, at, span);
+            // Non-overlapping hulls can still share ground. A later mineral
+            // collar must not replace part of an earlier concrete support.
+            if fit_slabs && !collar_conflict {
+                let (previous, pile) = out.split_at(start);
+                collar_conflict = previous.iter().any(|a| {
+                    a.material == t.material && pile.iter().any(|b| {
+                        b.material != t.material && (0..3).all(|k| {
+                            a.min[k] < b.max[k] && b.min[k] < a.max[k]
+                        })
+                    })
+                });
+            }
             continue;
         }
-        if rooted.is_some() && slab.max[1] - slab.min[1] >= 2 {
+        if rooted && slab.max[1] - slab.min[1] >= 2 {
             // Leave the original topsoil above the buried slab. Only the
             // nine real bearings used by hold_foundation reach the surface.
             // Each can be dug out independently, like the slab beneath it.
@@ -75,7 +162,12 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
         }
         out.push(slab);
     }
-    out
+    if collar_conflict {
+        // Last writer wins in both terrain generators. Only intersections
+        // change material. Preserve relative order within each material.
+        out.sort_by_key(|b| b.material == t.material);
+    }
+    (out, changed || collar_conflict)
 }
 
 // Keep the nine load paths used by hold_foundation, including their exact

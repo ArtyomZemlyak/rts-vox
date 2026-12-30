@@ -275,6 +275,7 @@ pub struct PublishedSimFrame {
     units: Vec<PublishedUnit>,
     motion_defaults: Vec<motion_tuning::Values>,
     layout_units: Option<(Vec<RangeUnitDef>, Vec<u8>)>,
+    foundation_source: super::foundation::Source,
     unloading_bays: Vec<(u16, usize, [i32; 2])>,
     battle_phase: Option<battle::Phase>,
     expedition: Option<super::expedition::Progress>,
@@ -424,6 +425,7 @@ impl BlastRange {
                 self.witness,
                 world,
                 true,
+                self.foundation_source,
                 super::SceneInit::Published, // The worker supplies rails, roster and water.
                 &mut |_| {},
             )?
@@ -566,6 +568,7 @@ impl BlastRange {
             }
         }
         out.motion_defaults.clone_from(&self.motion_defaults);
+        out.foundation_source = self.foundation_source;
         match (&mut out.layout_units, &self.layout) {
             (Some((du, dy)), Some(l)) => {
                 du.clone_from(&l.units);
@@ -1083,6 +1086,7 @@ impl BlastRange {
             }
         }
         self.motion_defaults.clone_from(&frame.motion_defaults);
+        self.foundation_source = frame.foundation_source;
         if let (Some((src_u, src_y)), Some(layout)) = (&frame.layout_units, &mut self.layout) {
             layout.units.clone_from(src_u);
             layout.unit_yaws.clone_from(src_y);

@@ -3321,7 +3321,16 @@ impl RangeTerrain {
     }
     /// Conservative XZ domains of changes to terrain, including footings
     /// derived from stationary placements. Mobile rosters do not generate terrain.
+    #[cfg(test)]
     fn changed_areas(old: &RangeLayout, next: &RangeLayout) -> Vec<([i32; 2], [i32; 2])> {
+        Self::changed_areas_from(old, next, foundation::Source { fitted: true, first_live: None })
+    }
+
+    fn changed_areas_from(
+        old: &RangeLayout,
+        next: &RangeLayout,
+        foundation_source: foundation::Source,
+    ) -> Vec<([i32; 2], [i32; 2])> {
         if old.ground_level != next.ground_level
             || old.procedural_relief != next.procedural_relief
             || old.authored_surface != next.authored_surface
@@ -3341,7 +3350,7 @@ impl RangeTerrain {
             return vec![([0, 0], [next.size[0] as i32, next.size[2] as i32])];
         }
         let mut areas = Vec::new();
-        let old_foundations = foundation::blocks(old);
+        let old_foundations = foundation::recipe_for(old, foundation_source).0;
         let next_foundations = foundation::blocks(next);
         let (a, b) = changed_span(&old_foundations, &next_foundations);
         for f in old_foundations[a].iter().chain(&next_foundations[b]) {
@@ -3426,8 +3435,11 @@ impl RangeTerrain {
         areas
     }
     fn new(extended: bool, layout: Option<RangeLayout>) -> Self {
+        Self::with_slabs(extended, layout, true)
+    }
+    fn with_slabs(extended: bool, layout: Option<RangeLayout>, fit_slabs: bool) -> Self {
         Self {
-            index: range_index::Index::new(layout.as_ref()),
+            index: range_index::Index::new(layout.as_ref(), fit_slabs),
             extended,
             layout,
             tree_cache: None,
@@ -7720,6 +7732,8 @@ pub struct BlastRange {
     pub removed: usize,
     pub units: Vec<RangeUnit>,
     pub layout: Option<RangeLayout>,
+    // Cached once from the actual generated terrain, never from moving actors.
+    foundation_source: foundation::Source,
     // Immutable generator/roster selection, independent of the equipped weapon.
     extended: bool,
     witness: bool,
@@ -7887,7 +7901,7 @@ fn default_navigation_workers(units: usize) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SceneInit {
     Layout,
-    Restore,
+    Restore(foundation::Source),
     Published,
 }
 
@@ -8289,8 +8303,10 @@ impl BlastRange {
     fn with_saved_layout_for_restore(
         config: ExplosionConfig,
         layout: RangeLayout,
+        foundation_source: foundation::Source,
     ) -> Result<Self, String> {
-        Self::with_saved_layout_inner(config, layout, SceneInit::Restore, &mut |_| {})
+        let init = SceneInit::Restore(foundation_source);
+        Self::with_saved_layout_inner(config, layout, init, &mut |_| {})
     }
 
     fn with_saved_layout_inner(
@@ -8364,6 +8380,10 @@ impl BlastRange {
         let ml_enemy = self.battle.ai.ml_enemy.clone();
         let walking_ml = self.walking_ml_override.clone();
         let terrain = validator.prepare(&layout).map_err(|e| e.to_string())?;
+        let foundation_source = foundation::Source {
+            fitted: terrain.index.fitted_slabs,
+            first_live: None,
+        };
         completed("validate");
         // Keep the live world until all fallible authored placements are
         // accepted. Empty starts can still reuse the same terrain allocation.
@@ -8386,6 +8406,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
+                foundation_source,
                 SceneInit::Layout,
                 &mut completed,
             )?;
@@ -8396,7 +8417,7 @@ impl BlastRange {
             completed("ai");
             return Ok(next);
         };
-        let areas = RangeTerrain::changed_areas(old, &layout);
+        let areas = RangeTerrain::changed_areas_from(old, &layout, self.foundation_source);
         // Leave only a tiny placeholder in the scene being retired.
         let mut world = std::mem::replace(
             &mut self.world,
@@ -8413,6 +8434,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
+            foundation_source,
             SceneInit::Layout,
             &mut completed,
         )?;
@@ -8425,7 +8447,8 @@ impl BlastRange {
     }
     pub fn same_authored_terrain(&self, layout: &RangeLayout) -> bool {
         self.layout.as_ref().is_some_and(|old| {
-            old.size == layout.size && RangeTerrain::changed_areas(old, layout).is_empty()
+            old.size == layout.size
+                && RangeTerrain::changed_areas_from(old, layout, self.foundation_source).is_empty()
         })
     }
 
@@ -8445,12 +8468,22 @@ impl BlastRange {
         completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
+        let mut foundation_source = match init {
+            SceneInit::Restore(source) => source,
+            _ => foundation::Source { fitted: true, first_live: None },
+        };
         let terrain = match &layout {
             Some(map) => placement::Validator::default()
-                .prepare(map)
+                .prepare_source(map, foundation_source)
                 .map_err(|e| e.to_string())?,
             None => RangeTerrain::new(extended, None),
         };
+        if matches!(init, SceneInit::Restore(_))
+            && terrain.index.fitted_slabs != foundation_source.fitted
+        {
+            return Err("unexpected FND1 for the restored terrain".into());
+        }
+        foundation_source.fitted = terrain.index.fitted_slabs;
         completed("validate");
         let terrain = terrain.with_tree_cache(size);
         completed("trees");
@@ -8468,6 +8501,7 @@ impl BlastRange {
             witness,
             world,
             false,
+            foundation_source,
             init,
             completed,
         )
@@ -8486,6 +8520,7 @@ impl BlastRange {
             witness,
             world,
             false,
+            foundation::Source::default(),
             SceneInit::Layout,
             &mut |_| {},
         ).expect("generated walking arenas have no authored trains or ready state")
@@ -8498,6 +8533,7 @@ impl BlastRange {
         witness: bool,
         world: World,
         replica: bool,
+        foundation_source: foundation::Source,
         init: SceneInit,
         completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
@@ -8684,6 +8720,7 @@ impl BlastRange {
             removed: 0,
             units,
             layout,
+            foundation_source,
             extended,
             witness,
             removed_materials: [0; 16],
@@ -9462,6 +9499,10 @@ impl BlastRange {
         {
             b.u32(96);
             b.u64(crate::blast::foundry::catalog_fingerprint());
+        }
+        if let Some(word) = self.layout.as_ref().and_then(|l| self.foundation_source.encode(l.units.len())) {
+            b.u32(foundation::TAG);
+            b.u16(word);
         }
         if let Some(progress) = self.frontier {
             progress.save(&mut b, &self.replication);
@@ -10256,6 +10297,13 @@ impl BlastRange {
         if version == 96 {
             return None;
         }
+        let foundation_word = if version == foundation::TAG {
+            let word = s.u16();
+            version = s.u32();
+            Some(word)
+        } else {
+            None
+        };
         let saved_frontier = if version == frontier::TAG {
             let saved = frontier::Progress::read(&mut s)?;
             version = s.u32();
@@ -10639,9 +10687,12 @@ impl BlastRange {
         check_world(layout.as_ref().map_or(SIZE, |layout| layout.size))?;
         observe("world_allocation", bytes.len() - s.left(), None);
         let mut r = if let Some(layout) = layout {
-            Self::with_saved_layout_for_restore(config, layout).ok()?
+            let source = foundation::Source::decode(foundation_word, &layout)?;
+            Self::with_saved_layout_for_restore(config, layout, source).ok()?
+        } else if foundation_word.is_some() {
+            return None;
         } else {
-            Self::build_scene(config, None, extended, witness, SceneInit::Restore, &mut |_| {}).ok()?
+            Self::build_scene(config, None, extended, witness, SceneInit::Restore(foundation::Source::default()), &mut |_| {}).ok()?
         };
         // Clear any layout-initialized railway state so snapshots without Envelope 99
         // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).

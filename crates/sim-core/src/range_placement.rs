@@ -428,6 +428,22 @@ impl Validator {
     /// Keep the validated terrain index for a scene rebuild instead of
     /// constructing the same spatial bins again after placement checks.
     pub(super) fn prepare(&self, layout: &RangeLayout) -> Result<RangeTerrain, Rejection> {
+        self.prepare_with_slabs(layout, true)
+    }
+
+    pub(super) fn prepare_with_slabs(
+        &self,
+        layout: &RangeLayout,
+        fit_slabs: bool,
+    ) -> Result<RangeTerrain, Rejection> {
+        self.prepare_source(layout, super::foundation::Source { fitted: fit_slabs, first_live: None })
+    }
+
+    pub(super) fn prepare_source(
+        &self,
+        layout: &RangeLayout,
+        source: super::foundation::Source,
+    ) -> Result<RangeTerrain, Rejection> {
         layout.validate().map_err(Rejection::Layout)?;
         let mut authored = BTreeMap::new();
         for i in layout.unit_bodies.keys().chain(layout.unit_body_refs.keys()).copied() {
@@ -441,11 +457,17 @@ impl Validator {
             let head = i32::from(layout.unit_yaw(i)) * fx::angle::FULL / 4;
             authored.insert(key, Footprint::of_unit(unit, head));
         }
-        let terrain = RangeTerrain::new(true, Some(layout.clone()));
+        let mut ground = layout.clone();
+        if let Some(first) = source.first_live {
+            ground.units.truncate(first);
+            ground.unit_yaws.truncate(first);
+        }
+        let terrain = RangeTerrain::with_slabs(true, Some(ground), source.fitted);
         let mut units = vec![(self.footprint(layout.gun_kind, false), layout.gun)];
         if layout.battle || layout.gun_point {
             units.clear();
         }
+        let first_live = source.first_live.map(|id| id + units.len());
         units.extend(
             layout
                 .units
@@ -462,6 +484,16 @@ impl Validator {
                 .any(|a| at[a] + shape.min[a] < 0 || at[a] + shape.max[a] > layout.size[a] as i32)
             {
                 return Err(Rejection::Outside);
+            }
+            // Free placement tested these actors against live damage and
+            // moving hulls. Only their bounds apply to the pristine map.
+            if first_live.is_some_and(|first| i >= first) {
+                if (0..3).any(|a| at[a] + shape.min[a] < 1
+                    || at[a] + shape.max[a] >= layout.size[a] as i32 - 1)
+                {
+                    return Err(Rejection::Outside);
+                }
+                continue;
             }
             if layout.allow_overlap {
                 continue;

@@ -1679,3 +1679,92 @@ fn a_paid_blocked_product_sees_an_opening_in_the_same_tick_after_restore() {
         }
     }
 }
+
+#[test]
+fn sandbox_building_reload_preserves_live_ground_and_excavation() {
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.course = None;
+    layout.blocks.clear();
+    layout.units.clear();
+    layout.shields.clear();
+    layout.clear_min = [1, 1];
+    layout.clear_max = [639, 639];
+    layout.blocks.push(RangeBlock {
+        min: [499, 13, 499],
+        max: [502, 16, 502],
+        material: 3,
+    });
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut r = BlastRange::with_layout(config, layout).unwrap();
+    r.world.queue_dig(501, 14, 500);
+    r.world.flush();
+    let sample = |s: &BlastRange| [
+        s.world.material(500, 15, 500),
+        s.world.material(501, 14, 500),
+        s.world.material(500, 15, 518),
+    ];
+    let original = sample(&r);
+    assert_eq!(original, [3, 0, 1]);
+    let id = r.place_sandbox_unit(RangeUnitKind::TurretT1, true, [500, 16, 500], 1).unwrap();
+    assert_eq!(id, 0);
+    assert_eq!(sample(&r), original);
+    let bytes = r.snapshot();
+    let copy = BlastRange::restore(config, &bytes).unwrap();
+    assert_eq!(sample(&copy), original, "reload introduced a foundation underneath a live placement");
+    assert_eq!(copy.snapshot(), bytes);
+    assert!(copy.matter.economy.ledger.balanced());
+}
+
+
+#[test]
+fn fitted_slabs_validate_the_live_roster_boundary() {
+    use crate::blast::foundation::Source;
+    let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    map.course = None;
+    map.units.truncate(3);
+    map.unit_yaws = vec![0, 1, 2];
+    map.units[1].kind = RangeUnitKind::TurretT1;
+    assert_eq!(Source::default().encode(3), None);
+    let source = Source { fitted: false, first_live: Some(1) };
+    assert_eq!(Source::decode(source.encode(3), &map), Some(source));
+    // Neither a mobile slot, an empty suffix without a correction, nor
+    // a count outside the roster can denote the first live building.
+    for n in [0u16, 2, 3, 4, 0x7fff, 0xffff] {
+        assert!(Source::decode(Some(n), &map).is_none(), "{n}");
+    }
+    map.unit_yaws.pop();
+    assert!(Source::decode(Some(1), &map).is_none());
+    map.unit_yaws.push(2);
+    map.economy = Some(RangeEconomy::stock());
+    assert!(Source::decode(Some(1), &map).is_none());
+}
+
+#[test]
+fn fitted_slabs_and_live_placements_share_one_envelope_across_reload_and_reset() {
+    let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    map.battle = true;
+    map.course = None;
+    map.blocks.clear();
+    map.units.truncate(1);
+    map.clear_min = [1, 1];
+    map.clear_max = [639, 639];
+    map.units[0].kind = RangeUnitKind::TurretT1;
+    map.units[0].at = [320, 16, 320];
+    map.unit_yaws = vec![1];
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut r = BlastRange::with_layout(config, map).unwrap();
+    let mobile = r.place_sandbox_unit(RangeUnitKind::Tank, true, [160, 16, 160], 2).unwrap();
+    let late = r.place_sandbox_unit(RangeUnitKind::TurretT1, true, [480, 16, 470], 0).unwrap();
+    assert_eq!((mobile, late), (1, 2));
+    let bytes = r.snapshot();
+    let pos = crate::blast::snapshot_payload_offset(&bytes);
+    assert_eq!(&bytes[pos..pos + 6], b"FND1\x02\x80");
+    let mut copy = BlastRange::restore(config, &bytes).unwrap();
+    assert_eq!(copy.snapshot(), bytes);
+    assert_eq!(copy.world.material(320, 15, 345), 2);
+    assert_eq!(copy.world.material(480, 15, 470), 1);
+    let edit = copy.layout.clone().unwrap();
+    assert!(!copy.same_authored_terrain(&edit));
+    let reset = copy.rebuilt_with_layout(config, edit, &crate::blast::placement::Validator::default()).unwrap();
+    assert_eq!(reset.world.material(480, 15, 470), 2);
+}

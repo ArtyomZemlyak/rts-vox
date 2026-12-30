@@ -616,6 +616,9 @@ impl BlastRange {
                 let yaw = layout.unit_yaw(layout.unit_yaws.len());
                 layout.unit_yaws.push(yaw);
             }
+            if kind.emplacement() {
+                self.foundation_source.first_live.get_or_insert(layout.units.len());
+            }
             layout.units.push(def.clone());
             layout.unit_yaws.push(yaw % 4);
         }
