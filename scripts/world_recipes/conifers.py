@@ -97,7 +97,7 @@ def _joint(y, reach, drop, angle, t):
     )
 
 
-def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=False, smooth=True):
+def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=False, smooth=True, daughter=False):
     """Transfer the normal of this tuft, retaining the fold across its spine."""
     dx, dz = side
     a = len(out)
@@ -118,15 +118,15 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
     # Share the inclination at a node across both triangles of a
     # twisted quad. Otherwise the diagonal shows up as a shading seam
     # and doubles its vertices in the runtime's indexed mesh.
-    inclination = {}
-    if smooth:
+    fan_normals = {}
+    if smooth or daughter:
         for vtx in out[a:]:
-            inclination.setdefault(vtx[6:8], []).append(abs(vtx[4]))
+            fan_normals.setdefault(vtx[6:8], []).append(vtx[3:6])
     for i in range(a, len(out)):
         x, y, z, nx, ny, nz, u, v, tint = out[i]
         if smooth:
-            slopes = inclination[(u, v)]
-            ny = sum(slopes) / len(slopes)
+            slopes = fan_normals[(u, v)]
+            ny = sum(abs(n[1]) for n in slopes) / len(slopes)
         # Smooth normals about a bough, not one sphere around the entire
         # tree. The two sides of a card must both look like lit needles.
         edge = 2 * ((u - 0.5 * (cell % 2) - 0.008) / 0.484) - 1
@@ -140,6 +140,13 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
             up + 0.15 * abs(ny),
             dz * outward + dx * 0.43 * edge + 0.50 * z,
         )
+        if daughter:
+            # The flexible young needles follow a little of the local bank.
+            # Average the two triangles at the joint before bending the soft
+            # normal, so the long diagonal remains invisible on either face.
+            fan = fan_normals[(u, v)]
+            nx, ny, nz = (n + 0.17 * sum(angles) / len(fan)
+                          for n, angles in zip((nx, ny, nz), zip(*fan)))
         r = 1.0 / max(1e-8, hypot(nx, ny, nz))
         out[i] = x, y, z, nx * r, ny * r, nz * r, u, v, tint
 
@@ -161,7 +168,7 @@ def _shoot_point(base, axes, length, bank, droop, rise, width, twist, close, edg
         # Both adjustments vanish on the woody centre line (edge zero).
         tilt = slope * slope
         across = 0.78 + 0.15 * tilt
-        slope *= 1.04 - 0.32 * f - 0.25 * tilt
+        slope *= 1.015 - 0.30 * f - 0.25 * tilt
     w = a * across + length * twist * 0.32 * f * f
     r = length * f * (1.0 - 0.18 * droop) - a * twist * 0.24 * f
     return (
@@ -182,6 +189,10 @@ def _shoots(recipe, arm, lod):
         base = _joint(y, reach, drop, angle, t)
         side = 1 if (tier + i + j) % 2 else -1
         turn = angle + side * rng.uniform(0.51, 1.37)
+        if lod == 0 and j:
+            # Lower shoots spread sideways, leaving the tip a clear path.
+            # Keep the first fork direction shared with the intermediate LOD.
+            turn += .62 * (angle + side * (1.41 - .92 * t) - turn)
         axes = cos(turn), sin(turn)
         length = reach * recipe.reach * rng.uniform(0.80, 1.26) * (1.16 - 0.46 * t)
         # Inner forks carry hanging secondary growth. The short outer
@@ -194,12 +205,22 @@ def _shoots(recipe, arm, lod):
         droop = recipe.hang * (0.20 + weight * (1.30 + 0.64 * curl))
         droop += rng.uniform(-0.14, 0.19) + 0.11 * curl
         rise = 0.15 * y + rng.uniform(0.04, 0.19) + 0.19 * (t - 0.50)
+        if lod == 0:
+            # Fan the sprays above the main fold, still following the elbow.
+            # _frame samples this same path for the visible woody daughter.
+            rise += .18 * (1.14 - .55 * t)
+            bank *= .96
         tip = partial(
             _shoot_point, base, axes, length, bank, droop, rise,
             0.48 if lod == 0 else 0.7, twist, lod == 0,
         )
         uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
         color = shade(tint, rng.uniform(0.86, 1.12))
+        if lod == 0 and uv == 2:
+            # The fresh chart has 1.36x the mean linear luma of pine and
+            # 1.69x that of fir at the cutout threshold. These tints are
+            # packed in sRGB. Keep some contrast on the terminal needles.
+            color = shade(color, .92 if cell == 0 else .84, -.48)
         # Spend one secondary quad on the main rib. Keep the first fork
         # split at .54 because its elbow also anchors the solid daughter.
         cuts = (0.0, 0.54, 1.0) if lod == 0 and j < min(3, recipe.forks)-1 else (0.0, 1.0)
@@ -240,7 +261,9 @@ def _bough(out, lod, recipe, arm):
     _spray(out, main, spans, cell, tint, (d, k), lift=recipe.normal_lift, shade_root=0.63,
            folded=folded, smooth=lod != 2)
     for tip, axes, uv, color, cuts in _shoots(recipe, arm, lod):
-        _spray(out, tip, cuts, uv, color, axes, lift=recipe.normal_lift - 0.16, shade_root=0.66)
+        shade_root = .60 if lod == 0 and uv == 2 else .66
+        _spray(out, tip, cuts, uv, color, axes, lift=recipe.normal_lift - .16,
+               shade_root=shade_root, daughter=lod == 0)
 
 
 def _limb(out, points, radius, tint, rings=4):

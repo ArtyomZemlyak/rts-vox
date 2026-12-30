@@ -311,6 +311,7 @@ def deciduous(seed, weeping):
         samples = [tuple(rng.random() for _ in range(7)) for _ in range(19)]
         cluster = len(leaves)
         elbows = []
+        ribs = []
         for j, (spin, pitch, travel, size, bank, spread, tone) in enumerate(samples[:14]):
             primary = j < 5
             if primary:
@@ -337,13 +338,17 @@ def deciduous(seed, weeping):
                 return offset(p, across, radius)
 
             turn = (travel - .5) * .93
-            corners = (edge(start, roll, -.81 * width), edge(start, roll, .81 * width),
+            # The blade narrows toward its petiole. Keep both ends
+            # centred on the stem through the final cluster fit.
+            neck = 0.62 * width
+            corners = (edge(start, roll, -neck), edge(start, roll, neck),
                        edge(end, roll + turn, width), edge(end, roll + turn, -width))
             uv = ((0,1), (1,1), (1,0), (0,0))
             tint = (.90 + .24 * tone) * (.8 + .23 * center[1])
             col = shade(0xC4C9C4 if weeping else 0x9ABAC5, tint)
             root = shade(col, .64 if primary else .79)
             colors = (root, root, col, col)
+            first = len(leaves)
             if primary:
                 mid = along(start, end, .53)
                 elbow = offset(mid, (0, 1, 0), span * (.11 + .13 * travel + .11 * nod))
@@ -355,6 +360,7 @@ def deciduous(seed, weeping):
                              colors=(colors[i], colors[k], shade(col, .94)))
             else:
                 quad(leaves, *corners, col, uvs=uv, colors=colors)
+            ribs.extend((start, end) for _ in range(first, len(leaves)))
         # The same affine contraction applies to all branches in the
         # cluster. Thus every child midline stays on its parent's elbow.
         scale = []
@@ -365,9 +371,13 @@ def deciduous(seed, weeping):
         for idx in range(cluster, len(leaves)):
             v = leaves[idx]
             x, y, z = (p + (q - p) * s for p, q, s in zip(center, v, scale))
-            n = normalized((.62*(x-center[0]) + .26*x,
-                            .15 + (y-center[1])*.81,
-                            .62*(z-center[2]) + .26*z))
+            # Transfer the local curvature of the spray onto the broader
+            # cluster normal, continuously across the shared diagonal.
+            rib = along(*ribs[idx-cluster], 1. - v[7])
+            dx, dy, dz = ((p-q)*s for p, q, s in zip(v, rib, scale))
+            n = normalized((.62*(x-center[0]) + .26*x + 0.28*dx,
+                            .15 + (y-center[1])*.81 + 0.28*dy,
+                            .62*(z-center[2]) + .26*z + 0.28*dz))
             leaves[idx] = (x, y, z) + n + v[6:]
 
     foot, fork = (0, -.075, 0), (.018,.276,-.027)
