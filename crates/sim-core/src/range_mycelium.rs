@@ -191,6 +191,10 @@ impl Vacancies {
         }
     }
 
+    fn free_count(&self) -> u32 {
+        self.bits.iter().map(|word| word.count_ones()).sum()
+    }
+
     fn available(&self) -> bool {
         self.relocate && self.first < self.bits.len()
     }
@@ -674,7 +678,12 @@ impl Network {
             }
             let (used_search, used_growth) =
                 self.advance(ground, &goals, &sites, &mut slots, search, growth);
-            if self.field.is_some() && !rescue {
+            // Rescue gets first access to every step. A search waiting on
+            // terrain need not freeze unrelated fans with unused capacity.
+            // Reserve the final vacancies while a repair is in progress.
+            if self.field.is_some()
+                && (!rescue || !slots.relocate || slots.free_count() > self.cfg.growth_budget)
+            {
                 self.explore(
                     ground,
                     &mut slots,

@@ -51,6 +51,12 @@ pub struct Growth {
     pub frond: u16,
     pub idle_ticks: u16,
     pub side_stride: u16,
+    /// Lateral steering amplitude in 1/64 of a forward step.
+    pub bend: u16,
+    /// Cadence for a new lateral bud from a working conduit.
+    pub bud_ticks: u16,
+    /// Keep this fraction of the graph available for tip turnover.
+    pub renewal_percent: u16,
 }
 
 impl Growth {
@@ -69,6 +75,9 @@ impl Growth {
             && (4..=128).contains(&g.frond)
             && g.idle_ticks > 0
             && (2..=16).contains(&g.side_stride)
+            && (1..=64).contains(&g.bend)
+            && (1..=128).contains(&g.bud_ticks)
+            && (1..=25).contains(&g.renewal_percent)
     }
 }
 

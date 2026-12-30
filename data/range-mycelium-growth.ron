@@ -1,8 +1,9 @@
-// Local detection radius starts at smell and grows with distance actually
-// explored. All lengths are in decimetres. One in side_stride advances
-// goes to a secondary or tertiary tip while there are tips of both kinds.
+// The smell radius grows with explored distance. Lengths in decimetres.
+// The leading tips take most steps on the first pass. After colonisation,
+// side_stride reverses the share in favour of the lateral fringe.
 (
     smell: 12, range_limit: 144,
-    fork_interval: 15, frond: 19,
-    idle_ticks: 104, side_stride: 3,
+    fork_interval: 14, frond: 29,
+    idle_ticks: 136, side_stride: 3,
+    bend: 41, bud_ticks: 2, renewal_percent: 8,
 )

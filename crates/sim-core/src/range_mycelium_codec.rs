@@ -8,6 +8,7 @@ use modding::range_colony::Growth;
 
 const SURVEYED: u32 = u32::from_le_bytes(*b"MYC1");
 const FORAGING: u32 = u32::from_le_bytes(*b"MYC2");
+const LIVING: u32 = u32::from_le_bytes(*b"MYC3");
 
 fn put(b: &mut Blob, p: Cell) {
     for a in p {
@@ -35,8 +36,12 @@ fn count(s: &mut Scan<'_>, limit: usize) -> Option<usize> {
 
 impl Network {
     pub fn save(&self, b: &mut Blob) {
-        b.u32(if self.field.is_some() {
-            FORAGING
+        b.u32(if let Some(f) = &self.field {
+            if f.legacy {
+                FORAGING
+            } else {
+                LIVING
+            }
         } else {
             SURVEYED
         });
@@ -121,6 +126,11 @@ impl Network {
             ] {
                 b.u16(v);
             }
+            if !f.legacy {
+                for v in [t.bend, t.bud_ticks, t.renewal_percent] {
+                    b.u16(v);
+                }
+            }
             b.u32(f.steps);
             b.u32(f.sweep);
             let (state, inc) = f.rng.state();
@@ -135,14 +145,19 @@ impl Network {
                     b.u16(t.span);
                     b.u16(t.fork);
                     b.u8(t.depth);
+                    if !f.legacy {
+                        b.u16(t.phase);
+                        b.u16(t.error as u16);
+                    }
                 }
             }
         }
     }
 
     pub fn load(s: &mut Scan<'_>) -> Option<Self> {
-        let exploring = match s.u32() {
-            FORAGING => true,
+        let version = s.u32();
+        let exploring = match version {
+            LIVING | FORAGING => true,
             SURVEYED => false,
             _ => return None,
         };
@@ -318,19 +333,26 @@ impl Network {
             if !(4..=1024).contains(&reach) {
                 return None;
             }
-            let tuning = Growth {
+            let mut tuning = Growth {
                 smell: s.u16(),
                 range_limit: s.u16(),
                 fork_interval: s.u16(),
                 frond: s.u16(),
                 idle_ticks: s.u16(),
                 side_stride: s.u16(),
+                ..Growth::stock()
             };
+            if version == LIVING {
+                tuning.bend = s.u16();
+                tuning.bud_ticks = s.u16();
+                tuning.renewal_percent = s.u16();
+            }
             if !tuning.valid() {
                 return None;
             }
             let mut f = Field::new(net.root(), reach);
             f.tuning = tuning;
+            f.legacy = version == FORAGING;
             f.costs = costs;
             f.steps = s.u32();
             f.sweep = s.u32();
@@ -352,8 +374,11 @@ impl Network {
                         span: s.u16(),
                         fork: s.u16(),
                         depth: s.u8(),
+                        phase: if version == LIVING { s.u16() } else { 0 },
+                        error: if version == LIVING { s.u16() as i16 } else { 0 },
                     };
-                    if t.bearing >= BEARINGS
+                    if t.error.unsigned_abs() > 64
+                        || t.bearing >= BEARINGS
                         || t.age >= t.span
                         || t.depth > 2
                         || (t.depth == 0) != leader

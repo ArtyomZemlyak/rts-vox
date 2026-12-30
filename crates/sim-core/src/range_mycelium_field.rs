@@ -35,7 +35,7 @@ const COMPASS: [[i32; 2]; 24] = [
     [62, -17],
 ];
 pub(super) const LEADERS: usize = COMPASS.len() / 2;
-pub(super) const LATERALS: usize = LEADERS * 4;
+pub(super) const LATERALS: usize = LEADERS * 6;
 pub(super) const BEARINGS: u8 = COMPASS.len() as u8;
 
 #[derive(Clone, Copy)]
@@ -108,12 +108,16 @@ pub(super) struct Tip {
     pub span: u16,
     pub fork: u16,
     pub depth: u8,
+    /// Independent seed for curvature and a signed subcell steering error.
+    pub phase: u16,
+    pub error: i16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Field {
     pub reach: u32,
     pub tuning: Growth,
+    pub legacy: bool,
     pub leaders: VecDeque<Tip>,
     pub laterals: VecDeque<Tip>,
     pub steps: u32,
@@ -138,11 +142,14 @@ impl Field {
                 span: reach as u16 * 2,
                 fork: 1 + rng.below(u32::from(tuning.fork_interval)) as u16,
                 depth: 0,
+                phase: rng.next_u32() as u16,
+                error: 0,
             });
         }
         Self {
             reach,
             tuning,
+            legacy: false,
             leaders,
             laterals: VecDeque::new(),
             steps: 0,
@@ -156,47 +163,104 @@ impl Field {
         self.leaders.iter().chain(&self.laterals)
     }
 
+    /// The old stream does not contain phases. Initialise them only at
+    /// the first actual growth pass so loading a checkpoint is lossless.
+    fn begin_growth(&mut self) {
+        if self.legacy {
+            for t in self.leaders.iter_mut().chain(&mut self.laterals) {
+                t.phase = self.rng.next_u32() as u16;
+            }
+            self.legacy = false;
+        }
+    }
+
+    fn lateral(&mut self, id: Id, bearing: u8, depth: u8) {
+        if self.laterals.len() >= LATERALS {
+            return;
+        }
+        let g = self.tuning;
+        let span = if depth == 1 {
+            g.frond / 2 + self.rng.below(u32::from(g.frond)) as u16
+        } else {
+            1 + self.rng.below(u32::from(g.frond / 2)) as u16
+        };
+        self.laterals.push_back(Tip {
+            id,
+            bearing,
+            depth,
+            span,
+            age: 0,
+            fork: 1 + self.rng.below(u32::from(span / 2).max(1)) as u16,
+            phase: self.rng.next_u32() as u16,
+            error: 0,
+        });
+    }
+
     fn sprout(&mut self, tip: &mut Tip) {
         if tip.age != tip.fork || tip.depth == 2 {
             return;
         }
         let g = self.tuning;
         let spacing = g.fork_interval + self.rng.below(u32::from(g.fork_interval)) as u16;
-        // Each primary divides near the centre. Successive crowns are
-        // launched between the preceding bearings once an area is exhausted.
-        if tip.depth == 0 && tip.bearing.is_multiple_of(6) && tip.fork <= g.fork_interval {
-            for offset in [2, BEARINGS - 2] {
-                if self.leaders.len() + 1 >= LEADERS {
-                    break;
-                }
+        // A primary forks twice at different points, on alternating sides.
+        // Children begin at the parent's actual position with their own bias.
+        if tip.depth == 0 && tip.bearing.is_multiple_of(6) && tip.fork <= 2 * g.fork_interval {
+            let first = tip.fork <= g.fork_interval;
+            let offset = if first == (tip.phase & 1 == 0) {
+                2
+            } else {
+                BEARINGS - 2
+            };
+            if self.leaders.len() + 1 < LEADERS {
                 self.leaders.push_back(Tip {
                     bearing: (tip.bearing + offset) % BEARINGS,
                     fork: tip.age + spacing,
+                    phase: self.rng.next_u32() as u16,
+                    error: 0,
                     ..*tip
                 });
             }
-        } else if self.laterals.len() < LATERALS {
-            let turn = 3 + self.rng.below(3) as u8;
+            if first {
+                tip.fork = 1 + spacing;
+                return;
+            }
+        } else if self.laterals.len() < LATERALS - LEADERS {
+            // Leave a separate slice of the queue for branches growing on
+            // older, supplied strands instead of only behind the leading tip.
+            let turn = 2 + self.rng.below(4) as u8;
             let offset = if self.rng.below(2) == 0 {
                 turn
             } else {
                 BEARINGS - turn
             };
-            let span = if tip.depth == 0 {
-                g.frond / 2 + self.rng.below(u32::from(g.frond)) as u16
-            } else {
-                g.frond / 3
-            };
-            self.laterals.push_back(Tip {
-                id: tip.id,
-                bearing: (tip.bearing + offset) % BEARINGS,
-                age: 0,
-                span,
-                fork: span / 2,
-                depth: tip.depth + 1,
-            });
+            self.lateral(tip.id, (tip.bearing + offset) % BEARINGS, tip.depth + 1);
         }
         tip.fork = tip.age + spacing;
+    }
+}
+
+impl Tip {
+    fn heading(self, root: Cell, at: Cell, g: Growth) -> [i32; 2] {
+        let [u, v] = COMPASS[self.bearing as usize];
+        // Short bends ride a longer drifting course. Both waves are local
+        // to a tip. No frame clock, floating point, or global radial phase.
+        let phase = i32::from(self.phase);
+        let wave = |period: i32, shift: i32| {
+            let t = (i32::from(self.age) + shift) % (4 * period);
+            ((t - 2 * period).abs() - period) * i32::from(g.bend) / period
+        };
+        let span = i32::from(g.fork_interval) + phase % i32::from(g.fork_interval);
+        let sway = wave(span, phase) + wave(span * 2 + 1, phase / 5) / 2;
+        let offset = (at[2] - root[2]) * u - (at[0] - root[0]) * v;
+        let correction = if self.depth == 0 {
+            (offset / (4 * i32::from(g.frond))).clamp(-24, 24)
+        } else {
+            0
+        };
+        let side = sway + phase % 15 - 7 - correction;
+        let [x, z] = [u - v * side / 64, v + u * side / 64];
+        let scale = x.abs().max(z.abs()).max(1);
+        [x * 64 / scale, z * 64 / scale]
     }
 }
 
@@ -315,52 +379,91 @@ impl Network {
     /// Leaf removals cannot invalidate a shortest path that survives them.
     pub(super) fn retire(&mut self, goals: &[Cell], anchors: &[Id]) {
         let len = self.nodes.len();
-        let free = self.cfg.max_nodes as usize - self.nodes.iter().filter(|n| n.live).count();
-        let pressure =
-            free < (self.cfg.growth_budget as usize).min((self.cfg.max_nodes as usize / 8).max(1));
-        let Some(f) = &mut self.field else { return };
-        if pressure {
-            // Relinquish the oldest unproductive directions when the living
-            // graph has reached the pool limit. A later sweep can revisit them.
-            f.laterals.clear();
-            if let Some((i, _)) = f
-                .leaders
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, t)| (t.age, key(self.nodes[t.id as usize].at)))
-            {
-                f.leaders.remove(i);
-            }
-        }
-        let f = self.field.as_ref().unwrap();
+        let cap = self.cfg.max_nodes as usize;
+        let free = cap - self.nodes.iter().filter(|n| n.live).count();
+        let Some(f) = self.field.as_mut() else {
+            return;
+        };
+        f.begin_growth();
         let timeout = f.tuning.idle_ticks;
+        let reserve = (cap * usize::from(f.tuning.renewal_percent) / 100)
+            .max((self.cfg.growth_budget as usize).min(cap / 4));
+        let pressure = free < reserve;
         let mut keep = vec![false; len];
         let mut children = vec![0u8; len];
         keep[0] = true;
+        let mut pinned = 1;
         for n in &self.nodes {
             if let Some(id) = n.parent {
                 children[id as usize] += 1;
             }
         }
-        for id in f
-            .tips()
-            .map(|t| t.id)
-            .chain(self.routes.iter().map(|r| r.tip))
+        for id in self
+            .routes
+            .iter()
+            .map(|r| r.tip)
             .chain(self.pending.map(|p| p.id))
             .chain(self.packets.iter().map(|p| p.id))
             .chain(anchors.iter().copied())
             .chain(goals.iter().filter_map(|&p| self.collector(p)))
+            .chain(
+                self.nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.live && !n.scout && n.strength > 1)
+                    .map(|(i, _)| i as Id),
+            )
         {
             let mut i = id as usize;
             while i < len && !keep[i] {
                 keep[i] = true;
+                pinned += 1;
                 let Some(parent) = self.nodes[i].parent else {
                     break;
                 };
                 i = parent as usize;
             }
         }
-        let mut leaves = VecDeque::new();
+        // The scarce resource is *unshared length*, not the tip count.
+        // Keep a working margin for the next generation. A bud on a paid
+        // trunk is cheap, even a long way from the root. Retire only paths
+        // which would consume that margin, preserving round-robin order.
+        let mut room = cap.saturating_sub(pinned);
+        if pressure {
+            room -= reserve.min(room / 2);
+        }
+        let mut path = Vec::new();
+        let mut admit = |t: &Tip, available: &mut usize| {
+            path.clear();
+            let mut i = t.id as usize;
+            while !keep[i] {
+                if path.len() >= *available {
+                    return false;
+                }
+                path.push(i);
+                let Some(p) = self.nodes[i].parent else {
+                    break;
+                };
+                i = p as usize;
+            }
+            *available -= path.len();
+            for &j in &path {
+                keep[j] = true;
+            }
+            true
+        };
+        let f = self.field.as_mut().unwrap();
+        let rim = if pressure && pinned > cap / 3 {
+            room / usize::from(f.tuning.side_stride)
+        } else {
+            0
+        };
+        room -= rim;
+        f.leaders.retain(|t| admit(t, &mut room));
+        room += rim;
+        f.laterals.retain(|t| admit(t, &mut room));
+        let mut leaves = std::collections::BinaryHeap::new();
+        let rank = |i: usize, n: &Node| (n.idle, Reverse(key(n.at)), i);
         for (i, n) in self.nodes.iter_mut().enumerate().skip(1) {
             if !n.live {
                 continue;
@@ -370,24 +473,25 @@ impl Network {
                 continue;
             }
             n.idle = n.idle.saturating_add(1);
-            if children[i] == 0 {
-                leaves.push_back(i);
+            if children[i] == 0 && (pressure || n.idle >= timeout) {
+                leaves.push(rank(i, n));
             }
         }
-        let mut left = self.cfg.growth_budget as usize;
-        while let Some(i) = leaves.pop_front() {
+        let limit = self.cfg.growth_budget as usize;
+        let mut left = limit;
+        while let Some((_, _, i)) = leaves.pop() {
             if left == 0 {
                 break;
             }
             let n = &self.nodes[i];
-            if keep[i] || (n.idle < timeout && !pressure) || (!n.scout && n.strength > 1) {
+            if keep[i] || (n.idle < timeout && !pressure) {
                 continue;
             }
             if let Some(parent) = n.parent {
                 let p = parent as usize;
                 children[p] -= 1;
-                if children[p] == 0 {
-                    leaves.push_back(p);
+                if children[p] == 0 && !keep[p] {
+                    leaves.push(rank(p, &self.nodes[p]));
                 }
             }
             self.sever(i as Id);
@@ -423,38 +527,88 @@ impl Network {
             bearing,
             age: 0,
             span: (f.reach * 2) as u16,
-            fork: f.tuning.fork_interval + 1,
+            fork: 2 * f.tuning.fork_interval + 1,
             depth: 0,
+            phase: f.rng.next_u32() as u16,
+            error: 0,
         });
     }
 
-    // A sector gives a persistent forward direction. A slow lateral drift,
-    // in integer world coordinates, bends the strand over many steps. A local
-    // comparison of legal cells lets either shoulder get around an obstacle.
-    fn sense(&self, ground: Surface<'_>, tip: Tip, slots: &Vacancies) -> Option<Cell> {
-        let at = self.nodes[tip.id as usize].at;
+    // Visit a small bounded sample of existing carriers. A fresh bud grows
+    // away from its local incoming edge, without consulting the root bearing
+    // or the deposit list. No cell appears until sense() admits a real step.
+    fn bud(&mut self) {
         let root = self.root();
-        let [u, v] = COMPASS[tip.bearing as usize];
-        let offset = (at[2] - root[2]) * u - (at[0] - root[0]) * v;
-        let f = self.field.as_ref().unwrap();
-        let wave = i32::from(f.tuning.fork_interval);
-        let phase = (i32::from(tip.age) + i32::from(tip.bearing) * wave / 3 + root[0] + root[2])
-            % (wave * 4);
-        let swing = ((phase - wave * 2).abs() - wave) * 44 / wave;
-        let correction = if tip.depth == 0 {
-            (offset / 16).clamp(-40, 40)
-        } else {
-            0
-        };
-        let side = swing - correction;
-        let heading = [u - v * side / 64, v + u * side / 64];
+        let f = self.field.as_mut().unwrap();
+        let g = f.tuning;
+        if f.laterals.len() >= LATERALS || !self.turn.is_multiple_of(u32::from(g.bud_ticks)) {
+            return;
+        }
+        let mut best = None;
+        for _ in 0..LATERALS {
+            let id = f.rng.below(self.nodes.len() as u32);
+            let n = &self.nodes[id as usize];
+            if !n.connected
+                || n.front
+                || n.source
+                || n.scout
+                || n.strength < self.cfg.reinforcement
+                || distance(n.at, root) <= 10 * u32::from(g.smell)
+            {
+                continue;
+            }
+            let Some(parent) = n.parent else {
+                continue;
+            };
+            let from = self.nodes[parent as usize].at;
+            let [dx, dz] = [n.at[0] - from[0], n.at[2] - from[2]];
+            let axis = COMPASS
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, v)| v[0] * dx + v[1] * dz)
+                .unwrap()
+                .0 as u8;
+            let turn = 4 + f.rng.below(4) as u8;
+            let bearing = (axis
+                + if f.rng.below(2) == 0 {
+                    turn
+                } else {
+                    BEARINGS - turn
+                })
+                % BEARINGS;
+            let [x, z] = COMPASS[bearing as usize];
+            let at = n.at;
+            let crowded = [2, 4].iter().any(|&step| {
+                let p = [at[0] + x * step / 64, at[1], at[2] + z * step / 64];
+                self.index
+                    .get(&p)
+                    .is_some_and(|&i| self.nodes[i as usize].live)
+            });
+            let rank = (crowded, n.links.len(), key(at), id, bearing);
+            if best.is_none_or(|old| rank < old) {
+                best = Some(rank);
+            }
+            if !crowded && n.links.len() <= 2 {
+                break;
+            }
+        }
+        if let Some((_, _, _, id, bearing)) = best {
+            f.lateral(id, bearing, 1);
+        }
+    }
+
+    /// Accumulate the transverse error instead of snapping the instantaneous
+    /// heading to an axis. Clamp after obstacles to avoid a long forced turn.
+    fn sense(&self, ground: Surface<'_>, tip: Tip, slots: &Vacancies) -> Option<(Cell, i16)> {
+        let at = self.nodes[tip.id as usize].at;
+        let heading = tip.heading(self.root(), at, self.field.as_ref().unwrap().tuning);
         let mut best = None;
         for [dx, dz] in NEIGHBOURS {
             let forward = dx * heading[0] + dz * heading[1];
             if forward < -32 {
                 continue;
             }
-            let horizontal = if dx == 0 || dz == 0 { 10 } else { 14 };
+            let residual = i32::from(tip.error) + dx * heading[1] - dz * heading[0];
             for dy in [0, -1, 1] {
                 let p = [at[0] + dx, at[1] + dy, at[2] + dz];
                 if !ground.supported(p) || !ground.clear(at, p) {
@@ -478,15 +632,15 @@ impl Network {
                     .index
                     .get(&ahead)
                     .is_some_and(|&id| self.nodes[id as usize].live);
-                let favour = forward * 100 / horizontal - 40 * dy.abs() - i32::from(busy) * 250;
-                let rank = (Reverse(favour), key(p));
+                let favour = forward - 3 * residual.abs() - 16 * dy.abs() - i32::from(busy) * 128;
+                let rank = (Reverse(favour), key(p), residual.clamp(-64, 64) as i16);
                 if best.is_none_or(|old| rank < old) {
                     best = Some(rank);
                 }
                 break;
             }
         }
-        best.map(|(_, k)| key(k))
+        best.map(|(_, k, error)| (key(k), error))
     }
 
     pub(super) fn explore(&mut self, ground: Surface<'_>, slots: &mut Vacancies, budget: u32) {
@@ -501,13 +655,24 @@ impl Network {
         {
             self.restart();
         }
+        self.bud();
+        let f = self.field.as_ref().unwrap();
+        let mature = self.nodes.len() == self.cfg.max_nodes as usize
+            && (f.leaders.len() < LEADERS / 2
+                || self
+                    .nodes
+                    .iter()
+                    .filter(|n| n.live && !n.scout)
+                    .take(self.nodes.len() / 3)
+                    .count()
+                    >= self.nodes.len() / 3);
         let mut inserted = false;
         for _ in 0..budget {
             if self.nodes.len() >= self.cfg.max_nodes as usize && !slots.available() {
                 break;
             }
             let f = self.field.as_mut().unwrap();
-            let side = f.steps.is_multiple_of(u32::from(f.tuning.side_stride));
+            let side = f.steps.is_multiple_of(u32::from(f.tuning.side_stride)) != mature;
             f.steps = f.steps.wrapping_add(1);
             let tip = if side && !f.laterals.is_empty() || f.leaders.is_empty() {
                 f.laterals.pop_front()
@@ -517,7 +682,7 @@ impl Network {
             let Some(mut tip) = tip else {
                 break;
             };
-            let Some(p) = self.sense(ground, tip, slots) else {
+            let Some((p, error)) = self.sense(ground, tip, slots) else {
                 continue;
             };
             let previous = self.index.get(&p).copied();
@@ -531,6 +696,7 @@ impl Network {
             self.append(ground, p, id);
             inserted = true;
             tip.id = id;
+            tip.error = error;
             tip.age += 1;
             if tip.age >= tip.span {
                 continue;

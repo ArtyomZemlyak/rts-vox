@@ -208,7 +208,7 @@ fn mycelium_idle_scouts_retract_and_reuse_slots_under_a_tight_budget() {
         }
     }
     assert!(reused);
-    assert_eq!(&saved(&n)[..4], b"MYC2");
+    assert_eq!(&saved(&n)[..4], b"MYC3");
     let mut bad = n.clone();
     bad.field.as_mut().unwrap().leaders.push_back(field::Tip {
         id: 0,
@@ -217,9 +217,113 @@ fn mycelium_idle_scouts_retract_and_reuse_slots_under_a_tight_budget() {
         span: 248,
         fork: 12,
         depth: 0,
+        phase: 0,
+        error: 0,
     });
     assert!(Network::load(&mut Scan::new(&saved(&bad))).is_none());
     let classic = Network::new(ROOT, n.config()).unwrap();
     assert_eq!(&saved(&classic)[..4], b"MYC1");
     restore(&classic);
+}
+
+#[test]
+fn mycelium_angle_error_and_old_scout_stream_resume_without_reseeding_the_world() {
+    let w = world(&[]);
+    let mut n = network();
+    for _ in 0..12 {
+        n.grow(&w, &[]);
+    }
+    let f = n.field.as_mut().unwrap();
+    assert!(f.leaders.iter().any(|t| t.error != 0));
+    // Reproduce the original MYC2 frontier record with no phase/error.
+    f.legacy = true;
+    for t in f.leaders.iter_mut().chain(&mut f.laterals) {
+        t.error = 0;
+        t.phase = 0;
+    }
+    let bytes = saved(&n);
+    assert_eq!(&bytes[..4], b"MYC2");
+    let mut twin = restore(&n);
+    assert_eq!(saved(&twin), bytes);
+    for _ in 0..10 {
+        n.grow(&w, &[]);
+        twin.grow(&w, &[]);
+        assert_eq!(n, twin);
+    }
+    assert_eq!(&saved(&n)[..4], b"MYC3");
+    restore(&n);
+    let f = n.field.as_mut().unwrap();
+    f.leaders.front_mut().unwrap().error = 65;
+    assert!(Network::load(&mut Scan::new(&saved(&n))).is_none());
+}
+
+#[test]
+fn mycelium_saturated_active_trunks_keep_budding_away_from_the_root() {
+    let mut goals: Vec<Cell> = (204..216)
+        .flat_map(|x| (122..134).map(move |z| [x, 3, z]))
+        .collect();
+    let mut w = world(&goals);
+    let mut n = network();
+    n.cfg.max_nodes = 1536;
+    let mut paid = 0;
+    let mut mined = 0;
+    let mut lost = 0;
+    let mut buds = BTreeSet::new();
+    let mut active = 0;
+    let mut observed_ticks = 0;
+    for t in 0..240 {
+        let previous: Vec<_> = n
+            .nodes
+            .iter()
+            .map(|q| (q.at, q.live, !q.scout && q.strength >= n.cfg.reinforcement))
+            .collect();
+        n.grow(&w, &goals);
+        if let Some(p) = n.request() {
+            let [x, y, z] = p.map(|a| a as u32);
+            w.queue_edit(Edit::dig_if(x, y, z, 17));
+            w.flush();
+            assert_eq!(w.material(x, y, z), 0);
+            assert!(n.resolve(p, 17, 420));
+            mined += 420;
+            goals.retain(|&g| g != p);
+        }
+        while let Some((_, _, amount)) = n.take_stranded() {
+            lost += amount;
+        }
+        while let Some((_, q)) = n.delivery() {
+            assert!(n.accept(q));
+            paid += q;
+        }
+        assert_eq!(mined, paid + lost + n.cargo().map(|p| p.2).sum::<u64>());
+        if t == 121 {
+            n = restore(&n);
+        }
+        if t < 150 {
+            continue;
+        }
+        assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+        observed_ticks += 1;
+        active += n.nodes.iter().filter(|q| q.connected && q.front).count();
+        for (i, q) in n.nodes.iter().enumerate() {
+            if !q.scout || !q.connected || distance(ROOT, q.at) < 220 {
+                continue;
+            }
+            if previous[i].0 == q.at && previous[i].1 {
+                continue;
+            }
+            if let Some(parent) = q.parent {
+                let j = parent as usize;
+                if previous[j].2 && previous[j].0 == n.nodes[j].at {
+                    buds.insert(n.nodes[j].at);
+                }
+            }
+        }
+    }
+    assert!(paid > 0);
+    assert!(
+        active >= 8 * observed_ticks,
+        "active tips {active} over {observed_ticks} ticks"
+    );
+    assert!(buds.len() >= 2, "renewed trunk origins {buds:?}");
+    restore(&n);
 }
