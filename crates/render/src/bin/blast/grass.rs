@@ -235,6 +235,15 @@ pub(super) struct Habitat {
     verge: f32,
 }
 
+impl Habitat {
+    /// Shared 2.8 m beds for the permanent plants and the fine grass ring.
+    /// The source is already sampled for both layers in world coordinates.
+    pub(super) fn bed(&self) -> f32 {
+        let t = ((self.verge - 0.28) / 0.44).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+}
+
 pub(super) fn habitat(x: i32, z: i32) -> Habitat {
     let (x, z) = (x as f32, z as f32);
     // 38 m moisture basins, 9.5 m hummocks and 2.8 m verge clusters.
@@ -847,12 +856,17 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         let axis = Vec3::new(s, 0.0, c);
         let along = Vec3::new(-c, 0.0, s);
         let base = at - Vec3::Y * 0.51 + along * (0.05 + 0.37 * roll(20+j));
-        let extent = width * (0.54 + 0.68 * roll(25+j));
+        // A loose low skirt overlaps its neighbours. The standing
+        // centre carries the finer seed heads above the skirt.
+        let skirt = tuft && j != 0;
+        let extent = width * (0.54 + 0.68 * roll(25+j))
+            * if skirt { 1.12 } else { 1. };
         // The narrow grass fans and older surveys use a crosswise bend.
         let width0 = if spreading { 0.64 } else { 0.42 };
         let reach = if spreading { 0.32 } else { 0.49 };
         let lean = along * high * (reach + 0.28*roll(35+j));
-        let height = (high*(0.78+0.58*roll(30+j))).max(2.23);
+        let stature = if skirt { 0.72 + 0.16 * roll(76 + j) } else { 1. };
+        let height = (high * (0.78 + 0.58 * roll(30 + j)) * stature).max(2.23);
         let columns = if spreading { 3u32 } else { 2u32 };
         let i = out.positions.len() as u32;
         let mirror = roll(51 + j)<0.5;
@@ -861,7 +875,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         // than the lateral fern fronds and the streamside sedges.
         let bow = arched && spreading;
         let twist = if bow || tuft { roll(58 + j) - 0.5 } else { 0. };
-        let run = (if j == 0 { 0.41 } else { 0.65 }) + 0.42 * roll(67 + j);
+        let run = (if j == 0 { 0.29 } else { 0.91 }) + 0.42 * roll(67 + j);
         let (stem, reach) = if bow {
             let shoot = (herb - 4) as usize;
             let tx = SHOOT_STEM_U[shoot];
@@ -895,7 +909,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                     let blade = axis * (0.27 * twist) + along * run;
                     let lift = height * t * (1. - 0.38 * twist * x);
                     let slope = along * (0.90 * twist * x * t);
-                    let span = extent * (0.26 + 0.55 * t);
+                    let span = extent * (0.36 + 0.43 * t);
                     let p = at - Vec3::Y * 0.51 + Vec3::Y * lift
                         + (blade * (t - root) + slope) * height
                         + axis * (x * span);
@@ -1175,9 +1189,12 @@ fn build_ring_tile(
                 let rooted = ((shoulder - wear) / 12. + 0.42).clamp(0., 1.);
                 pocket = seed_pocket(wx, wz, site.verge, ecology);
                 let compacted = fields.service_wear(wx, wz);
-                let filling = (0.18 + 0.64 * pocket + 0.49 * wet_grass).min(1.);
-                density = stand_density(turf, density, wet_grass, pocket, debris, rooted)
-                    * (1. - compacted).powi(2) * filling;
+                // Short, isolated tufts in the open, overlapping grass
+                // in the same beds that support the persistent bunches.
+                let filling = (0.18 + 0.64 * pocket + 0.49 * wet_grass).min(1.)
+                    * (0.56 + 0.65 * site.bed());
+                density = (stand_density(turf, density, wet_grass, pocket, debris, rooted)
+                    * filling).min(1.) * (1. - compacted).powi(2);
                 // Retain low sheltered tufts in damp pockets. The ongoing
                 // response to passing vehicles belongs to foliage stamps.
                 pressed = pressure(Vec3::new(wx as f32 + 0.5, sample.y as f32, wz as f32 + 0.5));
@@ -1194,8 +1211,10 @@ fn build_ring_tile(
 
             if let Some(fields) = fields {
                 let at = Vec3::new(sub_x, sample.y as f32, sub_z);
-                let growth = 0.48 * clump.max(wet_grass) + 0.32 * pocket +
-                    0.20 * fields.filtered(wx, wz, 2, 0);
+                let growth = 0.36 * clump.max(wet_grass)
+                    + 0.25 * pocket
+                    + 0.15 * fields.filtered(wx, wz, 2, 0)
+                    + 0.24 * site.bed();
                 let site = MeadowSite {
                     clump: growth * (1. - 0.68 * pressed),
                     trimmed: (trimmed && border < 0.5) || pressed > 0.25,
@@ -1706,6 +1725,21 @@ mod tests {
         }
         assert!(gaps > 4000 && thick > 2000);
         assert!(edges[0] < edges[1] * 0.5);
+    }
+
+    #[test]
+    fn perennial_beds_have_soft_edges_across_both_grids() {
+        let mut counts = [0; 3];
+        for z in (0..960).step_by(7) {
+            for x in [159, 319, 479, 639, 799] {
+                let a = habitat(x, z).bed();
+                let b = habitat(x + 1, z).bed();
+                // Two smoothstep derivatives, maximum 1.5 each.
+                assert!((a - b).abs() < 2.26 / (28. * 0.44));
+                counts[if a < 0.1 { 0 } else if a > 0.9 { 2 } else { 1 }] += 1;
+            }
+        }
+        assert!(counts.into_iter().all(|n| n > 60));
     }
 
     #[test]

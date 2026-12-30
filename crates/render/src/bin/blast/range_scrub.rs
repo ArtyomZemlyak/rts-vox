@@ -97,11 +97,21 @@ impl Bush {
                     * (0.79 + 0.42 * r(uid + 4));
                 (reach, h, self.radius * (0.52 + r(uid + 2) * 0.38))
             };
+            // Keep a tall centre among the reeds. The outer sprays
+            // flatten and spread, closing gaps near the water line.
+            let lateral = narrow && i != 0;
+            let (reach, h, width) = if lateral {
+                (reach * 1.26, h * (0.73 + 0.18 * r(uid + 7)), width * 1.14)
+            } else {
+                (reach, h, width)
+            };
             let sweep = r(uid + 5) * 0.48 - 0.24;
             let light = if marsh { 1. } else { 0.81 + 0.23 * reach };
             let tint = colour * ((0.80 + 0.31 * r(uid + 6)) * light);
             let j = geo.positions.len() as u32;
-            for (t, lean, span) in [(0., 0., 0.34), (0.53, 0.26, 0.76), (1., 1., 1.)] {
+            let foot = if narrow { 0.43 } else { 0.34 };
+            let shoulder = if lateral { 0.89 } else { 0.76 };
+            for (t, lean, span) in [(0., 0., foot), (0.53, 0.26, shoulder), (1., 1., 1.)] {
                 let centre = base
                     + Vec3::Y * (t * h)
                     + (forward * reach + across * sweep) * (lean * self.radius);
@@ -109,7 +119,14 @@ impl Bush {
                 for u in [0., 1.] {
                     let edge = tangent * (2. * u - 1.);
                     let mut pos = centre + edge * (width * span);
-                    let follow = grade.dot((pos - base).xz()) * (1. - 0.51 * t);
+                    let soil = grade.dot((pos - base).xz());
+                    // Keep the short outer blades above steep banks.
+                    let follow = if lateral {
+                        let limit = h * 0.22 * t;
+                        soil - (soil * 0.51 * t).clamp(-limit, limit)
+                    } else {
+                        soil * (1. - 0.51 * t)
+                    };
                     pos.y += follow;
                     let normal = (Vec3::Y * (0.56 + lean * reach) + forward * 0.83 + edge * 0.42)
                         .normalize();
@@ -206,7 +223,7 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
         }
     } else if r(9) > 0.64 {
         4
-    } else if r(5) < 0.47 {
+    } else if r(5) < 0.09 + 0.77 * sage {
         3
     } else {
         7
@@ -221,7 +238,7 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
     let height = if broad {
         1.10 + width * (0.55 + 0.45 * r(4))
     } else {
-        0.91 + width * (0.41 + 0.42 * r(4))
+        (0.91 + width * (0.41 + 0.42 * r(4))).max(1.9)
     };
     let heading = site.bunch_heading();
     // Correlate the straw and leaf colours along a bank instead of
@@ -242,11 +259,14 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
                 1 => 1.31 + 1.14 * r(24),
                 _ => 3.52 + 1.54 * r(25),
             };
-        let rise = 0.84 + 0.33 * r(11 + i);
+        // Each clump carries upright seed heads or woody tips above
+        // side leaves that splay low into neighbouring crowns.
+        let side_leaf = i != 0 && !broad;
+        let rise = (0.84 + 0.33 * r(11 + i)) * if side_leaf { 0.76 } else { 1. };
         let lean = if i == 0 {
             0.08 + 0.16 * r(26)
         } else {
-            0.39 + 0.25 * r(27 + i)
+            (if side_leaf { 0.62 } else { 0.39 }) + 0.25 * r(27 + i)
         };
         let twist = (r(31 + i) - 0.5) * 0.34;
         let reach = 0.58 + 0.23 * r(36 + i);
@@ -255,13 +275,13 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
         } else {
             1. - 0.09 * i as f32
         };
-        let spread = if broad { 0.2 } else { 0.14 };
+        let spread = if broad { 0.2 } else { 0.24 };
         let axis = Vec3::new(angle.sin(), 0., angle.cos());
         let wind = Vec3::new(-axis.z, 0., axis.x);
         let j = geo.positions.len() as u32;
         for (t, span, bend, lift) in [
             (0., spread, 0., 0.),
-            (0.51, reach * 0.73, 0.24, 0.61),
+            (0.51, reach * if side_leaf { 0.95 } else { 0.78 }, 0.24, 0.61),
             (1., reach, 1., 1.),
         ] {
             for u in [0., 1.] {
@@ -288,6 +308,20 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
             geo.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
         }
     }
+}
+
+/// Two irregular runners grow from a common parent. Vary the lateral
+/// offsets independently, but keep the projected spacing between nodes
+/// above one voxel after rounding. Count is bounded to six per family.
+fn runner(drift: Vec2, child: u32, seed: u32) -> (Vec2, f32) {
+    if child == 0 {
+        return (Vec2::ZERO, 1.);
+    }
+    let rank = child.div_ceil(2) as f32;
+    let sign = if child & 1 == 1 { 1. } else { -1. };
+    let along = sign * (4.6 * rank + 1.6 * (roll(seed, 18) - 0.5));
+    let across = (roll(seed, 13) - 0.5) * (4.6 + 1.4 * rank);
+    (drift * along + drift.perp() * across, 1. - 0.13 * rank)
 }
 
 /// One site per survey cell. Bound dense sites per tile independently, so
@@ -338,20 +372,21 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 if roll(seed, 52) > 0.10 + 0.90 * fill {
                     continue;
                 }
+                // Spend the same tile budget on fewer parents. The fine
+                // ring samples this bed too, at each blade's own root.
+                if roll(seed, 53) > 0.28 + 0.72 * site.bed() {
+                    continue;
+                }
                 let x = u - PITCH / 2 + (seed % PITCH as u32) as i32;
                 let z = v - PITCH / 2 + ((seed >> 8) % PITCH as u32) as i32;
                 let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
-                let count = 2 + (seed >> 22) % 4;
+                let count = 4 + (seed >> 22) % 3;
+                let adult = 3.3 + 4.2 * roll(seed, 14) + 1.6 * wet + 2.5 * mass;
                 for child in 0..count {
                     let s = hash(seed ^ child.wrapping_mul(0xda45_fe53));
-                    let len = if child == 0 {
-                        0.
-                    } else {
-                        4. + roll(s, 18) * 13.
-                    };
-                    let r = drift * (2. * roll(s, 17) - 1.) + drift.perp() * (roll(s, 13) - 0.5);
-                    let px = x + (r.x * len).round() as i32;
-                    let pz = z + (r.y * len).round() as i32;
+                    let (offset, stature) = runner(drift, child, s);
+                    let px = x + offset.x.round() as i32;
+                    let pz = z + offset.y.round() as i32;
                     if px < tx || px >= (tx + TILE).min(w) || pz < tz || pz >= (tz + TILE).min(d) {
                         continue;
                     }
@@ -361,8 +396,8 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                     {
                         continue;
                     }
-                    let size = (3.3 + 4.2 * roll(s, 14) + 1.6 * wet + 2.5 * mass)
-                        * (1. - 0.018 * len) * (0.71 + 0.29 * fill);
+                    let size = adult * stature * (0.95 + 0.18 * roll(s, 17))
+                        * (0.71 + 0.29 * fill);
                     if plant(px, pz, size, s) {
                         used += 1;
                         if used == BUNCH_LIMIT {
@@ -1206,6 +1241,59 @@ mod tests {
             }
         }
         assert!(tested >= 16);
+    }
+
+    #[test]
+    fn outer_reeds_clear_the_slope_at_smallest_thicket_radius() {
+        for seed in 0..128 {
+            let plant = Bush {
+                base: [80, 32, 80],
+                radius: 2.4,
+                moisture: 0.86,
+                seed,
+            };
+            let grade = Vec2::new(-0.72, 0.54);
+            let mut g = grass::TileGeometry::default();
+            plant.sprays(&mut g, grade, 2, Vec3::ONE, true);
+            for blade in g.positions.chunks_exact(6).skip(1) {
+                for &p in &blade[4..] {
+                    let tip = Vec3::from_array(p) - Vec3::new(80.5, 32., 80.5);
+                    assert!(tip.y > grade.dot(tip.xz()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runners_keep_distinct_roots_and_smaller_outer_plants() {
+        let mut linked = 0;
+        for seed in 0..512 {
+            let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
+            let mut roots = [Vec2::ZERO; 6];
+            let mut stature = [0.; 6];
+            for child in 0..6u32 {
+                let s = hash(seed ^ child.wrapping_mul(0xda45_fe53));
+                let (offset, scale) = runner(drift, child, s);
+                let i = child as usize;
+                roots[i] = offset.round();
+                stature[i] = scale * (0.95 + 0.18 * roll(s, 17));
+                if i == 0 {
+                    assert_eq!(roots[i], Vec2::ZERO);
+                    continue;
+                }
+                assert!(roots[i].length_squared() < 16. * 16.);
+                let mut closest = f32::MAX;
+                for prev in &roots[..i] {
+                    closest = closest.min(roots[i].distance_squared(*prev));
+                }
+                assert!(closest > 1.);
+                linked += usize::from(closest <= 7. * 7.);
+                if i >= 3 {
+                    assert!(stature[i] < stature[0]);
+                }
+            }
+        }
+        assert!(linked > 512 * 4);
     }
 
     #[test]
