@@ -283,8 +283,22 @@ impl Executor<'_> {
 pub(super) fn commit(actor: &mut Actor, kind: RangeUnitKind, order: Order, tick: u32) {
     let continuing =
         matches!(actor.order, Order::Pilot { .. }) && matches!(order, Order::Pilot { .. });
+    // Move and Auto share the nearest-hostile policy. A movement packet
+    // changes the route, not a charging gun's choice of target. This also
+    // covers the Auto tick at arrival before a repeated formation click.
+    // battle_orders revalidates the lock, range and line of sight on the
+    // next tick. Never inherit a point charge or an active beam/burst.
+    let tracking = order == Order::Move
+        && matches!(actor.order, Order::Move | Order::Auto)
+        && actor.target.is_some()
+        && actor.charge.is_some()
+        && actor.burst == 0;
     actor.order = order;
     if continuing {
+        return;
+    }
+    if tracking {
+        actor.pursuit = 0;
         return;
     }
     actor.target = None;

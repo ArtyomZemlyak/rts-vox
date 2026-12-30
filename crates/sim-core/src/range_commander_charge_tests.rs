@@ -120,6 +120,24 @@ fn commander_hold_cancels_real_charge_and_retarget_starts_fresh() {
 }
 
 #[test]
+fn commander_automatic_tracking_survives_route_updates_but_not_manual_aim() {
+    let mut r = scene(Order::Auto);
+    let due = charging(&mut r);
+    assert_eq!(r.battle.actors[0].target, Some(1));
+    assert!(r.battle_order(0, Order::Move, Some([340, 336])));
+    assert_eq!(r.battle_charge(0), Some(due));
+    assert_eq!(r.battle_group_move(&[(0, [350, 336])], [350, 336]), 1);
+    assert_eq!(r.battle_charge(0), Some(due));
+    assert_eq!(r.battle.actors[0].target, Some(1));
+    assert!(r.battle_order(0, Order::Ground([490, 95, 432]), None));
+    assert_eq!(r.battle_charge(0), None);
+    assert_eq!(r.battle.actors[0].target, None);
+    assert!(charging(&mut r) > due);
+    assert_eq!(r.battle_group_move(&[(0, [340, 336])], [340, 336]), 1);
+    assert_eq!(r.battle_charge(0), None);
+}
+
+#[test]
 fn commander_legacy_burst_preserves_load_bytes_and_reload_deadline() {
     let mut r = scene(Order::Attack(1));
     let actor = &mut r.battle.actors[0];
