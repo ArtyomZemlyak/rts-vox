@@ -38,6 +38,58 @@ pub(super) fn column(
     (viewport, top, probe || inspector)
 }
 
+// Only material loss on our own finished Bases is observable here.
+// Never infer attacker locations or a remaining lifetime from voxel counts.
+#[derive(Default)]
+pub(super) struct Defense {
+    frame: Option<(u64, u32)>,
+    prior: Vec<Option<u32>>,
+    until: u32,
+}
+
+impl Defense {
+    pub(super) fn observe(&mut self, scene: &Scene, race: Option<(Contest, Progress)>) -> bool {
+        let Some((_, progress)) = race.filter(|(rules, p)| {
+            own_colony(*rules) && p.outcome(*rules).is_none()
+        }) else {
+            self.frame = None;
+            self.until = 0;
+            self.prior.clear();
+            return false;
+        };
+        let sim = &scene.sim;
+        self.observe_units(scene.generation, progress.ticks, sim.units.iter().enumerate().map(|(id, u)| {
+            (u.kind == RangeUnitKind::Base && sim.allied(id) && !sim.unit_under_construction(id))
+                .then_some(if u.status.alive { u.status.attached } else { 0 })
+        }))
+    }
+
+    fn observe_units(&mut self, generation: u64, tick: u32, units: impl Iterator<Item = Option<u32>>) -> bool {
+        if self.frame == Some((generation, tick)) {
+            return tick < self.until;
+        }
+        if self.frame.is_none_or(|(session, t)| generation != session || tick < t) {
+            self.prior.clear();
+            self.until = 0;
+        }
+        self.frame = Some((generation, tick));
+        let mut len = 0;
+        for (i, size) in units.enumerate() {
+            len = i + 1;
+            if let Some(last) = self.prior.get_mut(i) {
+                if last.zip(size).is_some_and(|(before, now)| now < before) {
+                    self.until = tick.saturating_add(4 * modding::clock::HZ);
+                }
+                *last = size;
+            } else {
+                self.prior.push(size);
+            }
+        }
+        self.prior.truncate(len);
+        tick < self.until
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame {
     rules: Contest,
@@ -47,6 +99,7 @@ struct Frame {
     paused: bool,
     outcome: Option<(Phase, Reason)>,
     root_lost: bool,
+    damaged: bool,
 }
 
 impl Frame {
@@ -62,11 +115,17 @@ impl Frame {
                 .div_ceil(modding::clock::HZ),
             outcome: p.outcome(rules),
             root_lost: false,
+            damaged: false,
         }
     }
 
     fn with_root_loss(mut self, lost: bool) -> Self {
         self.root_lost = lost && own_colony(self.rules) && self.outcome.is_none();
+        self
+    }
+
+    fn with_damage(mut self, damaged: bool) -> Self {
+        self.damaged = damaged && own_colony(self.rules) && self.outcome.is_none();
         self
     }
 
@@ -100,6 +159,14 @@ impl Frame {
 
     fn title(self) -> (String, Color) {
         let Some((phase, reason)) = self.outcome else {
+            if self.damaged {
+                let warning = if self.paused { "УРОН БАЗЕ  ·  ПАУЗА" } else { "БАЗА ПОВРЕЖДЕНА" };
+                return (warning.into(), theme::DANGER_TEXT);
+            }
+            if self.root_lost {
+                let warning = if self.paused { "КОРЕНЬ ПОГИБ  ·  ПАУЗА" } else { "КОРЕНЬ ПОГИБ" };
+                return (warning.into(), theme::DANGER_TEXT);
+            }
             let name = if self.paused {
                 "МИНЕРАЛЫ  ·  ПАУЗА"
             } else {
@@ -169,7 +236,8 @@ impl Frame {
                 )
             }
             Faction::Aliens => format!("«Гребень»  ·  Синтез +{} вне квоты", mass(self.made)),
-            Faction::Mycelium => "Берегите нити. В зачёт идёт груз у корня".into(),
+            Faction::Mycelium if self.damaged => "Потеря последней базы — поражение".into(),
+            Faction::Mycelium => "Защитите базу. Зачёт груза у корня".into(),
         }
     }
 }
@@ -244,7 +312,10 @@ impl Label {
                 };
                 (rule.into(), theme::LAVENDER)
             }
-            Self::Hint => (frame.hint(), theme::INSTRUMENT),
+            Self::Hint => (
+                frame.hint(),
+                if frame.damaged && !frame.root_lost { theme::DANGER_TEXT } else { theme::INSTRUMENT },
+            ),
         }
     }
 }
@@ -362,15 +433,15 @@ fn layout(viewport: Vec2, top: f32, scanning: bool, colony: bool) -> Option<f32>
 impl Instrument<'_, '_> {
     pub(super) fn refresh(
         &mut self,
-        contest: Option<(Contest, Progress, bool)>,
+        contest: Option<(Contest, Progress, bool, bool)>,
         viewport: Vec2,
         top: f32,
         scanning: bool,
         paused: bool,
     ) -> f32 {
-        let active = contest.and_then(|(rules, p, root_lost)| {
+        let active = contest.and_then(|(rules, p, root_lost, damaged)| {
             let height = layout(viewport, top, scanning, own_colony(rules))?;
-            Some((Frame::read(rules, p, paused).with_root_loss(root_lost), height))
+            Some((Frame::read(rules, p, paused).with_root_loss(root_lost).with_damage(damaged), height))
         });
         let Some((frame, height)) = active else {
             if self.last.take().is_some() {
@@ -475,6 +546,45 @@ mod tests {
     }
 
     #[test]
+    fn frontier_damage_uses_only_own_attached_mass_and_expires_on_game_time() {
+        let mut state = Defense::default();
+        let mut read = |session, t, sizes: [Option<u32>; 2]| {
+            state.observe_units(session, t, sizes.into_iter())
+        };
+        assert!(!read(1, 1, [None, Some(100)]));
+        assert!(!read(1, 2, [Some(1), Some(101)]));
+        assert!(!read(1, 3, [None, Some(101)]));
+        assert!(read(1, 4, [None, Some(100)]));
+        assert!(read(1, 4, [None, Some(100)])); // paused
+        assert!(read(1, 4 + 4 * modding::clock::HZ - 1, [None, Some(100)]));
+        assert!(!read(1, 4 + 4 * modding::clock::HZ, [None, Some(100)]));
+        assert!(read(1, 100, [None, Some(90)]));
+        assert!(!read(2, 100, [None, Some(1)]));
+        assert!(read(2, 101, [None, Some(0)]));
+        assert!(!read(2, 50, [None, Some(4)]));
+    }
+
+    #[test]
+    fn frontier_damage_is_visible_when_notes_fold_and_never_masks_the_result() {
+        let rules = Contest { player: Faction::Mycelium, rival: Faction::Cybers, ..game() };
+        let normal = Frame::read(rules, Progress::default(), false);
+        let damaged = normal.with_damage(true);
+        assert!(damaged.title().0.contains("БАЗА"));
+        assert!(damaged.hint().contains("поражение"));
+        assert!(normal.hint().contains("базу"));
+        let paused = Frame { paused: true, ..damaged };
+        assert!(paused.title().0.contains("ПАУЗА"));
+        assert!(paused.with_root_loss(true).objective().contains("Корень погиб"));
+        for player in [Faction::Terrans, Faction::Aliens, Faction::Cybers] {
+            let f = Frame::read(Contest { player, ..game() }, Progress::default(), false);
+            assert!(f == f.with_damage(true));
+        }
+        let end = Frame { outcome: Some((Phase::Defeat, Reason::Headquarters)), ..normal };
+        assert!(end.with_damage(true) == end);
+        assert!(end.title().0.contains("ПОРАЖЕНИЕ"));
+    }
+
+    #[test]
     fn frontier_countdown_and_result_follow_completed_ticks_even_with_equal_display_values() {
         let rules = game();
         let mut p = Progress::default();
@@ -527,7 +637,10 @@ mod tests {
             assert_eq!(layout(v, top, scan, true), Some(FULL));
             let next = top + FULL + GAP;
             assert_eq!(geometry(v, next, scan, 0), Some(false));
-            assert!(geometry(v, next, scan, ROWS).is_some());
+            assert_eq!(geometry(v, next, scan, ROWS), Some(false));
+            let rows = contact_rows(free_height(v, next, scan));
+            assert_eq!(rows, if size.x == 1280. { 2 } else { ROWS });
+            assert!(next + TITLE + BODY + ROW * rows as f32 <= v.y - 232.);
             let (v, top, scan) = column(viewport, 64., 88., true, true);
             let h = layout(v, top, scan, true).unwrap();
             let dock = if viewport.y >= 840. { 796. } else { 536. };
@@ -546,7 +659,7 @@ mod tests {
         _colony_nodes: Query<(&Slot, &mut Node)>,
         _colony_labels: Query<(&Field, &mut Text, &mut TextColor)>,
     ) {
-        instrument.refresh(source.0.map(|(c,p)| (c,p,false)), Vec2::new(1280., 720.), 108., false, false);
+        instrument.refresh(source.0.map(|(c,p)| (c,p,false,false)), Vec2::new(1280., 720.), 108., false, false);
     }
 
     #[test]

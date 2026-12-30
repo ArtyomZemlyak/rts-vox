@@ -175,7 +175,7 @@ fn progress(c: &ContactView) -> u32 {
     }
 }
 
-fn page(view: &ColonyView, selected: Option<usize>) -> ([Option<&ContactView>; ROWS], String) {
+fn page(view: &ColonyView, selected: Option<usize>, capacity: usize) -> ([Option<&ContactView>; ROWS], String) {
     let count = view.attacks.len();
     let mut rows = [None; ROWS];
     let mut title = format!("КОНТАКТЫ   {count}");
@@ -184,14 +184,18 @@ fn page(view: &ColonyView, selected: Option<usize>) -> ([Option<&ContactView>; R
         rows[0] = Some(c);
     }
     let start = usize::from(pinned.is_some());
-    let slots = ROWS - start;
+    let available = capacity.clamp(1, ROWS);
+    let slots = available - start;
+    if slots == 0 {
+        return (rows, title);
+    }
     let pages = (count - start).div_ceil(slots).max(1);
     let current = (view.tick as usize / (sim_core::TICKS_PER_SECOND as usize * 4)) % pages;
     if pages > 1 {
         title.push_str(&format!("      {}/{}", current + 1, pages));
     }
     let others = view.attacks.iter().filter(|a| Some(a.unit) != selected);
-    for (slot, c) in rows[start..].iter_mut().zip(others.skip(current * slots)) {
+    for (slot, c) in rows[start..available].iter_mut().zip(others.skip(current * slots)) {
         *slot = Some(c);
     }
     (rows, title)
@@ -381,6 +385,7 @@ struct Frame {
     tick: u32,
     selected: Option<usize>,
     compact: bool,
+    rows: usize,
     links: bool,
     folded: bool,
     interaction: Interaction,
@@ -392,6 +397,7 @@ pub struct State {
     generation: u64,
     folded: bool,
     parents: Vec<u8>,
+    defense: frontier::Defense,
 }
 
 fn free_height(viewport: Vec2, top: f32, scanning: bool) -> f32 {
@@ -405,7 +411,12 @@ fn geometry(viewport: Vec2, top: f32, scanning: bool, count: usize) -> Option<bo
     if free < TITLE || viewport.x < WIDTH + 32. {
         return None;
     }
-    Some(free < TITLE + BODY + ROW * count.min(ROWS) as f32)
+    // A third contact must not fold the entire instrument on a 720p screen.
+    Some(free < TITLE + BODY + ROW * count.min(1) as f32)
+}
+
+fn contact_rows(free: f32) -> usize {
+    (((free - TITLE - BODY).max(0.) / ROW) as usize).min(ROWS)
 }
 
 fn display(node: &mut Mut<Node>, visible: bool) {
@@ -439,7 +450,7 @@ pub fn refresh(
     button: Query<Ref<Interaction>, With<Fold>>,
     nodes: Query<(&Slot, &mut Node)>,
     text: Query<(&Field, &mut Text, &mut TextColor)>,
-    state: Local<State>,
+    mut state: Local<State>,
     mut score: frontier::Instrument,
 ) {
     let visible = !edit.editing
@@ -447,7 +458,9 @@ pub fn refresh(
         && !pilot.is_some_and(|v| v.active())
         && !menu.is_some_and(|v| v.shown())
         && !settings.is_some_and(|v| v.open);
-    let contest = scene.sim.frontier().filter(|_| visible);
+    let race = scene.sim.frontier();
+    let damaged = state.defense.observe(&scene, race);
+    let contest = race.filter(|_| visible);
     let view = scene
         .sim
         .colony_view()
@@ -472,7 +485,7 @@ pub fn refresh(
         (viewport, top, scanning) =
             frontier::column(viewport, header_height, top, scanning, inspector);
     }
-    let score_state = contest.map(|(rules, p)| (rules, p, scene.sim.local_colony_root_lost()));
+    let score_state = contest.map(|(rules, p)| (rules, p, scene.sim.local_colony_root_lost(), damaged));
     top = score.refresh(score_state, viewport, top, scanning, scene.paused);
     let (interaction, pressed) = button
         .iter()
@@ -574,6 +587,8 @@ fn draw(
     if room == Some(false) && pressed {
         state.folded = !state.folded;
     }
+    let free = free_height(viewport, top, scanning);
+    let capacity = contact_rows(free);
     let frame = Frame {
         marker,
         quota,
@@ -581,10 +596,10 @@ fn draw(
         tick: view.tick,
         selected,
         compact: room == Some(true),
+        rows: capacity,
         // On short screens keep the contacts and move warnings into
         // the title instead of consuming another row or folding the card.
-        links: !state.folded && free_height(viewport, top, scanning)
-            >= TITLE + BODY + LINKS + ROW * view.attacks.len().min(ROWS) as f32,
+        links: room == Some(false) && !state.folded && free >= TITLE + BODY + LINKS + ROW * view.attacks.len().min(capacity) as f32,
         folded: state.folded || room == Some(true),
         interaction,
     };
@@ -601,7 +616,7 @@ fn draw(
     }
     state.last = Some(frame);
     let data = Readout::read(view, &mut state.parents, frame.marker);
-    let (rows, title) = page(view, frame.selected);
+    let (rows, title) = page(view, frame.selected, frame.rows);
     for (slot, mut node) in &mut nodes {
         match *slot {
             Slot::Card => {}
@@ -628,7 +643,7 @@ fn draw(
                 } else if frame.folded && growth {
                     "Развернуть".into()
                 } else if frame.folded {
-                    format!("Развернуть · {}", view.attacks.len())
+                    format!("Открыть · {}", view.attacks.len())
                 } else {
                     "Свернуть".into()
                 };
@@ -836,10 +851,25 @@ mod tests {
     fn selection_is_pinned_during_rotation_without_duplicate_ids() {
         let mut v = view();
         v.attacks = (0..5).map(contact).collect();
-        let ids = |v: &ColonyView| page(v, Some(3)).0.map(|c| c.map(|c| c.unit));
+        let ids = |v: &ColonyView| page(v, Some(3), ROWS).0.map(|c| c.map(|c| c.unit));
         assert_eq!(ids(&v), [Some(3), Some(0), Some(1)]);
         v.tick += 4 * sim_core::TICKS_PER_SECOND as u32;
         assert_eq!(ids(&v), [Some(3), Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn colony_frontier_keeps_contacts_visible_at_720p_even_during_capture() {
+        let mut v = view();
+        v.attacks = (0..3).map(contact).collect();
+        v.tick = 0;
+        let ids = |v: &ColonyView, capacity| {
+            page(v, Some(2), capacity).0.map(|c| c.map(|c| c.unit))
+        };
+        assert_eq!(ids(&v, 2), [Some(2), Some(0), None]);
+        v.tick = 4 * sim_core::TICKS_PER_SECOND as u32;
+        assert_eq!(ids(&v, 2), [Some(2), Some(1), None]);
+        assert_eq!(ids(&v, 1), [Some(2), None, None]);
+        assert_eq!(page(&v, None, 1).0[0].unwrap().unit, 1);
     }
 
     #[test]

@@ -112,23 +112,26 @@ fn selectable(sim: &BlastRange, id: usize) -> bool {
 }
 
 /// Receipts expire. Once they do, the ordinary allied roster remains authoritative.
-fn army(sim: &BlastRange, view: &ColonyView) -> Option<usize> {
+pub(super) fn army(sim: &BlastRange, view: &ColonyView) -> Option<usize> {
+    let available = |id| selectable(sim, id) && sim.units[id].kind != RangeUnitKind::Base;
     view.attacks
         .iter()
         .rev()
-        .find(|c| c.captured && selectable(sim, c.unit))
+        .find(|c| c.captured && available(c.unit))
         .map(|c| c.unit)
         .or_else(|| {
-            sim.units
-                .iter()
-                .enumerate()
-                .position(|(id, u)| !u.kind.emplacement() && selectable(sim, id))
+            // A Base carries the growth order. Selecting it as "troops"
+            // would make the next right-click redirect a branch instead.
+            sim.units.iter().enumerate()
+                .filter(|(id, u)| available(*id) && (!u.kind.emplacement() || u.status.weapon))
+                .min_by_key(|(_, u)| (!u.status.weapon, u.kind.emplacement()))
+                .map(|(id, _)| id)
         })
-        .or_else(|| (0..sim.units.len()).find(|&id| selectable(sim, id)))
 }
 
 struct Links {
     attack: Attack,
+    seized: bool,
     targets: [(Target, &'static str); 7],
 }
 
@@ -178,7 +181,9 @@ impl Links {
                     .map_or((Missing,""), |id| (Guide(id), ""))
             },
         ];
-        Self { attack, targets }
+        let seized = matches!(targets[Key::Army as usize].0, Unit(id)
+            if view.attacks.iter().any(|c| c.captured && c.unit == id));
+        Self { attack, seized, targets }
     }
     fn get(&self, key: Key) -> (Target, &'static str) {
         self.targets[key as usize]
@@ -450,6 +455,10 @@ pub fn refresh(
     }
     for (field, mut text, mut color) in &mut labels {
         let (caption, ink) = match *field {
+            Label::Mode if links.seized => (
+                if width < 540. { "Захват · «Войска»" } else { "Машина ваша · нажмите «Войска»" },
+                theme::CYAN,
+            ),
             Label::Mode if links.get(Key::Guide).0 != Target::Missing && width < 540. =>
                 ("Боковые ветви", theme::INSTRUMENT),
             Label::Mode => (mode(links.attack), theme::INSTRUMENT),
@@ -645,6 +654,10 @@ mod tests {
         // An obsolete receipt cannot authorize selection of a currently hostile unit.
         assert_eq!(army(&sim, &view), Some(0));
         let combat = Links::read(&sim, &view, Attack::Seize, true);
+        assert!(!combat.seized);
+        view.attacks[0].unit = 0;
+        assert!(Links::read(&sim, &view, Attack::Seize, true).seized);
+        view.attacks[0].unit = 1;
         assert_eq!(combat.get(Key::Contact).0, Target::Recall(1));
         assert_eq!(combat.get(Key::Ore).0, Target::Recall(2));
         assert_eq!(combat.get(Key::Cargo).0, Target::Pan([18, 16, 22]));

@@ -60,7 +60,11 @@ pub(crate) fn toggle(panel: &mut Panel, scene: &mut Scene, edit: &mut Workshop, 
     } else {
         panel.colony_aim = Some((scene.generation, id));
         panel.ground_move = true;
-        scene.notice = "Рост боковых ветвей · ЛКМ или ПКМ на поле или радаре · Esc отменить".into();
+        scene.notice = if scene.sim.battle.autonomous {
+            "ЛКМ/ПКМ на поле или радаре · Esc отменить. Метка передаст вам войска".into()
+        } else {
+            "Рост боковых ветвей · ЛКМ или ПКМ на поле или радаре · Esc отменить".into()
+        };
     }
 }
 
@@ -194,6 +198,10 @@ mod tests {
     use modding::range_frontier::{Contest, Faction};
 
     fn game(own: bool) -> App {
+        match_game(own, false)
+    }
+
+    fn match_game(own: bool, autonomous: bool) -> App {
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../../../data/fixture-drive.ron"))
                 .unwrap();
@@ -260,6 +268,9 @@ mod tests {
         let mut sim = BlastRange::with_layout(config(false, false), map.clone()).unwrap();
         sim.set_physics_workers(1);
         sim.set_navigation_workers(1);
+        if autonomous {
+            assert!(sim.set_ai_vs_ai(true));
+        }
         sim.start_battle().unwrap();
         let mut edit = Workshop::new(Some(map), false);
         edit.editing = false;
@@ -284,6 +295,30 @@ mod tests {
     }
     fn aim(app: &App) -> Option<[i32; 2]> {
         app.world().resource::<Scene>().sim.local_colony_marker(0)
+    }
+
+    #[test]
+    fn colony_guidance_header_reports_the_actual_takeover_and_never_lists_a_lone_base() {
+        let mut app = match_game(true, true);
+        app.add_systems(PostUpdate, hud::refresh);
+        let chip = app.world_mut().spawn((hud::HudText(0), Text::new(""))).id();
+        key(&mut app, KeyCode::KeyM);
+        assert!(app.world().resource::<Scene>().notice.contains("передаст вам войска"));
+        assert_eq!(app.world().get::<Text>(chip).unwrap().0, "ИИ × ИИ");
+        key(&mut app, KeyCode::Escape);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            assert!(scene.sim.battle.autonomous);
+            assert!(!scene.sim.battle_order(0, Order::Rally([767, 767]), None));
+            assert!(scene.sim.battle.autonomous);
+            assert!(scene.sim.battle_order(0, Order::Rally([432, 384]), None));
+            assert!(!scene.sim.battle.autonomous);
+            assert_eq!(dock::army(&scene.sim, scene.sim.colony_view().unwrap()), Some(3));
+            scene.sim.units[3].status.alive = false;
+            assert_eq!(dock::army(&scene.sim, scene.sim.colony_view().unwrap()), None);
+        }
+        app.update();
+        assert_eq!(app.world().get::<Text>(chip).unwrap().0, "ВЫ × ИИ");
     }
 
     #[test]

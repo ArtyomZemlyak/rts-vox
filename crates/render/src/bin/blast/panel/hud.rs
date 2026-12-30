@@ -2918,6 +2918,13 @@ pub fn refresh(
                         {
                             "МИШЕНИ".into()
                         }
+                        // Colony growth continues under either commander. Show
+                        // who owns the army after a manual order, even paused.
+                        sim_core::blast::battle::Phase::Fighting
+                            if edit.layout.as_ref().is_some_and(|l| l.frontier.is_some()) =>
+                        {
+                            if view.autonomous { "ИИ × ИИ" } else { "ВЫ × ИИ" }.into()
+                        }
                         sim_core::blast::battle::Phase::Fighting if compact => "БОЙ".into(),
                         sim_core::blast::battle::Phase::Fighting => "ИИ АКТИВЕН".into(),
                         sim_core::blast::battle::Phase::Victory => "ПОБЕДА".into(),
