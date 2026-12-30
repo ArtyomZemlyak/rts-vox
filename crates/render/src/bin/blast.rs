@@ -2387,25 +2387,27 @@ fn main() {
     boot.record("launch");
     app.run();
 }
+
+// Work measures damage in the simulation. Only concrete and steel have
+// distinct worn codes in the four-bit terrain ABI. In particular, 12 is
+// a hard barrier to terrain fitting: a dent in rock must stay rock (6)
+// even below a soil or ore surface. The relief pass tracks excavation.
+#[inline]
+fn has_damage_tint(m: u16) -> bool {
+    matches!(m, 2 | 3)
+}
+
 #[derive(Default)]
 pub(crate) struct SurfacePalette {
     work: std::collections::BTreeMap<[i32; 3], u32>,
-    costs: [u32; 7],
+    steel_cost: u32,
 }
 
 impl SurfacePalette {
     pub(crate) fn capture(sim: &BlastRange) -> Self {
         Self {
             work: sim.surface_work.clone(),
-            costs: [
-                1,
-                1,
-                sim_core::blast::material_work(2, &sim.config).max(1),
-                sim_core::blast::material_work(3, &sim.config).max(1),
-                1,
-                1,
-                sim_core::blast::material_work(6, &sim.config).max(1),
-            ],
+            steel_cost: sim_core::blast::material_work(3, &sim.config),
         }
     }
 
@@ -2416,21 +2418,16 @@ impl SurfacePalette {
 
     #[inline]
     pub(crate) fn map(&self, p: [i32; 3], m: u16) -> u16 {
-        if !matches!(m, 2 | 3 | 6) || self.work.is_empty() {
+        if !has_damage_tint(m) || self.work.is_empty() {
             return render::gas::distant::terrain_nibble(m) as u16;
         }
         let work = self.work.get(&p).copied().unwrap_or(0);
-        if work == 0 {
-            return m;
-        }
-        surface_tint(m, work, self.costs[m as usize]) as u16
+        surface_tint(m, work, self.steel_cost) as u16
     }
 }
 
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
-    // Only these materials have a damaged presentation palette. Air, soil,
-    // vegetation and other materials cannot be tinted by SurfaceWork.
-    if !matches!(m, 2 | 3 | 6) {
+    if !has_damage_tint(m) {
         return render::gas::distant::terrain_nibble(m);
     }
     let work = sim.surface_work.get(&p).copied().unwrap_or(0);
@@ -2441,16 +2438,15 @@ fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     surface_tint(m, work, cost)
 }
 fn surface_tint(m: u16, work: u32, cost: u32) -> u32 {
-    if work == 0 || !matches!(m, 2 | 3 | 6) {
+    if work == 0 || !has_damage_tint(m) {
         return render::gas::distant::terrain_nibble(m);
     }
-    let level = (u64::from(work) * 3 / u64::from(cost.max(1))).min(2) as u32;
-    if m == 3 {
-        if level == 0 { 3 } else { 10 }
-    } else if m == 2 || m == 6 {
+    if m == 2 {
         12
+    } else if u64::from(work) * 3 >= u64::from(cost.max(1)) {
+        10
     } else {
-        m as u32
+        3
     }
 }
 /// The window of terrain the picture keeps, in world units (ADR-318).

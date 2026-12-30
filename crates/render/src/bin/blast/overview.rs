@@ -889,6 +889,59 @@ mod tests {
     }
 
     #[test]
+    fn damaged_rock_and_ore_keep_their_ground_codes_while_walls_keep_their_barriers() {
+        let p = [7, 12, 9];
+        let mut palette = super::super::SurfacePalette::default();
+        palette.steel_cost = 12;
+        for work in [0, 1, 3, 4, u32::MAX] {
+            palette.work.insert(p, work);
+            for id in 0..=19 {
+                let base = distant::terrain_nibble(id);
+                let expected = match id {
+                    2 if work > 0 => 12,
+                    3 if work >= 4 => 10,
+                    _ => base,
+                };
+                assert_eq!(surface_tint(id, work, 12), expected, "stream {id} {work}");
+                assert_eq!(u32::from(palette.map(p, id)), expected, "overview {id} {work}");
+                assert_eq!(u32::from(palette.map([0; 3], id)), base);
+            }
+        }
+        assert_eq!(surface_tint(6, 1, 1), 6);
+        assert_eq!(surface_tint(3, u32::MAX, u32::MAX), 10);
+    }
+
+    #[test]
+    fn damaged_support_under_a_seam_preserves_the_cut_and_the_roof_gap() {
+        let mut palette = super::super::SurfacePalette::default();
+        for y in [1, 2, 3, 4, 7] {
+            palette.work.insert([7, y, 9], 1);
+        }
+        for height in [64, 448] {
+            for (raw, code) in [(1, 1), (6, 6), (7, 7), (17, 14), (18, 9), (19, 11)] {
+                let mut column = vec![0u16; height as usize];
+                column[..4].fill(6);
+                column[4] = raw;
+                column[7] = 2;
+                let mut words = encode_column(&mut column, 7, 9, |p, m| palette.map(p, m));
+                let first_top = if height > 255 {
+                    distant::mark_excavation(&mut words, 7);
+                    assert_eq!((words[1] >> 26) & 31, 1, "the cut lost two cells");
+                    words[0] >> 16
+                } else {
+                    (words[0] >> 8) & 255
+                };
+                assert_eq!(first_top, 5, "the damaged support must remain one ground span");
+                assert_eq!(material(&words, height, 3), 6);
+                assert_eq!(material(&words, height, 4), code);
+                assert_eq!(material(&words, height, 5), 0);
+                assert_eq!(material(&words, height, 6), 0);
+                assert_eq!(material(&words, height, 7), 12);
+            }
+        }
+    }
+
+    #[test]
     fn every_terrain_path_agrees_on_the_mining_palette_including_damage_and_melt() {
         let sim = BlastRange::new(config(false, false));
         let snapshot = super::super::SurfacePalette::capture(&sim);
@@ -897,7 +950,7 @@ mod tests {
             assert_eq!(surface_material(&sim, [0; 3], id), code);
             assert_eq!(u32::from(snapshot.map([0; 3], id)), code);
             assert_eq!(surface_tint(id, 0, 1), code);
-            if !matches!(id, 2 | 3 | 6) {
+            if !matches!(id, 2 | 3) {
                 assert_eq!(surface_tint(id, 42, 42), code);
             }
         }
@@ -941,6 +994,7 @@ mod tests {
             [col2[0] as i32, 30, col2[1] as i32],
             sim_core::blast::material_work(2, &sim.config),
         );
+        sim.surface_work.insert([col3[0] as i32, 30, col3[1] as i32], 1);
 
         let full_words = build_parallel(
             &OverviewSource {
