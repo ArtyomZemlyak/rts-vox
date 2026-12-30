@@ -469,7 +469,11 @@ impl BlastRange {
                 Order::Move => {
                     self.units[actor].motion.destination.is_none() && !self.hauling(actor)
                 }
-                Order::Attack(target) => self.units.get(target).is_none_or(|u| !u.status.alive),
+                // A captured target can still be alive. Its active order
+                // was disarmed in the transfer, but this actor still owns
+                // the rest of its plan. Resume via normal admission below.
+                Order::Attack(target) => self.units.get(target)
+                    .is_none_or(|u| !u.status.alive || self.allied(actor) == self.allied(target)),
                 Order::Repair(target) => !self.can_commander_repair(actor, target),
                 _ => false,
             };

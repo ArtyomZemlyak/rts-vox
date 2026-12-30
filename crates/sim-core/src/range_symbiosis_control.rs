@@ -21,6 +21,9 @@ impl BlastRange {
         };
         let Some(def) = def else { return false };
         def.allied = side;
+        // A command plan belongs to its issuer. Revoke it before any
+        // continuation can run, even if the hull is later taken back.
+        self.clear_order_queue(id);
         // Old shots keep the faction of their launch. A later capture
         // toggles only rounds still in flight, including the newer salvo.
         for round in &mut self.battle.rounds {

@@ -593,3 +593,76 @@ fn old_tether_stays_severed_even_if_the_same_slot_and_position_return() {
     let view = &a.views(&r)[0];
     assert_eq!(view.anchor, view.surface[0]);
 }
+
+
+fn queue_attack_pair(r: &mut BlastRange) {
+    use crate::blast::battle::{commands::Command, Order};
+    for target in [0, 1] {
+        assert!(r.execute_command(Command::QueueOrder {
+            actor: 2, order: Order::Attack(target), destination: None,
+        }).accepted());
+    }
+    assert_eq!(r.order_queue(2).len(), 2);
+    assert_eq!(r.battle.actors[2].order, Order::Attack(0));
+}
+
+#[test]
+fn seizure_plan_drops_old_issuer_before_any_replay_or_continuation() {
+    use crate::blast::battle::{commands::Command, Order};
+    let mut r = flat();
+    r.start_battle().unwrap();
+    queue_attack_pair(&mut r);
+    // Keep another player hull and exercise the actual opposing capture.
+    assert!(r.transfer_colony_control(1, true));
+    let old_plan = r.build_plans.clone();
+    assert!(r.transfer_colony_control(2, false));
+    assert!(r.order_queue(2).is_empty());
+    assert_eq!(r.battle.actors[2].order, Order::Hold);
+    assert!(r.battle.actors[2].target.is_none());
+    assert!(r.units[2].motion.destination.is_none());
+    assert_eq!(r.validate_build_plans(), Some(()));
+    let bytes = r.snapshot();
+    let mut copy = BlastRange::restore_serial(r.config, &bytes).expect("opposing seizure");
+    assert_eq!(copy.state_hash(), r.state_hash());
+    for a in [&mut r, &mut copy] {
+        a.order_plan_phase();
+        assert_eq!(a.battle.actors[2].order, Order::Hold);
+        assert!(!a.execute_command(Command::QueueOrder {
+            actor: 2, order: Order::Attack(1), destination: None,
+        }).accepted());
+        assert!(a.transfer_colony_control(2, true));
+        a.order_plan_phase();
+        assert_eq!(a.battle.actors[2].order, Order::Hold);
+        assert!(a.order_queue(2).is_empty());
+    }
+    assert_eq!(copy.state_hash(), r.state_hash());
+    assert!(r.transfer_colony_control(2, false));
+    r.build_plans = old_plan;
+    assert_eq!(r.validate_build_plans(), None);
+}
+
+#[test]
+fn seizure_plan_resumes_the_next_valid_target_without_issuing_new_player_input() {
+    use crate::blast::battle::{commands::Command, Order};
+    let mut r = flat();
+    r.start_battle().unwrap();
+    queue_attack_pair(&mut r);
+    assert!(r.execute_command(Command::QueueOrder {
+        actor: 2, order: Order::Hold, destination: None,
+    }).accepted());
+    assert!(r.transfer_colony_control(0, true));
+    assert!(r.battle.actors[2].target.is_none());
+    assert_eq!(r.battle.actors[2].order, Order::Auto);
+    let mut copy = BlastRange::restore_serial(r.config, &r.snapshot()).expect("captured target");
+    for a in [&mut r, &mut copy] {
+        a.order_plan_phase();
+        assert_eq!(a.battle.actors[2].order, Order::Attack(1));
+        assert_eq!(a.order_queue(2).len(), 2);
+        assert_eq!(a.order_queue(2)[1].order, Order::Hold);
+        assert!(a.transfer_colony_control(1, true));
+        a.order_plan_phase();
+        assert_eq!(a.battle.actors[2].order, Order::Hold);
+        assert_eq!(a.order_queue(2).len(), 1);
+    }
+    assert_eq!(copy.state_hash(), r.state_hash());
+}
