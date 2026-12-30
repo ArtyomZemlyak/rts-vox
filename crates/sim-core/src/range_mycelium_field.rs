@@ -448,10 +448,15 @@ impl Network {
             .packets
             .iter()
             .any(|p| !self.nodes[p.id as usize].connected);
-        if f.graft.is_some() && (free == 0 || rescue) {
+        let protected = f.graft.and_then(|g| {
+            if free == 0 || rescue {
+                return None;
+            }
+            g.protected(&self.nodes, f, cap)
+        });
+        if protected.is_none() {
             f.graft = None;
         }
-        let graft = f.graft;
         let timeout = f.tuning.idle_ticks;
         let grace = timeout / f.tuning.side_stride;
         let reserve = (cap * usize::from(f.tuning.renewal_percent) / 100)
@@ -473,7 +478,7 @@ impl Network {
             .chain(self.pending.map(|p| p.id))
             .chain(self.packets.iter().map(|p| p.id))
             .chain(anchors.iter().copied())
-            .chain(graft.into_iter().flat_map(|g| [g.base, g.tip, g.end]))
+            .chain(protected.into_iter().flatten())
             .chain(goals.iter().filter_map(|&p| self.collector(p)))
             .chain(
                 self.nodes

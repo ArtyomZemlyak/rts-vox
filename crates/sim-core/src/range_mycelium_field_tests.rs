@@ -779,3 +779,51 @@ fn mycelium_idle_trunk_pauses_extra_decay_during_a_real_packet_cut() {
     assert_eq!(twin.take_stranded().unwrap().2, 420);
     assert!(twin.take_stranded().is_none());
 }
+
+#[test]
+fn mycelium_fusion_keeps_parallel_prefix_until_a_cut_or_a_cheaper_join() {
+    let w = world(&[]);
+    let mut n = network();
+    let ground = Surface::new(&w, None, &n);
+    let p = |x: i32, z: i32| [ROOT[0] + x, ROOT[1], ROOT[2] + z];
+    for k in 1..=21 {
+        n.append(ground, p(k.min(14), (k - 14).max(0)), n.nodes.len() as Id);
+    }
+    n.packets.push_back(Packet {
+        id: 21,
+        material: 17,
+        amount: 420,
+    });
+    n.cfg.max_nodes = n.nodes.len() as u32 + 3;
+    let mut slots = Vacancies::for_pass(&n);
+    for _ in 0..2 {
+        assert_eq!(n.fuse_bend(ground, &mut slots, 18), 1);
+    }
+    n.restore_tips();
+    let first = n.index[&p(1, 1)];
+    let second = n.index[&p(2, 1)];
+    assert_eq!(n.nodes[second as usize].parent, Some(1));
+    assert_ne!(first, 1);
+    n.retire(&[], &[]);
+    n.restore_tips();
+    assert!(n.nodes[first as usize].live);
+    assert_eq!(n.field.as_ref().unwrap().graft.unwrap().tip, second);
+    let mut cut = restore(&n);
+    assert!(cut.cut(p(1, 1)));
+    assert!(cut.nodes[second as usize].connected);
+    assert!(cut.field.as_ref().unwrap().graft.is_none());
+    assert_eq!(cut.cargo().next().unwrap().2, 420);
+
+    // A different, real branch completes the same shortcut first.
+    n.cfg.max_nodes = 64;
+    for x in 3..14 {
+        n.append(ground, p(x, (x + 1) / 2), n.nodes.len() as Id);
+    }
+    let costs = &n.field.as_ref().unwrap().costs;
+    assert_eq!(costs[21], distance(ROOT, p(14, 7)));
+    n.retire(&[], &[]);
+    n.restore_tips();
+    assert!(n.field.as_ref().unwrap().graft.is_none());
+    assert_eq!(n.cargo().next().unwrap().2, 420);
+    restore(&n);
+}

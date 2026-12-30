@@ -54,7 +54,7 @@ impl Seam {
 impl Graft {
     // The prefix must still consist of real, mutually linked cells. A
     // stale tip or reused address cannot continue growing across a cut.
-    fn prefix(self, nodes: &[Node], g: Growth) -> Option<(Seam, i32)> {
+    fn prefix(self, nodes: &[Node], g: Growth, mut visit: impl FnMut(Id)) -> Option<(Seam, i32)> {
         let live = |i: Id| nodes.get(i as usize).filter(|n| n.connected);
         let seam = Seam::new(live(self.base)?.at, live(self.end)?.at, g)?;
         let step = length(seam.a, live(self.tip)?.at);
@@ -62,18 +62,36 @@ impl Graft {
             return None;
         }
         let mut i = self.base;
+        visit(i);
         for k in 1..=step {
             let p = seam.at(k);
             i = *live(i)?
                 .links
                 .iter()
                 .find(|&&id| live(id).is_some_and(|n| n.at == p))?;
+            visit(i);
         }
         (i == self.tip).then_some((seam, step))
     }
 
+    // Parent ties along a parallel channel can put a perfectly intact
+    // earlier step off the tip's parent chain. Retain the physical prefix
+    // only while the chord can still shorten the supplied route.
+    pub(super) fn protected(self, nodes: &[Node], f: &Field, cap: usize) -> Option<Vec<Id>> {
+        let mut path = Vec::new();
+        let (seam, _) = self.prefix(nodes, f.tuning, |i| path.push(i))?;
+        let projected = f.costs[self.base as usize].checked_add(distance(seam.a, seam.b))?;
+        if projected >= f.costs[self.end as usize]
+            || path.len() > cap / usize::from(f.tuning.side_stride)
+        {
+            return None;
+        }
+        path.push(self.end);
+        Some(path)
+    }
+
     pub(in crate::blast::mycelium) fn valid(self, nodes: &[Node], g: Growth) -> bool {
-        self.prefix(nodes, g).is_some()
+        self.prefix(nodes, g, |_| {}).is_some()
     }
 }
 
@@ -160,7 +178,7 @@ impl Network {
         let active = field.graft.take();
         let next = active
             .and_then(|graft| {
-                let (seam, step) = graft.prefix(&self.nodes, g)?;
+                let (seam, step) = graft.prefix(&self.nodes, g, |_| {})?;
                 seam.clear(step, self, ground, slots)
                     .then_some((graft, seam, step))
             })

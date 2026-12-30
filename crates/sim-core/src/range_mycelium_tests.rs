@@ -1082,3 +1082,102 @@ fn equal_cost_arcs_keep_steps_restore_the_search_and_return_real_cargo() {
         assert_eq!(net.cargo().count(), 0);
     }
 }
+
+struct TrafficBed {
+    overhang: bool,
+}
+
+impl Generator for TrafficBed {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        match y {
+            0..=2 => 2,
+            3 => 17,
+            4 if self.overhang && (x, z) == (12, 12) => 2,
+            5 if self.overhang && (x, z) == (13, 12) => 2,
+            _ => 0,
+        }
+    }
+}
+
+const BUSY: Cell = [13, 3, 12];
+const FREE: Cell = [12, 3, 13];
+
+fn traffic_bed(overhang: bool) -> (World, Network) {
+    let w = World::new(32, 32, 32, 128, Box::new(TrafficBed { overhang }));
+    let root = if overhang { [12, 5, 12] } else { ROOT };
+    let mut n = Network::new(
+        root,
+        Config {
+            max_nodes: 3,
+            ..config()
+        },
+    )
+    .unwrap();
+    let ground = Surface::new(&w, None, &n);
+    n.append(ground, [13, 4, 12], 1);
+    n.append(ground, [14, 4, 12], 2);
+    n.reconnect();
+    assert_eq!(n.nodes[1].connected, !overhang);
+    n.packets.push_back(Packet {
+        id: if overhang { 1 } else { 2 },
+        material: 17,
+        amount: 420,
+    });
+    (w, n)
+}
+
+#[test]
+fn mycelium_traffic_reselects_before_dig_and_replays_only_one_reservation() {
+    let (w, mut n) = traffic_bed(false);
+    let mut twin = replay(&n);
+    n.grow(&w, &[BUSY, FREE]);
+    twin.grow(&w, &[FREE, BUSY]);
+    assert_eq!(n, twin);
+    assert_eq!(n.cargo().next().unwrap().0, [13, 4, 12]);
+    let mut twin = replay(&n);
+    assert_eq!(n.request(), Some(FREE));
+    assert_eq!(twin.request(), Some(FREE));
+    assert_eq!(n.request(), None);
+    assert!(n.resolve(FREE, 17, 420));
+    assert_eq!(n.cargo().map(|p| p.2).sum::<u64>(), 840);
+    assert!(n.cut([13, 4, 12]));
+    assert_eq!(n.take_stranded(), Some(([13, 4, 12], 17, 420)));
+    assert!(n.take_stranded().is_none());
+    assert_eq!(n.delivery(), Some((17, 420)));
+}
+
+#[test]
+fn mycelium_traffic_single_face_waits_one_hop_at_capacity_and_excludes_root() {
+    let (w, mut n) = traffic_bed(false);
+    n.cfg.packet_limit = 1;
+    let goals = [[12, 3, 12], BUSY];
+    n.grow(&w, &goals);
+    assert!(n.offer.is_none());
+    assert!(n.last_source.is_none());
+    let mut n = replay(&n);
+    n.grow(&w, &goals);
+    assert_eq!(n.delivery(), Some((17, 420)));
+    assert!(n.accept(420));
+    assert_eq!(n.request(), Some(BUSY));
+    assert!(n.resolve(BUSY, 17, 420));
+    assert!(n.take_stranded().is_none());
+    assert_eq!(n.cargo().map(|p| p.2).sum::<u64>(), 420);
+}
+
+#[test]
+fn mycelium_traffic_stranded_packet_prefers_alternative_but_cannot_lock_last_face() {
+    let (mut w, mut n) = traffic_bed(true);
+    n.grow(&w, &[BUSY, FREE]);
+    assert_eq!(n.request(), Some(FREE));
+    assert!(n.resolve(FREE, 0, 0));
+    let mut n = replay(&n);
+    n.grow(&w, &[BUSY]);
+    assert_eq!(n.request(), Some(BUSY));
+    w.queue_edit(Edit::dig_if(13, 3, 12, 17));
+    w.flush();
+    assert!(n.resolve(BUSY, 17, 420));
+    n.grow(&w, &[]);
+    assert_eq!(n.take_stranded(), Some(([13, 4, 12], 17, 420)));
+    assert!(n.take_stranded().is_none());
+    assert_eq!(n.delivery(), Some((17, 420)));
+}

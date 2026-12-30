@@ -701,6 +701,34 @@ impl Network {
         }
         self.contacts(world, &goals, &sites);
         self.transfer();
+        // Movement can end on the very support picked for excavation.
+        // Reconsider just this reservation, using the same known faces,
+        // before handing the single offer to the host.
+        if let Some(chosen) = self.offer {
+            let [x, y, z] = chosen.source;
+            if let Some(&holder) = self.index.get(&[x, y + 1, z]) {
+                let n = &self.nodes[holder as usize];
+                if n.live && self.packets.iter().any(|p| p.id == holder) {
+                    // A moving packet clears the last face by itself. A
+                    // stranded one may never leave: defer to the normal
+                    // physical loss only when no safe face remains.
+                    let fallback = (!n.connected).then_some(chosen);
+                    let occupied: BTreeSet<_> = self
+                        .packets
+                        .iter()
+                        .filter_map(|p| {
+                            let carrier = &self.nodes[p.id as usize];
+                            let [x, y, z] = carrier.at;
+                            carrier.live.then_some([x, y - 1, z])
+                        })
+                        .collect();
+                    goals.retain(|p| !occupied.contains(p));
+                    self.offer = None;
+                    self.contacts(world, &goals, &sites);
+                    self.offer = self.offer.or(fallback);
+                }
+            }
+        }
         self.turn = self.turn.wrapping_add(1);
     }
 }
