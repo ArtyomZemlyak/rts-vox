@@ -306,7 +306,80 @@ impl Network {
         Route::new(goal, rescue, i as Id, start.at)
     }
 
-    fn choose(&mut self, goals: &[Cell], sites: &Sites) {
+    // A depression can have no entry even though a root-side A* can
+    // explore thousands of unrelated cells. Inspect ONLY the terrain
+    // around an already known endpoint. An open or uncertain pocket must
+    // always get the normal forward search.
+    fn closed_pocket(
+        &self,
+        ground: Surface<'_>,
+        goal: Cell,
+        rescue: bool,
+        budget: &mut u32,
+    ) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        const LIMIT: usize = NEIGHBOURS.len() * 2;
+        let mut cells = [[0; 3]; LIMIT];
+        let mut used = 0;
+        if rescue {
+            // A surviving packet must be reached at the exact carrier.
+            cells[0] = goal;
+            used = 1;
+        } else {
+            // Cover every position accepted by contact(), including
+            // steps on both sides of the face's original height.
+            let [x, y, z] = goal;
+            for &[dx, dz] in &NEIGHBOURS[..4] {
+                for dy in 0..=2 {
+                    let p = [x + dx, y + dy, z + dz];
+                    if ground.supported(p) {
+                        cells[used] = p;
+                        used += 1;
+                    }
+                }
+            }
+        }
+        let mut next = 0;
+        while next < used {
+            let at = cells[next];
+            if *budget == 0
+                || self
+                    .index
+                    .get(&at)
+                    .is_some_and(|&id| self.nodes[id as usize].connected)
+            {
+                return false;
+            }
+            *budget -= 1;
+            next += 1;
+            for [dx, dz] in NEIGHBOURS {
+                for dy in [0, -1, 1] {
+                    let p = [at[0] + dx, at[1] + dy, at[2] + dz];
+                    if !ground.supported(p) || !ground.clear(at, p) || cells[..used].contains(&p) {
+                        continue;
+                    }
+                    if used == LIMIT {
+                        return false;
+                    }
+                    cells[used] = p;
+                    used += 1;
+                }
+            }
+        }
+        true
+    }
+
+    fn choose(
+        &mut self,
+        goals: &[Cell],
+        sites: &Sites,
+        ground: Surface<'_>,
+        at_capacity: bool,
+        probes: &mut u32,
+    ) {
         let mut fed = BTreeSet::new();
         let mut missing = BTreeSet::new();
         for &p in goals {
@@ -341,21 +414,51 @@ impl Network {
         // A different tip can keep working indefinitely after an obstacle
         // disappears. Re-admit failed sites on a bounded, saved-clock cadence.
         if self.turn.is_multiple_of(32)
-            || (self.routes.is_empty() && self.blocked.len() == missing.len() + stranded.len())
+            || (self.field.is_none()
+                && self.routes.is_empty()
+                && self.blocked.len() == missing.len() + stranded.len())
         {
             self.blocked.clear();
         }
+
+        // Check stranded carriers first. Only a viable repair may
+        // pre-empt the remaining fronts at capacity. One sealed island
+        // cannot keep cancelling unrelated searches on every tick.
+        let priority = at_capacity && self.field.is_some();
+        let mut rejected = 0;
+        let mut repairs = self.routes.iter().filter(|r| r.rescue).count();
+        while repairs < FRONTS && (priority || self.routes.len() < FRONTS) {
+            let Some(&p) = stranded
+                .iter()
+                .filter(|p| {
+                    !self.blocked.contains(*p) && !self.routes.iter().any(|r| r.goal == **p)
+                })
+                .min_by_key(|&&p| key(p))
+            else {
+                break;
+            };
+            if self.closed_pocket(ground, p, true, probes) {
+                self.blocked.insert(p);
+                rejected += 1;
+                if rejected == FRONTS {
+                    break;
+                }
+                continue;
+            }
+            if priority {
+                self.routes.retain(|r| r.rescue);
+            }
+            self.routes.push(self.begin(p, true));
+            repairs += 1;
+        }
+        if priority && repairs != 0 {
+            self.routes.retain(|r| r.rescue);
+            return;
+        }
+        let mut rejected = 0;
         while self.routes.len() < FRONTS {
             let available =
                 |p: &Cell| !self.blocked.contains(p) && !self.routes.iter().any(|r| r.goal == *p);
-            if let Some(&p) = stranded
-                .iter()
-                .filter(|p| available(p))
-                .min_by_key(|&&p| key(p))
-            {
-                self.routes.push(self.begin(p, true));
-                continue;
-            }
             let Some(&goal) = missing.iter().filter(|p| available(p)).min_by_key(|&&p| {
                 // First the nearest site, then geographically distinct branches.
                 let separation = self
@@ -388,6 +491,16 @@ impl Network {
             {
                 break;
             }
+            if self.closed_pocket(ground, goal, false, probes) {
+                self.blocked.insert(goal);
+                rejected += 1;
+                // Bound reranking as well as terrain probes. The maximum
+                // shortlist fits in one retry cycle at this cadence.
+                if rejected == MAX_TARGETS.div_ceil(32) {
+                    break;
+                }
+                continue;
+            }
             self.routes.push(self.begin(goal, false));
         }
     }
@@ -403,19 +516,33 @@ impl Network {
     ) -> (u32, u32) {
         // At capacity a new branch must not spend the only available slot
         // while a packet's return route is still being searched.
-        let rescue = slots.available()
+        let rescue = self.field.is_none()
+            && slots.available()
             && self.packets.iter().any(|p| {
                 let n = &self.nodes[p.id as usize];
                 n.live && !n.connected && !self.blocked.contains(&n.at)
             });
-        self.choose(if rescue { &[] } else { goals }, sites);
+        let allowance = if self.field.is_some() {
+            search_limit / 4
+        } else {
+            0
+        };
+        let mut probes = allowance;
+        self.choose(
+            if rescue { &[] } else { goals },
+            sites,
+            w,
+            slots.available(),
+            &mut probes,
+        );
+        let spent = allowance - probes;
         let mut routes = std::mem::take(&mut self.routes);
         if routes.is_empty() {
-            return (0, 0);
+            return (spent, 0);
         }
         let count = routes.len();
         routes.rotate_left(self.turn as usize % count);
-        let mut search = search_limit;
+        let mut search = search_limit - spent;
         let mut growth = growth_limit;
         for (i, mut route) in routes.into_iter().enumerate() {
             let left = (count - i) as u32;

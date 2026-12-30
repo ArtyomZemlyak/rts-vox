@@ -923,3 +923,123 @@ fn mycelium_feel_edges_avoids_freight_and_detached_tissue() {
     assert!(n.delivery().is_none());
     restore(&n);
 }
+
+struct PocketFloor;
+
+impl Generator for PocketFloor {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        let h = match (x, z) {
+            (130, 128) => 2,
+            (131, 128) | (130, 132) | (131, 132) | (134, 128) => 1,
+            _ => 3,
+        };
+        if y > h {
+            return 0;
+        }
+        if matches!((x, y, z), (130, 1, 132) | (134, 1, 128) | (128, 3, 141)) {
+            17
+        } else {
+            2
+        }
+    }
+}
+
+fn pocket_floor() -> World {
+    World::new(256, 32, 256, 256, Box::new(PocketFloor))
+}
+
+#[test]
+fn mycelium_pockets_skip_an_unreachable_face_and_island_but_grow_to_the_next_one() {
+    let w = pocket_floor();
+    let mut n = network();
+    n.cfg.growth_budget = 4;
+    let island = [130, 1, 132];
+    let shaft = [134, 1, 128];
+    let open = [128, 3, 141];
+    let goals = [shaft, island, open];
+    n.grow_known(&w, None, &goals, &[]);
+    assert!(n.blocked.contains(&shaft));
+    assert!(n.blocked.contains(&island));
+    assert!(n.seeking(open));
+    let mut twin = restore(&n);
+    for _ in 0..16 {
+        n.grow_known(&w, None, &goals, &[]);
+        twin.grow_known(&w, None, &[open, island, shaft], &[]);
+        assert_eq!(n, twin);
+        if let Some(p) = n.request() {
+            assert_eq!(p, open);
+            assert!(n.cargo().next().is_none());
+            return;
+        }
+    }
+    panic!("the inaccessible faces hid the open one");
+}
+
+#[test]
+fn mycelium_pockets_real_gap_waits_without_spending_the_route_budget_and_reopens() {
+    let mut w = pocket_floor();
+    let mut n = network();
+    n.cfg.max_nodes = 4;
+    n.cfg.growth_budget = 3;
+    // Close the gap on the last ordinary turn of a retry window.
+    n.turn = 31;
+    let ground = Surface::new(&w, None, &n);
+    for p in [[129, 4, 128], [130, 3, 128], [131, 2, 128]] {
+        n.append(ground, p, n.nodes.len() as Id);
+    }
+    assert!(n.nodes[3].connected);
+    n.packets.push_back(Packet {
+        id: 3,
+        material: 17,
+        amount: 420,
+    });
+    w.queue_edit(Edit::dig_if(130, 2, 128, 2));
+    w.flush();
+    n.grow_known(&w, None, &[], &[]);
+    assert!(n.nodes[3].live && !n.nodes[3].connected);
+    assert!(n.blocked.contains(&[131, 2, 128]));
+    assert!(n.routes.is_empty());
+    let mut twin = restore(&n);
+    assert!(n.take_stranded().is_none());
+    // A real cut lowers the bank by one cell to a legal stair.
+    w.queue_edit(Edit::dig_if(129, 3, 128, 2));
+    w.flush();
+    for _ in 0..40 {
+        n.grow_known(&w, None, &[], &[]);
+        twin.grow_known(&w, None, &[], &[]);
+        assert_eq!(n, twin);
+        assert!(n.take_stranded().is_none());
+        if n.delivery().is_some() {
+            assert_eq!(n.delivery(), Some((17, 420)));
+            assert!(n.accept(420));
+            assert!(!n.accept(420));
+            return;
+        }
+    }
+    panic!("a reopened physical stair never rescued the packet");
+}
+
+#[test]
+fn mycelium_pockets_small_budget_is_conservative_and_large_scan_is_charged() {
+    let w = pocket_floor();
+    let goal = [130, 1, 132];
+    let mut n = network();
+    let ground = Surface::new(&w, None, &n);
+    let mut slots = Vacancies::for_pass(&n);
+    let sites = Sites::new(ROOT, &[goal]);
+    let mut small = n.clone();
+    assert_eq!(
+        small.advance(ground, &[goal], &sites, &mut slots, 1, 1),
+        (1, 0)
+    );
+    assert!(small.seeking(goal));
+    let (search, growth) = n.advance(ground, &[goal], &sites, &mut slots, 384, 4);
+    assert!(search > 0 && search <= 384 / 4);
+    assert_eq!(growth, 0);
+    assert!(n.routes.is_empty() && n.blocked.contains(&goal));
+    n.turn += 1;
+    assert_eq!(
+        n.advance(ground, &[goal], &sites, &mut slots, 384, 4),
+        (0, 0)
+    );
+}

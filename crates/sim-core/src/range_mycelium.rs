@@ -509,7 +509,12 @@ impl Network {
         }
         if changed {
             self.routes.clear();
-            self.blocked.clear();
+            // A remote dig usually removes one support every tick.
+            // Keep a forager's bounded retry window across those edits;
+            // disconnected carriers still have their own priority.
+            if self.field.is_none() {
+                self.blocked.clear();
+            }
             self.reconnect();
             self.restore_tips();
         }
@@ -729,7 +734,11 @@ impl Network {
             let mut growth = self.cfg.growth_budget;
             let rescue = self.packets.iter().any(|p| {
                 let n = &self.nodes[p.id as usize];
-                n.live && !n.connected
+                n.live
+                    && !n.connected
+                    && (self.field.is_none()
+                        || self.turn.is_multiple_of(32)
+                        || !self.blocked.contains(&n.at))
             });
             if self.field.is_some() && !rescue {
                 let reserved = if growth == 1 {
