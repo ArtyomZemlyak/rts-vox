@@ -374,20 +374,35 @@ fn cohort_offset(along: Vec2, angle: f32, distance: f32, bend: f32) -> Vec2 {
     (along * forward + along.perp() * arc).clamp_length_max(1.)
 }
 
-/// One site per survey cell. Bound dense sites per tile independently, so
-/// a fertile valley on one side of the map cannot starve the other side.
+// Average survival of a runner with this offset over all TILE² parent
+// positions under the old same-tile rule. Keep its length distribution and
+// expected cost, but scatter the thinning independently of page boundaries.
+fn keep_runner(seed: u32, dx: i32, dz: i32) -> bool {
+    let area = (TILE - dx.abs()).max(0) * (TILE - dz.abs()).max(0);
+    roll(seed, 0xaab5_7e61) * ((TILE * TILE) as f32) < area as f32
+}
+
+/// One site per survey cell. Charge each successful shoot to the page
+/// that owns its stem, contact stamp and destruction checks.
 const BUNCH_LIMIT: usize = 304;
 fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32) -> bool) {
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     const N: i32 = TILE / PITCH;
     let [w, d] = fields.size.map(|s| s as i32);
-    for tz in (0..d).step_by(TILE as usize) {
-        for tx in (0..w).step_by(TILE as usize) {
-            let mut used = 0;
-            // A permutation of 20 x 20 strata, so saturation cannot cut
-            // off the far rows. Children of a site stay on the same tile.
-            for k in 0..N * N {
-                let idx = (k * 233) % (N * N);
+    let columns = (w as usize).div_ceil(TILE as usize);
+    let mut used = vec![0u16; columns * (d as usize).div_ceil(TILE as usize)];
+    let page = |x: i32, z: i32| (z / TILE) as usize * columns + (x / TILE) as usize;
+    // Interleave the same 20 x 20 permutation across pages. Finishing a
+    // whole tile first would lock later neighbours out of a saturated bed.
+    for k in 0..N * N {
+        let idx = (k * 233) % (N * N);
+        let border = idx % N == 0 || idx % N == N - 1 || idx / N == 0 || idx / N == N - 1;
+        for tz in (0..d).step_by(TILE as usize) {
+            for tx in (0..w).step_by(TILE as usize) {
+                // Even the longest runner moves less than one survey pitch.
+                if !border && usize::from(used[page(tx, tz)]) == BUNCH_LIMIT {
+                    continue;
+                }
                 let u = tx + (idx % N) * PITCH + PITCH / 2;
                 let v = tz + (idx / N) * PITCH + PITCH / 2;
                 let Some([turf, rock, water, _]) = fields.cell(u, v, 2) else {
@@ -440,7 +455,11 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                     let (offset, stature) = runner(drift, child, s, forked);
                     let px = x + offset.x.round() as i32;
                     let pz = z + offset.y.round() as i32;
-                    if px < tx || px >= (tx + TILE).min(w) || pz < tz || pz >= (tz + TILE).min(d) {
+                    if px < 0 || pz < 0 || px >= w || pz >= d {
+                        continue;
+                    }
+                    let accepted = &mut used[page(px, pz)];
+                    if usize::from(*accepted) == BUNCH_LIMIT || !keep_runner(s, px - x, pz - z) {
                         continue;
                     }
                     if fields.filtered(px, pz, 1, 0) < 0.49
@@ -452,14 +471,8 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                     let size = adult * stature * (0.95 + 0.18 * roll(s, 17))
                         * (0.71 + 0.29 * fill);
                     if plant(px, pz, size, s) {
-                        used += 1;
-                        if used == BUNCH_LIMIT {
-                            break;
-                        }
+                        *accepted += 1;
                     }
-                }
-                if used == BUNCH_LIMIT {
-                    break;
                 }
             }
         }
@@ -1415,6 +1428,55 @@ mod tests {
         assert!(exposed < woodland && woodland < bed_chance(0.5, 0.9, 0.));
         // A coarse patch never determines the entire fine pattern.
         assert!(bed_chance(0.1, 0.5, 0.4) < bed_chance(0.9, 0.5, 0.4));
+    }
+
+    #[test]
+    fn perennial_runner_thinning_preserves_parents_and_has_no_compass_bias() {
+        let mut retained = 0;
+        for seed in 0..8192 {
+            assert!(keep_runner(seed, 0, 0));
+            let keep = keep_runner(seed, 12, -5);
+            assert_eq!(keep, keep_runner(seed, -5, -12));
+            retained += i32::from(keep);
+            for forked in [false, true] {
+                let (offset, _) = runner(Vec2::X, 5, seed, forked);
+                assert!(offset.length() < modding::ground_survey::PITCH as f32);
+            }
+        }
+        // 308 * 315 / 320², averaged over parent positions.
+        assert!((7640..7880).contains(&retained), "{retained}");
+    }
+
+    #[test]
+    fn perennial_runners_cross_internal_pages_but_not_world_edges() {
+        let mut map = modding::map_studio::plain(672, 80).unwrap();
+        map.authored_surface = true;
+        let fields = render::auto_survey::synthesize(&map).unwrap();
+        let mut owners = BTreeMap::new();
+        for z in (8..672).step_by(16) {
+            for x in (8..672).step_by(16) {
+                let seed = hash((x as u32 * 65536 + z as u32) ^ 0xea38_2def);
+                for child in 0..(4 + (seed >> 22) % 3) {
+                    let key = hash(seed ^ child.wrapping_mul(0xda45_fe53));
+                    owners.insert(key, [x / TILE, z / TILE]);
+                }
+            }
+        }
+        let mut counts = BTreeMap::new();
+        let mut crossed = [false; 2];
+        seed_bunches(&fields, |x, z, _, seed| {
+            assert!((0..672).contains(&x) && (0..672).contains(&z));
+            let dst = [x / TILE, z / TILE];
+            let src = owners[&seed];
+            for i in 0..2 {
+                crossed[i] |= src[i] != dst[i];
+            }
+            let n = counts.entry(dst).or_insert(0usize);
+            *n += 1;
+            assert!(*n <= BUNCH_LIMIT);
+            true
+        });
+        assert_eq!(crossed, [true, true]);
     }
 
     #[test]
