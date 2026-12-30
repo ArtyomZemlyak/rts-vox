@@ -51,6 +51,9 @@ class Divide(unittest.TestCase):
         self.assertLess(ridge.min(),ridge[0]-770.)
         self.assertTrue((np.diff(ridge[:24]) < 0.).all())
         self.assertTrue((np.diff(ridge[25:]) > 0.).all())
+        # A pitched lip leads into the pass. The satellite is no longer
+        # a uniformly triangular miniature of the main summit.
+        self.assertLess(ridge[0]-ridge[5],.48*(ridge[12]-ridge[17]))
         # Same summit positions and pitch, but a deep longitudinal gorge.
         gorge = section(low)
         np.testing.assert_array_equal(gorge[22:27],low[70,78:83])
@@ -65,6 +68,35 @@ class Divide(unittest.TestCase):
         self.assertGreater(grade.min(),0.)
         self.assertGreater(np.count_nonzero(grade < .31),.30*grade.size)
         self.assertGreater(np.count_nonzero(grade > .86),.14*grade.size)
+
+    def test_a_rising_flank_gets_a_long_brow_without_an_extra_peak(self):
+        z,x = (np.indices((121,121),dtype="f")-60.)*80.
+        h = 2650.+.90*z+680.*np.exp(-((x/532.)**2+(z/805.)**2))
+        self.assertGreater(np.diff(h[:,60]).min(),0.)
+        wall = rg.gaussian_filter(h,205./80.)
+        foot = rg.gaussian_filter(h,619./80.)
+        delta = rg._spurs(h,wall,foot,80.,np.ones_like(h))
+        # A descending ledge reaches beyond the broad nose, scoured
+        # sides expose the rib, and the slope stays open downhill.
+        self.assertGreater(delta[56,60],155.)
+        self.assertLess(min(delta[60,56],delta[60,64]),-146.)
+        section = np.diff((h+delta)[51:69,60])/80.
+        self.assertGreater(section.min(),0.)
+        self.assertGreater(section[:4].mean(),1.50)
+        self.assertLess(np.ptp(section[6:14]),.01)
+        np.testing.assert_array_equal(delta[49:72,14:26],0.)
+
+    def test_foothills_break_twice_without_reversing_a_planar_descent(self):
+        z,x = np.indices((131,141),dtype="f")
+        z,x = (z-65.)*80.,(x-70.)*80.
+        for grade in (.18,.28,.44,.56,.68,.87):
+            h = 1075.+grade*x
+            delta = rg._shape(h,80.,z,x,rg._ramp(530.,875.,h))
+            actual = np.gradient(h+delta,80.,axis=1)
+            self.assertGreater(actual[(h>480.) & (h<1830.)].min(),0.)
+            if grade == .44:
+                steep = actual[65,(h[65]>480.) & (h[65]<1830.)] > .93
+                self.assertEqual(np.count_nonzero(steep & ~np.roll(steep,1)),2)
 
     def test_invalid_or_level_sources(self):
         flat = np.full((161,191),3200.,"f")

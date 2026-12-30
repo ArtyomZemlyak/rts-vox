@@ -112,7 +112,11 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
             along = u*x+v*z
             across = u*z-v*x
             if arm == 0 and link is not None:
-                spine = np.maximum(top-grade*along,saddle+back*(along-low))
+                # A lesser summit ends in a long tilted cornice, with
+                # a sharper descent from its lip to the same measured pass.
+                brow = low*(.30+.23*skew)
+                drop = .28*along+.72*low/(low-brow)*np.maximum(0.,along-brow)
+                spine = np.maximum(top-grade*drop,saddle+back*(along-low))
             else:
                 spine = top-grade*along-.48*np.maximum(0.,along-.44*length)
                 if arm == 0:
@@ -129,6 +133,8 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
             if u*south-v*east > 0.:
                 across = -across
             bed = .70+.22*arm+.28*(1.-anisotropy)
+            if arm == 0 and link is not None:
+                bed *= .72
             plane = np.minimum(spine,top+2.65*along)-np.maximum(bed*across,-2.21*across)
             plane -= 3.*np.maximum(0.,along-length)
             roof = np.maximum(roof,plane)
@@ -155,6 +161,65 @@ def _divide(h, prior, pitch, gate, *, coordinates=None):
         old[:] = np.where(np.maximum(old,mass)>0., np.maximum(old,mass), np.minimum(old,mass))
 
 
+def _spurs(h, wall, foot, pitch, gate):
+    """Re-cut projecting noses along the descent of their parent slope.
+
+    On a continuously rising flank a knuckle is a maximum of *local relief*.
+    It need not be a summit. Fit an inclined backbone through such outcrops
+    and retain the higher face where neighbouring buttresses overlap.
+    """
+    broad = gaussian_filter(h, 1130./pitch)
+    rise = wall-broad
+    dz, dx = np.gradient(broad,pitch)
+    grade = np.hypot(dz,dx)
+    spacing = max(2,round(435./pitch))
+    noses = (rise == maximum_filter(rise,2*spacing+1))
+    noses &= (rise > 79.) & (grade > .17) & (gate > .05) & (wall < 5450.)
+    # Strip only proud rock. Valley floors and planar slopes cannot
+    # develop new ribs from a neighbouring outcrop.
+    proud = np.maximum(0.,h-.48*foot-.52*broad)
+    bed = h-.86*proud
+    faces = bed.copy()
+    for j,i in zip(*np.nonzero(noses)):
+        if not noses[j,i]:
+            continue
+        # A long level brow can tie over many samples. Use the first
+        # representative inside each support window in row-major order.
+        noses[j:j+spacing+1,max(0,i-spacing):i+spacing+1] = False
+        g = grade[j,i]
+        v,u = -dz[j,i]/g,-dx[j,i]/g
+        length = min(2390.,970.+2.07*rise[j,i])
+        reach = int(np.ceil(1.25*length/pitch))
+        z0,x0 = max(0,j-reach),max(0,i-reach)
+        roi = np.s_[z0:j+reach+1,x0:i+reach+1]
+        z,x = np.ogrid[z0:min(j+reach+1,h.shape[0]),x0:min(i+reach+1,h.shape[1])]
+        z,x = (z-j).astype('f')*pitch,(x-i).astype('f')*pitch
+        down = z*v+x*u
+        across = z*u-x*v
+        # Dip towards the better-supported side. The two shoulders differ
+        # in width and the steeper scarp meets a sloping talus apron.
+        a,b = np.rint(np.array([u,-v])*.39*length/pitch).astype(int)
+        zz,xx = np.array([[j+a,j-a],[i+b,i-b]])
+        left,right = foot[zz.clip(0,h.shape[0]-1),xx.clip(0,h.shape[1]-1)]
+        side = 1 if left >= right else -1
+        across *= side
+        across -= .28*np.maximum(0.,down-.19*length)
+        level = wall[j,i]+.28*rise[j,i]
+        slope = np.clip(g,.32,1.58)
+        tread = np.clip(down,-.27*length,.18*length)
+        spine = level-slope*(down-.59*tread)
+        spine -= .92*np.clip(down-.18*length,0.,.21*length)
+        spine -= 2.35*np.maximum(0.,np.maximum(-.50*length-down,down-.80*length))
+        face = spine-np.maximum((.57+.35*slope)*across,-(1.05+.69*slope)*across)
+        fade = _ramp(1.25,.82,np.hypot(z,x)/length)
+        faces[roi] = np.maximum(faces[roi],bed[roi]+fade*(face-bed[roi]))
+    # The roof may extend a little beyond the original brow, but must
+    # lose its support before reaching a draw or a neighbouring platform.
+    hold = _ramp(-28.,106.,wall-broad)*_ramp(.12,.43,grade)
+    cap = np.minimum(faces, h+.49*proud)
+    return (cap-h)*hold*_ramp(5400.,4150.,h)
+
+
 def _shape(h, pitch, z, x, gate):
     shift = np.zeros_like(h)
     if not gate.any():
@@ -176,7 +241,18 @@ def _shape(h, pitch, z, x, gate):
     bench = _ramp(.10,.49,slope)*_ramp(2.06,.88,slope)*_ramp(4190.,2370.,h)
     grain = np.tanh((joint+.37*crust)/202.)
     weather = .59*shelf*bench+136.*grain*_ramp(.04,.31,slope)
-    shift += weather*_ramp(570.,65.,shift)
+    # In the lower belt a pair of resistant beds outcrops through
+    # wooded slopes. The beds converge across the fold and have no
+    # further repeats higher up the mountain. Keep drainage flats.
+    low = np.zeros_like(h)
+    for level, width in ((733.+153.*fold,212.), (1540.-187.*fold,325.)):
+        step = h-level-.27*joint
+        low += width*(2.*_ramp(-.22*width,.22*width,step)-1.)-np.clip(step,-width,width)
+    exposed = _ramp(.08,.32,slope)*_ramp(1.84,.83,slope)
+    bench_low = _ramp(2450.,1810.,h)*exposed
+    weather = weather*(1.-bench_low)+.625*low*bench_low
+    spur = _spurs(h,wall,foot,pitch,gate)
+    shift += (weather*_ramp(435.,0.,abs(spur)) + spur)*_ramp(570.,65.,shift)
     return (np.clip(shift,-.27*np.maximum(0.,h),.31*np.maximum(0.,h))*gate).astype('f')
 
 
@@ -191,5 +267,5 @@ def uplift(height, pitch, side, datum):
     x = (x-.5*(h.shape[1]-1))*pitch
     reach = np.maximum(abs(z),abs(x))-.5*side
     edge = np.minimum((h.shape[0]-1)*.5*pitch-abs(z),(h.shape[1]-1)*.5*pitch-abs(x))
-    gate = _ramp(2700.,4360.,reach)*_ramp(900.,1770.,edge)*_ramp(530.,1560.,h)
+    gate = _ramp(2700.,4360.,reach)*_ramp(900.,1770.,edge)*_ramp(530.,875.,h)
     return _shape(h,pitch,z,x,gate)
