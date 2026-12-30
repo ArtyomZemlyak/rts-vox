@@ -315,3 +315,50 @@ fn mycelium_front_wall_escape_steers_only_a_stalled_unpaid_leader() {
     net.leave_wall(surface, &mut young);
     assert_eq!(young, tip);
 }
+
+#[test]
+fn mycelium_front_bare_shoulder_follows_real_transport_and_stops_at_a_fork() {
+    let w = World::new(256, 32, 256, 256, Box::new(Plain));
+    let mut n = Network::foraging(
+        ROOT,
+        Config {
+            max_nodes: 128,
+            growth_budget: 24,
+            search_budget: 384,
+            packet_limit: 8,
+            hops_per_tick: 96,
+            reinforcement: 96,
+            decay: 1,
+        },
+        124,
+    ).unwrap();
+    let ground = Surface::new(&w, None, &n);
+    for x in 1..=96 {
+        n.append(ground, [ROOT[0] + x, ROOT[1], ROOT[2]], x as Id);
+    }
+    n.reconnect();
+    let score = |n: &Network, i| Network::bare_shoulder(&n.nodes, i, n.cfg.reinforcement, 14);
+    assert_eq!(score(&n, 48), 0);
+    n.packets.push_back(Packet { id: 96, material: 17, amount: 420 });
+    n.transfer();
+    assert_eq!(n.delivery(), Some((17, 420)));
+    assert!(n.accept(420));
+    assert_eq!(score(&n, 48), 14);
+    assert_eq!(score(&n, 94), 1);
+
+    // A single physical side step attaches to x=47,48,49. This applies
+    // immediately even though the new strand has not carried any ore.
+    let at = [ROOT[0] + 48, ROOT[1], ROOT[2] + 1];
+    n.append(ground, at, 97);
+    n.reconnect();
+    assert_eq!(score(&n, 48), 0);
+    assert_eq!(score(&n, 42), 4);
+    assert!(score(&n, 24) > score(&n, 42));
+    assert!(score(&n, 72) > score(&n, 54));
+    assert!(n.cut(at));
+    assert_eq!(score(&n, 48), 14);
+    assert!(n.cut([ROOT[0] + 40, ROOT[1], ROOT[2]]));
+    assert_eq!(score(&n, 48), 0);
+    assert_eq!(score(&n, 38), 0);
+    assert!(n.cargo().next().is_none());
+}

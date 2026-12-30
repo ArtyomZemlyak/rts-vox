@@ -900,6 +900,34 @@ impl Network {
         }
     }
 
+    // Spatial distance to a growing tip does not locate bifurcations:
+    // the tip of a long side shoot can already be far from its stem.
+    // Follow both sides only as far as one local spacing allowance. Every
+    // counted cell must have carried freight along a parent route. Stop at crosslinks.
+    fn bare_shoulder(nodes: &[Node], id: Id, gain: u16, limit: u16) -> u16 {
+        let n = &nodes[id as usize];
+        let &[a, b] = n.neighbours() else { return 0 };
+        if id == 0 || !n.connected || n.scout || n.strength < gain {
+            return 0;
+        }
+        let mut sides = [(id, a), (id, b)];
+        for step in 0..limit {
+            for (prev, at) in &mut sides {
+                let node = &nodes[*at as usize];
+                let &[u, v] = node.neighbours() else { return step };
+                if *at == 0 || !node.connected || node.scout || node.strength < gain
+                    || (node.parent != Some(*prev) && nodes[*prev as usize].parent != Some(*at))
+                {
+                    return step;
+                }
+                let next = if u == *prev { v } else { u };
+                *prev = *at;
+                *at = next;
+            }
+        }
+        limit
+    }
+
     // Visit a small bounded sample of existing carriers. A fresh bud grows
     // away from its local incoming edge, without consulting the root bearing
     // or the deposit list. No cell appears until sense() admits a real step.
@@ -1039,12 +1067,20 @@ impl Network {
                 continue;
             }
             let fading = reuse && fed && n.idle > g.idle_ticks / g.side_stride;
+            // Reorder only the existing legal candidates at capacity.
+            // Keep priority for empty sectors, old traffic and guidance.
+            let bare = if settled && fed && !crowded && !near {
+                Self::bare_shoulder(&self.nodes, id, self.cfg.reinforcement,
+                    g.frond.min(g.fork_interval * 2))
+            } else {
+                0
+            };
             let rank = (
                 crowded,
                 near,
                 !fed,
                 reuse && !fading,
-                Reverse(gap),
+                Reverse((bare, gap)),
                 n.links.len(),
                 key(at),
                 id,
