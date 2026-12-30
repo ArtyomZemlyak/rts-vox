@@ -359,29 +359,91 @@ fn polypore_loose_chips_share_tissue_frame_and_exposed_faces_with_wreck() {
         let surfaces = draw(&chip);
         let other = draw(&wreck);
         assert_eq!(surfaces.len(),other.len());
-        let (basis, _) = render::model::section_frames(&chip)[0];
+        let (basis, offset) = render::model::section_frames(&chip)[0];
+        assert_eq!((basis, offset), render::model::section_frames(&wreck)[0]);
         let mut count = 0;
+        let mut scar_indices = 0;
         let mut curved = false;
-        for ((k,b),(_,w)) in surfaces.iter().zip(&other) {
+        for ((k,b),(other_key,w)) in surfaces.iter().zip(&other) {
+            assert_eq!(k, other_key);
             let &Surface::Finish(ch) = k else { panic!("wrong surface") };
             assert!(CHANNELS.contains(&ch));
             assert_eq!(b.pos,w.pos);
             assert_eq!(b.idx,w.idx);
             assert_eq!(b.col,w.col);
+            assert_eq!(b.nrm, w.nrm);
+            assert_eq!(b.tan, w.tan);
+            assert_eq!(b.uv, w.uv);
+            assert_eq!(b.pos.len(), b.nrm.len());
+            assert_eq!(b.pos.len(), b.tan.len());
             count += b.idx.len();
-            for (&p,&n) in b.pos.iter().zip(&b.nrm) {
+            if ch == SCAR {
+                scar_indices += b.idx.len();
+            }
+            for ((&p,&n),&t) in b.pos.iter().zip(&b.nrm).zip(&b.tan) {
                 let at = basis.transpose() * Vec3::from(p) / pitch;
                 assert!(at.x.abs() < 0.5 * chips.len() as f32 + 0.45);
                 assert!(at.y.abs().max(at.z.abs()) < 0.95);
                 let normal = basis.transpose() * Vec3::from(n);
                 assert!((normal.length()-1.).abs() < 0.001);
-                if ch == SCAR && normal.abs().max_element() < 0.98 {
-                    curved = true;
+                let tangent = basis.transpose() * Vec3::new(t[0], t[1], t[2]);
+                assert!((tangent.length() - 1.).abs() < 0.001);
+                assert!(normal.dot(tangent).abs() < 0.001);
+                assert_eq!(t[3].abs(), 1.);
+                if ch == SCAR {
+                    curved |= normal.abs().max_element() < 0.98;
+                    if chips.len() == 1 {
+                        // The only lost neighbour was above this cell.
+                        // Each real corner must roll towards its own side,
+                        // not share a single tilted normal across the face.
+                        assert!(at.y > 0. && at.y < 0.5 && normal.y > 0.);
+                        assert!(at.x * normal.x + at.z * normal.z > 0.035);
+                    }
                 }
             }
         }
-        assert!(curved);
+        assert_eq!(scar_indices, if chips.len() == 1 { 6 } else { 54 });
+        assert!(curved, "no curved scar in {chips:?}");
         assert_eq!(count,(4*chips.len()+2)*6);
+    }
+}
+
+#[test]
+fn polypore_chip_lip_keeps_its_local_rind_on_all_six_sides() {
+    // A minimal two-cell bridge. Only the centre remains after the cut.
+    // No shelves, finish selection or frame transform can hide the error.
+    let c = IVec3::splat(2);
+    for direction in SIDES {
+        let mut template = UnitBody::new_scaled(5, 5, 5, 1, 200);
+        for cell in [c, c + direction] {
+            let [x, y, z] = cell.to_array().map(|v| v as usize);
+            template.set(x, y, z, Part::Armour);
+        }
+        let mut shell = Shell::from_cells(
+            &template,
+            std::iter::once([2, 2, 2]),
+            c,
+            IVec3::ONE,
+            |p| p == c,
+            |_| 0.,
+        );
+        shell.sculpt(&[], Vec3::ONE, Vec3::ZERO);
+        assert_eq!(shell.faces.iter().filter(|f| f.wound).count(), 1);
+        let cut = shell.faces.iter().find(|f| f.wound).unwrap();
+        let axis = direction.as_vec3();
+        assert_eq!(cut.normal, axis);
+        let centre = c.as_vec3() + Vec3::splat(0.5);
+        for i in cut.corners {
+            let v = &shell.knots[i];
+            let d = v.point - centre;
+            let outward = d - axis * d.dot(axis);
+            let normal = v.scar_normal(axis);
+            assert!(d.abs().max_element() < 0.5);
+            assert!(d.dot(axis) > 0.);
+            assert!((normal.length() - 1.).abs() < 1e-4);
+            assert!(normal.dot(axis) > 0.);
+            assert!(normal.dot(outward) > 0.035, "{direction:?} {normal:?} {d:?}");
+        }
     }
 }
 

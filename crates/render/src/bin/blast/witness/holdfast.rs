@@ -548,6 +548,15 @@ impl Shell {
             }
         }
 
+        // A one-cell lip can see the opposite rind through all three
+        // smoothing passes. Retain its incident skin fan before diffusion.
+        // The position solver has finished with delta. dress_cut clears it.
+        for (v, fan) in self.knots.iter().zip(&mut delta) {
+            if v.cut {
+                *fan = v.normal.normalize_or_zero();
+            }
+        }
+
         // Smooth the normal field before selecting the underside. Ignore
         // fresh cuts and taper the averaging across opposing sides of a lip.
         for _ in 0..3 {
@@ -584,11 +593,18 @@ impl Shell {
                 }
             }
         }
-        for (v, sum) in self.knots.iter_mut().zip(sums) {
-            v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
+        for ((v, sum), &fan) in self.knots.iter_mut().zip(sums).zip(&delta) {
             if v.cut {
                 v.fracture = v.fracture.normalize_or_zero();
+                if fan != Vec3::ZERO {
+                    // Keep the smooth estimate where it follows the local
+                    // skin. At grazing angles let the actual rim bound it.
+                    // The cut still gets its own area field and two passes.
+                    let aligned = fan.dot(v.normal).clamp(0., 1.);
+                    v.normal = fan.lerp(v.normal, aligned * aligned).normalize_or_zero();
+                }
             }
+            v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
         }
         self.dress_cut(&mut delta);
     }
