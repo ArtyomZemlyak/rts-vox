@@ -43,25 +43,87 @@ class MineralOutcrop(unittest.TestCase):
         call = PBR.index("ifore_material(code){letore=mineral_outcrop(")
         self.assertLess(PBR.index("range_ground("), call)
         self.assertLess(call, PBR.index("albedo*=stamps.albedo_mul;", call))
-        self.assertIn("code,pos,face_n,px_fp,height_val);", PBR[call:])
+        self.assertIn("code,pos,face_n,px_fp,height_val,derivs,stamps.blast_fracture,canopy_w,host_share);", PBR[call:])
         self.assertIn("n_world=ore.normal;", PBR[call:])
         self.assertIn("!ore_material(neighbour)", function("biome_material"))
         self.assertIn("||ore_material(m)||", function("biome_material"))
         self.assertNotIn("ore_vein_mask(", PBR)
 
-    def test_rim_reads_only_four_neighbours_on_resolved_tops(self):
-        self.assertEqual(ORE.count("for("), 1)
-        self.assertEqual(ORE.count("raw_material("), 1)
-        self.assertEqual(ORE.count("noise2_grad("), 2)
-        self.assertIn("ifn.y>.60&&fp<6.", ORE)
-        self.assertIn("for(vark=0u;k<4u;k++)", ORE)
-        self.assertIn("step_xz=vec2(-step_xz.y,step_xz.x)", ORE)
-        self.assertIn("ifnatural_ground(other)&&!ore_material(other){rim+=", ORE)
-        self.assertRegex(expression("exposure"), r"-rim,\.16,1\.\)$")
+    def test_rim_reads_three_or_four_neighbours_on_resolved_tops(self):
+        near, far = ORE.split("}elseifn.y>.60&&fp<6.{")
+        self.assertEqual(ORE.count("for("), 2)
+        self.assertEqual(near.count("raw_material("), 1)
+        self.assertEqual(far.count("raw_material("), 1)
+        self.assertIn("for(vark=0u;k<4u;k++)", far)
+        self.assertIn("step_xz=vec2(-step_xz.y,step_xz.x)", far)
+        self.assertIn("ifnatural_ground(other)&&!ore_material(other){wide+=.49;}", far)
+        self.assertIn("collar=mix(collar,wide,smoothstep(.8,1.6,fp));", far)
+        self.assertIn("1.-smoothstep(.25,.8,fp)", near)
+        self.assertIn("varcollar=1.96*sqrt(saturate(host_share));", near)
+        self.assertEqual(ORE.count("noise2_grad("), 4)
+        self.assertIn("ifn.y>.60&&fp<.8", near)
+        self.assertIn("for(vark=1u;k<4u;k++)", near)
+        self.assertIn("vec2<i32>(i32(k&1u),i32(k>>1u))", ORE)
+        self.assertIn("delta=fract(pos.xz)-.5;", ORE)
+        self.assertIn("step_xz=side*axes", ORE)
+        self.assertIn("other=raw_material(cell+vec3(step_xz.x,0,step_xz.y));", ORE)
+        self.assertIn("ifnatural_ground(other)&&!ore_material(other){letw=select(vec2(1.)-f,f,axes!=vec2(0));cover+=w.x*w.y;", ORE)
+        self.assertEqual(expression("host_weight"), "rim*crown")
+        self.assertIn("1.-smoothstep(.06,.78,damage)", expression("crown"))
+        for channel in ("albedo", "normal", "roughness", "f0", "ao", "crevice"):
+            self.assertIn(f"mix(s.{channel},src.{channel},host_weight)", ORE)
         self.assertNotRegex(ORE, r"texture|atomic|discard|@binding|trace_|dpdx|dpdy|loop\{|while\(")
 
+    def test_broad_cover_reuses_ground_samples_and_meets_far_curve(self):
+        planar = function("sample_planar_ground")
+        self.assertEqual(planar.count("planar_neighbor_material("), 4)
+        self.assertIn("ifore_material(code)&&px_fp<1.6&&normal.y>.60{", planar)
+        for key in ("00", "10", "01", "11"):
+            self.assertIn(f"h{key}=select(0.,1.,natural_ground(m{key})&&!ore_material(m{key}))", planar)
+        self.assertIn("*host_share=mix(mix(h00,h10,f.x),mix(h01,h11,f.x),f.y);", planar)
+        self.assertEqual(PBR.count("&host_share"), 2)
+        for share, wide in product((0., .1, .5, 1.), (0., .49, .98, 1.47, 1.96)):
+            broad = 1.96 * math.sqrt(share)
+            def collar(fp):
+                return broad + (wide - broad) * smooth(.8, 1.6, fp)
+            self.assertAlmostEqual(collar(.8-1e-7), collar(.8+1e-7))
+            self.assertAlmostEqual(collar(1.6), wide)
+            self.assertAlmostEqual(collar(2.), wide)
+
+    def test_edge_filter_is_continuous_and_respects_single_cell_ore(self):
+        self.assertEqual(expression("edge"), "smoothstep(.015,.37+.16*chip+.08*fold,cover)")
+        # A straight shared edge always returns the underlying surface.
+        # At a true cell centre even a lone ore hit keeps its full finish.
+        for chip, fold in product((-.5, .5), repeat=2):
+            limit = .37 + .16*chip + .08*fold
+            self.assertEqual(smooth(.015, limit, 0), 0)
+            self.assertEqual(smooth(.015, limit, .5), 1)
+            self.assertGreater(smooth(.015, limit, .25), .45)
+
+        # Test every ordered pair across an ore-to-ore edge. Neighbour
+        # status may differ at either end of this edge or across it.
+        def fraction(x, z, host):
+            i, j = math.floor(x), math.floor(z)
+            dx, dz = x-i-.5, z-j-.5
+            f, g = abs(dx), abs(dz)
+            u, v = i+(1 if dx>0 else -1), j+(1 if dz>0 else -1)
+            return (f*(1-g)*host.get((u,j),0) + g*(1-f)*host.get((i,v),0)
+                    + f*g*host.get((u,v),0))
+
+        for bits in product((0,1), repeat=4):
+            host = dict(zip(((0,1), (1,1), (0,-1), (1,-1)), bits))
+            for z in (.001, .25, .5, .75, .999):
+                for x in (.5, 1., 1.5):
+                    self.assertAlmostEqual(fraction(x-1e-8,z,host), fraction(x+1e-8,z,host), places=6)
+            self.assertEqual(fraction(.5,.5,host), 0)
+
     def test_oblique_facets_and_grazing_filter(self):
-        axes = vectors(expression("planes"))
+        self.assertIn("select(1.,-1.,code==11u)", expression("tilt"))
+        for sign in (1,-1):
+            planes = re.sub(r"([-0-9.]+)\*tilt", lambda m: str(sign * float(m[1])), expression("planes"))
+            self.check_axes(vectors(planes))
+
+    def check_axes(self, axes):
         pitch, = vectors(expression("pitch"))
         scale, = vectors(expression("slope"))
         self.assertEqual(len(axes), 3)

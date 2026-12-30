@@ -1261,6 +1261,7 @@ fn sample_planar_ground(
     canopy_w:f32,
     water_near:f32,
     px_fp:f32,
+    host_share:ptr<function,f32>,
 )->PbrLayerSample {
     if p.survey_grid.x>0.0 && p.world_quality.z>1.5 && natural_ground(code) && textureNumLayers(terrain_albedo_h)>=18u {
         return range_plain(pos,derivs,macro_g,canopy_w,normal);
@@ -1298,7 +1299,16 @@ fn sample_planar_ground(
         let m01=planar_neighbor_material(b0.x,by,b1.y);
         let m11=planar_neighbor_material(b1.x,by,b1.y);
 
-        let c00=select(code,m00,terrain_splat_eligible(m00));
+        // Reuse the current four ground samples for a broad, continuous
+    // estimate of host cover. This cannot select a mineral hit.
+    if ore_material(code) && px_fp<1.6 && normal.y>.60 {
+        let h00=select(0.,1.,natural_ground(m00) && !ore_material(m00));
+        let h10=select(0.,1.,natural_ground(m10) && !ore_material(m10));
+        let h01=select(0.,1.,natural_ground(m01) && !ore_material(m01));
+        let h11=select(0.,1.,natural_ground(m11) && !ore_material(m11));
+        *host_share=mix(mix(h00,h10,f.x),mix(h01,h11,f.x),f.y);
+    }
+    let c00=select(code,m00,terrain_splat_eligible(m00));
         let c10=select(code,m10,terrain_splat_eligible(m10));
         let c01=select(code,m01,terrain_splat_eligible(m01));
         let c11=select(code,m11,terrain_splat_eligible(m11));
@@ -1669,8 +1679,9 @@ fn evaluate_planar_pbr_sample(
     macro_g:f32,
     canopy_w:f32,
     water_near:f32,
+    host_share:ptr<function,f32>,
 )->PbrLayerSample {
-    var samp=sample_planar_ground(code,pos,face_n,derivs,macro_g,canopy_w,water_near,px_fp);
+    var samp=sample_planar_ground(code,pos,face_n,derivs,macro_g,canopy_w,water_near,px_fp,host_share);
     // Only the surviving concrete receiver owns the finish. Cut floors,
     // damaged concrete, slag and the entire blast deposit bypass it.
     if code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0 {
@@ -3604,7 +3615,7 @@ fn evaluate_terrain_pom(
 // Only the winning ore hit owns this finish. Three oblique joint sets
 // share a folded bed through the top, cut walls and underside (world dm).
 fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,height:f32,
-                   derivs:WorldDerivs,damage:f32,canopy:f32)->TerrainPbr {
+                   derivs:WorldDerivs,damage:f32,canopy:f32,host_share:f32)->TerrainPbr {
     let uv=pos.xz+pos.y*vec2(.37,-.61);
     // Change the strike and degree of fracturing over whole outcrops.
     // Warp the strata in geological space. A cut reveals a continuation
@@ -3642,19 +3653,43 @@ fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,heig
     let slope=planes*(facet*vec3(4.1,1.8,1.1))*(.18+.49*fresh+.24*joint)
         +vec3(grain.x,.37*grain.x-.61*grain.y,grain.y)*.118;
 
-    // A ragged collar of host soil on the INSIDE of the mineral. Never
-    // substitute a neighbour's material or cover newly excavated air.
+    // Reconstruct the host fraction at the real hit from cell centres.
+    // The winning ore centre contributes zero. Across either centreline
+    // the quadrants switch only where the discarded weights reach zero.
     var rim=0.;
-    if n.y>.60 && fp<6. {
+    // The wide estimate is shared at the crossover. On surveyed
+    // plains with no planar splat this starts at zero. Never spend
+    // both sets of reads on one pixel.
+    var collar=1.96*sqrt(saturate(host_share));
+    if n.y>.60 && fp<.8 {
+        let cell=vec3<i32>(floor(pos-vec3(0.,.18,0.)));
+        let delta=fract(pos.xz)-.5;
+        let side=vec2<i32>(sign(delta));
+        let f=abs(delta);
+        var cover=0.;
+        for(var k=1u;k<4u;k++) {
+            let axes=vec2<i32>(i32(k&1u),i32(k>>1u));
+            let step_xz=side*axes;
+            let other=raw_material(cell+vec3(step_xz.x,0,step_xz.y));
+            if natural_ground(other) && !ore_material(other) {
+                let w=select(vec2(1.)-f,f,axes!=vec2(0));
+                cover+=w.x*w.y;
+            }
+        }
+        let edge=smoothstep(.015,.37+.16*chip+.08*fold,cover);
+        rim=edge*smoothstep(.60,.91,n.y)*(1.-smoothstep(.25,.8,fp));
+    } else if n.y>.60 && fp<6. {
         var step_xz=vec2(3.4+3.6*fold+1.9*chip,1.6*fold);
+        var wide=0.;
         for(var k=0u;k<4u;k++) {
             let q=vec3<i32>(floor(pos+vec3(step_xz.x,-.18,step_xz.y)));
             let other=raw_material(q);
-            if natural_ground(other) && !ore_material(other) {rim+=.49;}
+            if natural_ground(other) && !ore_material(other) {wide+=.49;}
             step_xz=vec2(-step_xz.y,step_xz.x);
         }
-        rim*=smoothstep(.60,.91,n.y)*(1.-smoothstep(2.,6.,fp));
+        collar=mix(collar,wide,smoothstep(.8,1.6,fp));
     }
+    collar*=smoothstep(.60,.91,n.y)*(1.-smoothstep(2.,6.,fp));
     // A change in mineral grade is not a change of rock type. Continue
     // one host across adjacent deposits and carry loose soil onto the top
     // surface. Chipped sides and fresh blast cuts reveal more of the seam.
@@ -3664,7 +3699,7 @@ fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,heig
     let band=(bed.x-.5)*octave_fade(.064,fp);
     let veins=.37*lamina+.48*stringer+.62*fold+.39*chip+.48*split+.72*band;
     let reveal=smoothstep(-.18,.52,veins+.19*(height-.5));
-    let soil_cover=crown*clamp(.08+.82*rim+.23*fold-.32*band+.24*(1.-reveal),0.,.98);
+    let soil_cover=crown*clamp(.08+.82*collar+.23*fold-.32*band+.24*(1.-reveal),0.,.98);
     let exposure=(.76+.24*reveal-.54*crown*(1.-reveal))*(1.-.75*soil_cover);
     // 17 -> 14 ironstone, 18 -> 9 magnetite, 19 -> 11 green schist.
     var matrix=vec3(.118,.041,.019);
@@ -3692,6 +3727,16 @@ fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,heig
     s.f0=mix(min(src.f0,.105),.046+select(.078,.212,code==9u)*fresh,exposure);
     s.ao*=1.-.39*joint*exposure;
     if code==11u {s.crevice=smoothstep(.64,.98,fresh)*.55*exposure;}
+    // Reveal the same substrate already shaded under the ore. Fade
+    // cleavage, glints and glow together, keeping fresh cuts exposed.
+    let host_weight=rim*crown;
+    if host_weight<=0. {return s;}
+    s.albedo=mix(s.albedo,src.albedo,host_weight);
+    s.normal=safe_direction(mix(s.normal,src.normal,host_weight));
+    s.roughness=mix(s.roughness,src.roughness,host_weight);
+    s.f0=mix(s.f0,src.f0,host_weight);
+    s.ao=mix(s.ao,src.ao,host_weight);
+    s.crevice=mix(s.crevice,src.crevice,host_weight);
     return s;
 }
 
@@ -3824,13 +3869,14 @@ fn evaluate_terrain_pbr(
     var crevice=0.0;
     var f0=0.042;
 
+    var host_share=0.;
     let is_natural=natural_ground(code);
     let registered=p.world_quality.z>1.5 || standard_rock(code);
     let n_gain=mix(0.95,select(0.55,0.26,is_natural),smoothstep(0.35,2.2,px_fp));
     if (is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78) {
         // Pure planar ground fast path (flat plains, valley floors, architectural roofs).
         let samp=evaluate_planar_pbr_sample(
-            code,shade_pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,
+            code,shade_pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,&host_share,
         );
         albedo=samp.albedo;
         roughness=samp.roughness;
@@ -3869,7 +3915,7 @@ fn evaluate_terrain_pbr(
         // height-splat turf/loam organically with triplanar scree/granite/basalt,
         // C1-continuous at both fast-path boundaries to eliminate horizontal zebra banding.
         let samp=evaluate_planar_pbr_sample(
-            code,shade_pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,
+            code,shade_pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,&host_share,
         );
         let delta=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain
             -vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y);
@@ -3985,7 +4031,7 @@ fn evaluate_terrain_pbr(
     // Keep weathering on the physical ore only, before stamps and water.
     if ore_material(code) {
         let ore=mineral_outcrop(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice,micro_shadow,film),
-            code,pos,face_n,px_fp,height_val,derivs,stamps.blast_fracture,canopy_w);
+            code,pos,face_n,px_fp,height_val,derivs,stamps.blast_fracture,canopy_w,host_share);
         albedo=ore.albedo;
         n_world=ore.normal;
         roughness=ore.roughness;
