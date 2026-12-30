@@ -3569,7 +3569,7 @@ impl RangeTerrain {
                     .rev()
                     .map(|&i| &r.blocks[i])
                     .filter(|b| b.material != modding::water::MATERIAL)
-                    .filter_map(|b| r.block_span(b, x as i32, z as i32)),
+                    .flat_map(|b| r.block_runs(b, x as i32, z as i32)),
             );
         }
         let course = self
@@ -4030,7 +4030,7 @@ impl Generator for RangeTerrain {
             for &i in bin.blocks.iter().rev() {
                 let b = &r.blocks[i];
                 if b.material != modding::water::MATERIAL {
-                    if let Some(span) = r.block_span(b, xi, zi) {
+                    for span in r.block_runs(b, xi, zi) {
                         push_block(span);
                     }
                 }
@@ -4301,21 +4301,17 @@ impl Generator for RangeTerrain {
                 && (z as i32) < r.clear_max[1]
         });
         if let Some(r) = &self.layout {
-            if let Some(b) = self
-                .index
-                .at(x, z)
-                .blocks
-                .iter()
-                .rev()
-                .map(|&i| &r.blocks[i])
-                .find(|b| {
-                    b.material != modding::water::MATERIAL
-                        && y as i32 >= b.min[1] && (y as i32) < b.max[1]
-                        && r.block_span(b, x as i32, z as i32)
-                            .is_some_and(|(lo, hi, _)| (lo..hi).contains(&(y as i32)))
-                })
-            {
-                return b.material;
+            for &i in self.index.at(x, z).blocks.iter().rev() {
+                let b = &r.blocks[i];
+                if b.material != modding::water::MATERIAL
+                    && y as i32 >= b.min[1] && (y as i32) < b.max[1]
+                {
+                    for (lo, hi, mat) in r.block_runs(b, x as i32, z as i32) {
+                        if (lo..hi).contains(&(y as i32)) {
+                            return mat;
+                        }
+                    }
+                }
             }
         }
         // Authored matter (and authored air cutouts) overrides the ground.

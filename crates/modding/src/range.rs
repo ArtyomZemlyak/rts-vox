@@ -17,7 +17,7 @@ pub use rockbed::Rockbed;
 
 #[path = "range_ore_lenses.rs"]
 mod ore;
-pub use ore::OreLenses;
+pub use ore::{OreLenses, OreStrike};
 
 #[path = "range_forest.rs"]
 mod forest;

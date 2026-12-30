@@ -65,6 +65,13 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
             extra.extend_from_slice(b"ore-retention/1\0");
             extra.push(lenses.retention());
         }
+        if let Some(axis) = lenses.strike {
+            extra.extend_from_slice(b"ore-strike/1\0");
+            extra.push(match axis {
+                crate::range::OreStrike::X => 0,
+                crate::range::OreStrike::Z => 1,
+            });
+        }
     }
     if let Some(bed) = map.rockbed {
         extra.extend_from_slice(b"rockbed/1\0");
@@ -87,6 +94,14 @@ mod tests {
         let original = map.ore_lenses.unwrap();
         map.ore_lenses = Some(original.retaining(70).unwrap());
         assert_ne!(lenses, terrain_key(&map));
+        let mut joint = original;
+        joint.strike = Some(crate::range::OreStrike::X);
+        map.ore_lenses = Some(joint);
+        let across = terrain_key(&map);
+        assert_ne!(across, lenses);
+        joint.strike = Some(crate::range::OreStrike::Z);
+        map.ore_lenses = Some(joint);
+        assert_ne!(across, terrain_key(&map));
         map.ore_lenses = Some(original.retaining(0).unwrap());
         assert_eq!(lenses, terrain_key(&map));
         map.ore_lenses = Some(crate::range::OreLenses::new(1));

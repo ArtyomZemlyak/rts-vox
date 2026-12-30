@@ -771,7 +771,7 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
                 for &bi in bin.blocks.iter().rev() {
                     let b = &map.blocks[bi];
                     if b.material != modding::water::MATERIAL && b.max[1] > b.min[1] {
-                        if let Some(span) = map.block_span(b, wx, wz) {
+                        for span in map.block_runs(b, wx, wz) {
                             push_span(span);
                         }
                     }
@@ -1671,6 +1671,21 @@ mod tests {
         let fast = sample_columns_fast(&map,32,32);
         assert!(fast.iter().any(|c| c[0]>100 && c[1]==6));
         assert!(fast.iter().any(|c| c[1]==17));
+        assert_eq!(fast,RangeTerrain::survey_layout(map));
+    }
+
+    #[test]
+    fn ore_lenses_strike_survey_samples_both_ore_and_host() {
+        use modding::range::{OreLenses, OreStrike};
+        let mut map = modding::map_studio::plain(512,48).unwrap();
+        map.authored_surface = true;
+        let mut ore = OreLenses::new(39101).retaining(70).unwrap();
+        ore.strike = Some(OreStrike::X);
+        map.ore_lenses = Some(ore);
+        map.blocks = vec![RangeBlock { min: [64,20,64], max: [224,48,224], material: 18 }];
+        let fast = sample_columns_fast(&map,32,32);
+        assert!(fast.iter().any(|c| c[0]==48 && c[1]==18));
+        assert!(fast.iter().any(|c| c[0]==48 && c[1]==6));
         assert_eq!(fast,RangeTerrain::survey_layout(map));
     }
 

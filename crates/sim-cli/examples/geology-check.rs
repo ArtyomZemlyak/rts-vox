@@ -86,6 +86,7 @@ struct Vein {
     faces: Vec<Cell>,
     radial: u64,
     site_cells: Vec<u64>,
+    host_faces: u64,
 }
 
 // Distinguish a buried crown from a surface face. Refuse competing geology
@@ -110,7 +111,19 @@ fn census(
             if !read(x, z, y0, &mut col) {
                 return Err(format!("invalid column {x},{z}"));
             }
-            let span = map.block_span(b, x, z);
+            // A fractured lens can own a cap of host rock above the ore.
+            // Verify all of its cells, but never credit stone to inventory.
+            let mut runs = map.block_runs(b, x, z);
+            let span = runs.next();
+            if let Some((lo, hi, material)) = runs.next() {
+                if lo < y0 || hi > y1 || lo >= hi || material != 6
+                    || span.is_none_or(|(_, top, _)| top != lo)
+                    || !col[(lo-y0) as usize..(hi-y0) as usize].iter().all(|&m| m == material)
+                {
+                    return Err(format!("vein {} host mismatch at {x},{z}",i+1));
+                }
+                v.host_faces += u64::from(col[(hi-y0) as usize] == 0);
+            }
             for k in 0..col.len() - 1 {
                 let y = y0 + k as i32;
                 let actual = col[k] == b.material;
@@ -387,6 +400,7 @@ fn audit(map: &RangeLayout, living: bool, mats: &modding::Registry) -> Check<()>
     let mut east_rich = false;
     let mut south_only = false;
     let mut all = 0;
+    let mut host_faces = 0;
     let mut reachable = 0;
     let mut machine = 0;
     let mut failed = vec![];
@@ -432,8 +446,12 @@ fn audit(map: &RangeLayout, living: bool, mats: &modding::Registry) -> Check<()>
             machine += 1;
         }
         all += mass;
+        host_faces += v.host_faces;
         println!("vein={} mat={} cells={} IU={mass} exposed={} root_volume={} contact={route:?} disc_sphere={counts:?}",
             i+1,b.material,v.cells,v.faces.len(),v.radial);
+    }
+    if map.ore_lenses.is_some_and(|s| s.strike.is_some()) {
+        println!("fracture_host_exposed={host_faces}");
     }
     println!("material [cells, exposed, IU, surface_IU]={by_material:?}");
     for (j, s) in sites.iter().enumerate() {
@@ -591,6 +609,13 @@ mod tests {
         let cut = n(&m);
         assert!(cut.cells > 0 && cut.cells < original.cells);
         assert!(!cut.faces.is_empty() && cut.faces.len() < original.faces.len());
+        let mut joint = m.clone();
+        joint.ore_lenses.as_mut().unwrap().strike = Some(modding::range::OreStrike::X);
+        let fractured = n(&joint);
+        assert!(fractured.host_faces > 0 && !fractured.faces.is_empty());
+        let shifted = n(&joint.with_ground_level(112).unwrap());
+        assert_eq!((fractured.cells, fractured.host_faces, fractured.faces.len()),
+                   (shifted.cells, shifted.host_faces, shifted.faces.len()));
         let moved = n(&m.with_ground_level(112).unwrap());
         assert_eq!(
             (cut.cells, cut.faces.len()),

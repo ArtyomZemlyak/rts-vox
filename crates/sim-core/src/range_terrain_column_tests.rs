@@ -813,3 +813,69 @@ fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
         previous = layout.clone();
     }
 }
+
+#[test]
+fn ore_lenses_strike_cap_respects_paint_order_and_point_queries() {
+    use modding::range::{OreLenses, OreStrike};
+    let mut map = modding::map_studio::plain(512, 48).unwrap();
+    map.authored_surface = true;
+    let mut ore = OreLenses::new(39101).retaining(70).unwrap();
+    map.blocks = vec![
+        RangeBlock { min: [64,20,64], max: [224,48,224], material: 3 },
+        RangeBlock { min: [64,20,64], max: [224,48,224], material: 18 },
+        RangeBlock { min: [65,46,151], max: [68,48,163], material: 0 },
+    ];
+    map.ore_lenses = Some(ore);
+    let before = map.clone();
+    ore.strike = Some(OreStrike::X);
+    map.ore_lenses = Some(ore);
+    assert!(!RangeTerrain::changed_areas(&before,&map).is_empty());
+    let gen = RangeTerrain::new(true, Some(map));
+    let mut seen = BTreeSet::new();
+    for x in 64..74 {
+        for z in 80..210 {
+            let c = gen.column_of(x,z);
+            let mut out = [u16::MAX; 28];
+            gen.column(x,z,20,&mut out);
+            for (k,&mat) in out.iter().enumerate() {
+                seen.insert(mat);
+                let y = k as u32 + 20;
+                assert_eq!(mat,gen.material(x,y,z));
+                assert_eq!(mat,gen.at(&c,x,y,z));
+            }
+            if x == 64 && z == 153 {
+                assert_eq!(out[0],3);
+                assert!(out[1..26].iter().all(|&mat| mat==18));
+                assert_eq!(&out[26..], &[6,6]);
+            }
+            if x == 65 && z == 153 {
+                assert_eq!(&out[26..], &[0,0]);
+            }
+        }
+    }
+    assert_eq!(seen, BTreeSet::from([0,3,6,18]));
+}
+
+#[test]
+fn ore_lenses_strike_snapshot_preserves_the_opened_stone_cap() {
+    use modding::range::{OreLenses, OreStrike};
+    let mut map = modding::map_studio::plain(512, 48).unwrap();
+    map.authored_surface = true;
+    let mut ore = OreLenses::new(39101).retaining(70).unwrap();
+    ore.strike = Some(OreStrike::X);
+    map.ore_lenses = Some(ore);
+    map.blocks.push(RangeBlock { min: [64,20,64], max: [224,48,224], material: 18 });
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut sim = BlastRange::with_layout(cfg,map).unwrap();
+    for y in [47,46] {
+        assert_eq!(sim.world.material(64,y,153),6);
+        sim.world.queue_edit(voxel::Edit::dig_if(64,y,153,6));
+    }
+    sim.world.flush();
+    let restored = BlastRange::restore(sim.config,&sim.snapshot()).unwrap();
+    assert_eq!(restored.state_hash(),sim.state_hash());
+    assert_eq!(restored.layout.as_ref().unwrap().ore_lenses,Some(ore));
+    assert!(!restored.world.solid(64,46,153));
+    assert_eq!(restored.world.material(64,45,153),18);
+    assert!(restored.world.solid(64,45,153));
+}

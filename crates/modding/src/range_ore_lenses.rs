@@ -1,7 +1,14 @@
-//! Authored mineral envelopes in integer world cells. One interval per
-//! column, shared by point queries, column runs, surveys and spatial hints.
+//! Integer mineral envelopes shared by point queries, column runs, surveys
+//! and spatial hints. Tabular deposits may also own a fractured stone roof.
 use super::{feature_seed, mix, RangeBlock, RangeLayout};
 use serde::{Deserialize, Serialize};
+
+/// World-space direction shared by neighbouring mineral envelopes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum OreStrike {
+    X,
+    Z,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +18,10 @@ pub struct OreLenses {
     /// erosion of each bank, roof and sole, not a promised fraction of IU.
     #[serde(default, skip_serializing_if = "zero", deserialize_with = "checked_retention")]
     retention: u8,
+    /// Optional joint set for multi-layer seams ending at the ground datum.
+    /// Thin, hanging and wholly buried lenses retain the isolated profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike: Option<OreStrike>,
 }
 
 fn zero(value: &u8) -> bool {
@@ -27,7 +38,7 @@ fn checked_retention<'de, D: serde::Deserializer<'de>>(data: D) -> Result<u8, D:
 
 impl OreLenses {
     pub const fn new(seed: u32) -> Self {
-        Self { seed, retention: 0 }
+        Self { seed, retention: 0, strike: None }
     }
 
     pub fn retaining(self, retention: u8) -> Result<Self, &'static str> {
@@ -39,6 +50,68 @@ impl OreLenses {
 
     pub const fn retention(self) -> u8 {
         self.retention
+    }
+
+    /// A joint set in a tabular deposit at grade. World-space strike
+    /// and fracture stations span material boundaries. The envelope
+    /// places the local centre and limits the width and buried reserve.
+    /// Return the metal first, then an optional weathered stone cap.
+    fn joint(
+        self,
+        axis: OreStrike,
+        b: &RangeBlock,
+        x: i32,
+        z: i32,
+    ) -> [Option<(i32, i32, u16)>; 2] {
+        let (i, j, u, v) = match axis {
+            OreStrike::X => (0, 2, x, z),
+            OreStrike::Z => (2, 0, z, x),
+        };
+        let n = b.max[i] - b.min[i];
+        let m = b.max[j] - b.min[j];
+        let h = b.max[1] - b.min[1];
+        let mid = b.min[i] + n / 2;
+        let centre = b.min[j] + m / 2;
+        let du = u - mid;
+        // Fixed-point cross section in sixteenths of a cell. Each bend
+        // is measured from the central column, so a hint aimed at the
+        // centre always finds the full-height ore, also on even spans.
+        let knot = |p: i32, step: i32, factor: u32, salt: u32, offset: i32| {
+            let k = (p / step) as u32;
+            let r = p % step;
+            let value = |q: u32| (mix(self.seed ^ salt ^ q.wrapping_mul(factor)) >> 24) as i32 - offset;
+            (value(k) * (step - r) + value(k + 1) * r) / step
+        };
+        let bend = knot(u, 29, 0x9e3779b9, 0, 128) - knot(mid, 29, 0x9e3779b9, 0, 128);
+        let drift = (-6 * du + bend * 3 / 4).clamp(-5 * m, 5 * m);
+        let across = 16 * (v - centre) - drift;
+        let bank = if across >= 0 { 0x42857321 } else { 0x395e781f };
+        let lip = knot(u, 12, 0x85ebca6b, bank, 0);
+        let fault = ((u + centre / 4 + (self.seed % 47) as i32) % 47 - 23).abs();
+        let chip = (43 - 11 * fault).max(0);
+        let half = (m.min(98) * (36 + lip / 3) / 32 - chip).max(16);
+        let mut edge = across.abs() - half;
+        // A transverse shoot diverges only where both banks can support
+        // it. Bound its grade relative to its width so it stays continuous.
+        if m > 2 * n && m >= 44 {
+            let reach = (6 * m).min(22 * n).min(68 * 16);
+            let cleft = (across + du * reach * 2 / n).abs();
+            edge = edge.min(cleft - (m.min(82) * (128 + lip) / 490).max(38));
+        }
+        // Retention controls subsurface taper independently of exposure.
+        // A common horizontal core connects all columns. Outside the
+        // fracture halo the native cover (or an earlier overlay) survives.
+        let loss = if edge <= 0 {
+            0
+        } else {
+            (1 + edge * (100 - i32::from(self.retention)) / 2220).min(h / 2)
+        };
+        let sole = loss / 3;
+        let roof = b.max[1] - (loss - sole);
+        let metal = (b.min[1] + sole, roof, b.material);
+        let stone = (loss > 0 && edge < (2 * m).min(182) + lip / 4 && (lip > 56 || edge < 19))
+            .then_some((roof, b.max[1], 6));
+        [Some(metal), stone]
     }
 
     // Keep identity independent of block order, overlay count and vertical
@@ -127,20 +200,37 @@ impl RangeLayout {
         self.ore_lenses.is_some() && matches!(b.material, 17..=19)
     }
 
-    /// Half-open physical Y interval of one authored block. Absence exposes
-    /// the next lower-priority layer, which can itself be an air cut.
+    /// Primary block material only, excluding any overlying host rock.
+    /// Useful for mineral accounting and physically situated sensor hints.
     #[inline]
     pub fn block_span(&self, b: &RangeBlock, x: i32, z: i32) -> Option<(i32, i32, u16)> {
+        self.block_layers(b, x, z)[0]
+    }
+
+    /// All authored half-open Y intervals in a column, in owner priority.
+    /// Outside them earlier overlays and the substrate keep their material.
+    #[inline]
+    pub fn block_runs(&self, b: &RangeBlock, x: i32, z: i32) -> impl Iterator<Item = (i32, i32, u16)> {
+        self.block_layers(b, x, z).into_iter().flatten()
+    }
+
+    #[inline]
+    fn block_layers(&self, b: &RangeBlock, x: i32, z: i32) -> [Option<(i32, i32, u16)>; 2] {
         if x < b.min[0] || x >= b.max[0] || z < b.min[2] || z >= b.max[2] {
-            return None;
+            return [None; 2];
         }
-        if let Some(shape) = self.ore_lenses {
-            if matches!(b.material, 17..=19) {
-                let (lo, hi, mat) = shape.span(b, x, z)?;
-                return Some((lo.min(self.ground_level.max(b.min[1])), hi, mat));
+        if let Some(shape) = self.ore_lenses.filter(|_| matches!(b.material, 17..=19)) {
+            if let Some(axis) = shape.strike {
+                if b.max[1] == self.ground_level && b.max[1] - b.min[1] >= 2 {
+                    return shape.joint(axis, b, x, z);
+                }
             }
+            let metal = shape.span(b, x, z).map(|(lo, hi, mat)| {
+                (lo.min(self.ground_level.max(b.min[1])), hi, mat)
+            });
+            return [metal, None];
         }
-        Some((b.min[1], b.max[1], b.material))
+        [Some((b.min[1], b.max[1], b.material)), None]
     }
 
     /// Candidate only. Callers must still check sensor reach, live material,
@@ -181,6 +271,69 @@ impl RangeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ore_lenses_strike_is_optional_and_reaches_the_tip_from_either_axis() {
+        let mut map = crate::map_studio::plain(512, 48).unwrap();
+        let mut lens: OreLenses = ron::from_str("(seed:39101,retention:70,strike:Some(X))").unwrap();
+        assert_eq!(lens.strike, Some(OreStrike::X));
+        assert_eq!(ron::from_str::<OreLenses>(&ron::to_string(&lens).unwrap()).unwrap(), lens);
+        let b = RangeBlock { min: [64,20,64], max: [224,48,224], material: 18 };
+        map.ore_lenses = Some(lens);
+        assert_eq!(map.block_runs(&b, 64, 153).collect::<Vec<_>>(),
+                   vec![(21,46,18), (46,48,6)]);
+        assert_eq!(map.block_span(&b, 144, 144), Some((20,48,18)));
+        assert_eq!(map.block_runs(&b, 224, 144).count(), 0);
+        for (x,z) in [(0,0),(225,225),(180,70),(145,138)] {
+            let [a,y,c] = map.block_top_toward(&b,x,z);
+            assert_eq!(y,47);
+            assert_eq!(map.block_span(&b,a,c).unwrap().1,48);
+        }
+        lens.strike = Some(OreStrike::Z);
+        map.ore_lenses = Some(lens);
+        assert_eq!(map.block_runs(&b, 153, 64).collect::<Vec<_>>(),
+                   vec![(21,46,18), (46,48,6)]);
+    }
+
+    #[test]
+    fn ore_lenses_strike_shares_a_core_and_ignores_overlay_order() {
+        let mut map = crate::map_studio::plain(512, 48).unwrap();
+        let b = RangeBlock { min: [70,13,82], max: [103,48,157], material: 17 };
+        let mut lens = OreLenses::new(u32::MAX);
+        lens.strike = Some(OreStrike::X);
+        map.ore_lenses = Some(lens);
+        for z in 82..157 {
+            for x in 70..103 {
+                let mut old = (48, 13);
+                for keep in [0, 70, 100] {
+                    map.ore_lenses = Some(lens.retaining(keep).unwrap());
+                    let (lo,hi,mat) = map.block_span(&b,x,z).unwrap();
+                    assert_eq!(mat,17);
+                    assert!(lo >= 13 && hi <= 48 && (lo..hi).contains(&30));
+                    assert!(lo <= old.0 && hi >= old.1);
+                    old = (lo,hi);
+                }
+            }
+        }
+        // Material transitions along strike do not alter the outline.
+        let mut rich = b.clone();
+        rich.material = 19;
+        for z in 82..157 {
+            let heights = |block| map.block_span(block,84,z).map(|(lo,hi,_)| (lo,hi));
+            assert_eq!(heights(&b),heights(&rich));
+        }
+        for (base,top) in [(47,48),(46,50),(17,34)] {
+            let mut ordinary = b.clone();
+            ordinary.min[1] = base;
+            ordinary.max[1] = top;
+            let mut isolated = lens;
+            isolated.strike = None;
+            map.ore_lenses = Some(isolated);
+            let expected = map.block_span(&ordinary,85,119);
+            map.ore_lenses = Some(lens);
+            assert_eq!(map.block_span(&ordinary,85,119),expected);
+        }
+    }
 
     #[test]
     fn ore_lenses_retention_is_optional_and_bounded() {
