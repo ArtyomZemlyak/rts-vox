@@ -4,21 +4,45 @@ use super::*;
 
 type Bounds = ([i32; 3], [i32; 3]);
 
-// Horizontal broad phase only. Two cells cover integer endpoint rounding,
-// including kinetic shots aimed at a voxel centre. Height and holes in a
-// building are decided only by the real ballistic path and unit.solid below.
+// Both coordinates are quantised only after extending the actual flight.
+// Two cells cover the fractional endpoints and the last sub-voxel sample.
+// This is only a broad phase. The sweep still tests each unit's live voxels.
 fn overlaps(a: [i32; 3], b: [i32; 3], (lo, hi): Bounds) -> bool {
-    if [0, 2]
-        .iter()
-        .any(|&k| a[k].min(b[k]) > hi[k] + 2 || a[k].max(b[k]) < lo[k] - 2)
-    {
+    // Widen *before* subtraction. A thin body near the map edge may
+    // straddle the origin and a projected endpoint may lie off the map.
+    let axis = |k: usize| {
+        let (start, end) = (i64::from(a[k]), i64::from(b[k]));
+        let (min, max) = (i64::from(lo[k]) - 2, i64::from(hi[k]) + 2);
+        if start.min(end) > max || start.max(end) < min {
+            return None;
+        }
+        Some((end - start, min + max - 2 * start, max - min))
+    };
+    let (Some((dx, x, w)), Some((dz, z, h))) = (axis(0), axis(2)) else {
         return false;
+    };
+    // Coordinates in play are bounded by the map and direct fire ranges.
+    // Cast products too, so custom wide bounds can never overflow the test.
+    let prod = |x: i64, y: i64| i128::from(x) * i128::from(y);
+    (prod(dx, z) - prod(dz, x)).abs() <= prod(dx.abs(), h) + prod(dz.abs(), w)
+}
+
+// Energy and kinetic rounds keep constant horizontal velocity. Bound their
+// reach in XZ using the dominant component of one real simulation step.
+// Include the last *whole* step, which battle_flight sweeps before expiring a
+// round. A vertical shot has no horizontal extent, even at fractional x/z.
+fn horizon(muzzle: [Fx; 3], step: [Fx; 3], travel: Fx) -> [i32; 3] {
+    let span = step[0].abs().max(step[2].abs());
+    let mut end = muzzle.map(Fx::to_int_trunc);
+    if span > Fx::ZERO {
+        for k in [0, 2] {
+            end[k] = muzzle[k]
+                .add(step[k].div(span).mul(travel))
+                .add(step[k])
+                .to_int_trunc();
+        }
     }
-    let (dx, dz) = (i64::from(b[0] - a[0]), i64::from(b[2] - a[2]));
-    let x = i64::from(lo[0] + hi[0] - 2 * a[0]);
-    let z = i64::from(lo[2] + hi[2] - 2 * a[2]);
-    (dx * z - dz * x).abs()
-        <= dx.abs() * i64::from(hi[2] - lo[2] + 4) + dz.abs() * i64::from(hi[0] - lo[0] + 4)
+    end
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +57,7 @@ pub(super) struct Gun<'a> {
     weapon: Weapon,
     config: &'a ExplosionConfig,
     reach_sq: Fx,
+    flight: Fx,
 }
 
 impl<'a> Gun<'a> {
@@ -59,6 +84,7 @@ impl<'a> Gun<'a> {
             weapon,
             config,
             reach_sq: reach.mul(reach),
+            flight: reach.add(reach),
         })
     }
 
@@ -119,26 +145,6 @@ impl<'a> Gun<'a> {
         let protected = |i: usize| {
             r.units[i].kind.emplacement() && r.units[i].status.alive && r.allied(i) == allied
         };
-        // Preserve terrain clearing on the original bearing. Do not redirect
-        // an automatic shot to a mountainside just to avoid a blocked base.
-        if !alternative
-            && !(0..r.units.len())
-                .any(|i| i != id && protected(i) && overlaps(start, p, r.units[i].bounds()))
-        {
-            return Lane::Clear;
-        }
-        let bodies: Vec<_> = r
-            .units
-            .iter()
-            .enumerate()
-            .filter_map(|(i, u)| {
-                if i == id {
-                    return None;
-                }
-                let bounds = u.bounds();
-                overlaps(start, p, bounds).then_some((i, bounds))
-            })
-            .collect();
         let (mut velocity, gravity) = match self.weapon {
             Weapon::Kinetic => (
                 weapons::kinetic_velocity(muzzle, p, self.config),
@@ -154,11 +160,27 @@ impl<'a> Gun<'a> {
             _ => unreachable!(),
         };
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
-        let axis = if velocity[0].abs() > velocity[2].abs() {
-            0
-        } else {
-            2
-        };
+        // The aim point is a lead estimate. A missed or elevated round
+        // continues beyond it and can still strike a friendly installation.
+        let mut left = self.flight;
+        let end = horizon(muzzle, velocity.map(|v| v.mul(dt)), left);
+        let risk = (0..r.units.len())
+            .any(|i| i != id && protected(i) && overlaps(start, end, r.units[i].bounds()));
+        if !alternative && !risk {
+            return Lane::Clear;
+        }
+        let bodies: Vec<_> = r
+            .units
+            .iter()
+            .enumerate()
+            .filter_map(|(i, u)| {
+                if i == id {
+                    return None;
+                }
+                let bounds = u.bounds();
+                overlaps(start, end, bounds).then_some((i, bounds))
+            })
+            .collect();
         let mut pos = muzzle;
         // Bounded for custom very slow ammunition. Stock eligible shots
         // cross the whole tactical range in substantially fewer ticks.
@@ -196,16 +218,24 @@ impl<'a> Gun<'a> {
                         };
                     }
                 }
-                if (velocity[axis] >= Fx::ZERO && cell[axis] >= p[axis])
-                    || (velocity[axis] < Fx::ZERO && cell[axis] <= p[axis])
-                {
-                    return Lane::Clear;
-                }
                 prev = cell;
             }
             pos = std::array::from_fn(|k| pos[k].add(delta[k]));
+            let travel = delta.iter().fold(Fx::ZERO, |n, v| n.add(v.mul(*v))).sqrt();
+            left = left.sub(travel);
+            if left <= Fx::ZERO
+                || !super::super::in_flight_bounds(pos, r.size, velocity[1], gravity)
+            {
+                return Lane::Clear;
+            }
         }
-        Lane::Cover
+        // With very slow custom ammunition, do not turn an unfinished
+        // safety check into permission to fire through an allied structure.
+        if risk {
+            Lane::Friendly
+        } else {
+            Lane::Cover
+        }
     }
 }
 
@@ -227,6 +257,34 @@ pub(super) fn alternate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broad_phase_includes_the_last_step_and_handles_fractional_vertical_aim() {
+        let start = [
+            Fx::from_ratio(27, 4),
+            Fx::from_int(24),
+            Fx::from_ratio(63, 4),
+        ];
+        let travel = Fx::from_int(200);
+        let v = [Fx::ZERO, Fx::from_int(-23), Fx::ZERO];
+        assert_eq!(horizon(start, v, travel), [6, 24, 15]);
+        for s in [-1, 1] {
+            let v = [Fx::from_int(20 * s), Fx::ZERO, Fx::from_int(10 * s)];
+            let end = horizon(start, v, travel);
+            assert_eq!(end, [6 + 220 * s, 24, 15 + 110 * s]);
+            let p = [6 + 219 * s, 3, 15 + 109 * s];
+            assert!(overlaps(start.map(Fx::to_int_trunc), end, (p, p)));
+        }
+    }
+
+    #[test]
+    fn projected_bounds_widen_before_integer_products() {
+        let lo = [i32::MIN, 0, i32::MIN];
+        let hi = [i32::MAX, 1, i32::MAX];
+        let other = [i32::MIN, 1, i32::MAX];
+        assert!(overlaps(lo, hi, (hi, hi)));
+        assert!(!overlaps(lo, hi, (other, other)));
+    }
 
     #[test]
     fn mirrored_sector_and_behind_muzzle() {

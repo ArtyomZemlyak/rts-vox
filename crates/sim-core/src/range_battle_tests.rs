@@ -7256,6 +7256,30 @@ mod direct_emplacement_lanes {
     }
 
     #[test]
+    fn a_lead_in_empty_air_does_not_end_the_direct_shot() {
+        use fire_lane::{Gun, Lane};
+        let r = scene(RangeUnitKind::TurretT2, true, false);
+        let gun = Gun::new(RangeUnitKind::TurretT2, Order::Auto, &r.battle.tuning,
+            &r.battle.kinetic_config, &r.battle.energy_config).unwrap();
+        // A sideways-moving target may have left its predicted position.
+        let origin = [132, 25, 192].map(Fx::from_int);
+        assert_eq!(gun.trace(&r, 0, origin, [182, 25, 192], false), Lane::Friendly);
+        // Aim straight down over a loaded column. X and Z are already in
+        // the target cell on the very first sample, long before the roof.
+        let (lo, hi) = r.units[1].bounds();
+        let p = (lo[0]..=hi[0]).find_map(|x| {
+            (lo[2]..=hi[2]).find_map(|z| {
+                let y = (lo[1]..=hi[1]).rev().find(|&y| r.units[1].solid([x, y, z]))?;
+                (y > lo[1] + 1).then_some([x, y, z])
+            })
+        }).expect("base roof");
+        let down = [Fx::from_int(p[0]), Fx::from_int(p[1] + 40), Fx::from_int(p[2])];
+        assert_eq!(gun.trace(&r, 0, down, p, false), Lane::Friendly);
+        let up = [p[0], p[1] + 50, p[2]];
+        assert_eq!(gun.trace(&r, 0, down, up, false), Lane::Clear);
+    }
+
+    #[test]
     fn lane_tests_solids_not_the_box_and_stops_at_the_first_hostile() {
         use fire_lane::{Gun, Lane};
         let r = scene(RangeUnitKind::TurretT2, true, true);
