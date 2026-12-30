@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 #[path = "range_woods/whorl.rs"]
 mod whorl;
 
+#[cfg(test)]
+#[path = "range_woods/fringe_tests.rs"]
+mod fringe_tests;
+
 const TILE: i32 = 448;
 use super::world_bindings::tree_preview::pines;
 #[cfg(test)]
@@ -281,7 +285,23 @@ impl Tree {
             ]);
             geo.uvs_b.push([above_ground, height.max(1.0)]);
         };
-        let n = 3;
+        // Keep the external forest at twelve vertices / six faces. Trade one
+        // vertical plane for a folded pair of branches. A pair of crossed
+        // uprights needs a little more span to preserve low-angle coverage.
+        let exterior = matches!(site, CrownSite::Exterior(..));
+        let n = if exterior { 2 } else { 3 };
+        let width = if let CrownSite::Exterior(surface, _) = site {
+            // Constrain the whole envelope, including an off-centre atlas
+            // pivot, to remain outside the playable rectangle at rest.
+            let bounds = Vec2::from_array(surface.size.map(|d| d as f32));
+            let room = base.xz().distance(base.xz().clamp(Vec2::ZERO, bounds))
+                - (rot * Vec3::Y).xz().length() * height;
+            let envelope = (1.10 * 1.10 * pivot.x.max(1. - pivot.x)).max(0.62);
+            width.min(((room - 0.25) / envelope).max(0.01))
+        } else {
+            width
+        };
+        let upright = if exterior { width * 1.10 } else { width };
         for i in 0..n {
             let angle = (i as f32) * std::f32::consts::PI / (n as f32);
             let dir = Vec3::new(angle.sin(), 0., angle.cos());
@@ -289,7 +309,7 @@ impl Tree {
             let mut add = |u: f32, v: f32| {
                 let t = 1. - v;
                 let side = dir * (u - pivot.x);
-                let local = (side * width * (1.1 - 0.20 * t)) + Vec3::Y * height * t;
+                let local = (side * upright * (1.1 - 0.20 * t)) + Vec3::Y * height * t;
                 // All sheets share one radial crown. Keep sky light at
                 // the skirt, then turn the tips towards the sky. The
                 // foliage fragment still owns backlight and occlusion.
@@ -306,11 +326,30 @@ impl Tree {
         // above the tree. Fold an irregular patch of the same needles
         // across the whorl inside the crown. Each vertex receives the
         // same wind coordinates as the vertical branches at that height.
-        // Leave the large off-map forest on the six-triangle budget.
-        if !matches!(site, CrownSite::Exterior(..)) {
-            let j = geo.positions.len() as u32;
-            let turn = (seed.rotate_left(13) & 255) as f32 * (std::f32::consts::FRAC_PI_2 / 256.);
-            let cap = whorl::for_chart(tile as usize, pivot.x, matches!(site, CrownSite::Scattered(..)));
+        let j = geo.positions.len() as u32;
+        let turn = (seed.rotate_left(13) & 255) as f32 * (std::f32::consts::FRAC_PI_2 / 256.);
+        let cap = whorl::for_chart(tile as usize, pivot.x, exterior || matches!(site, CrownSite::Scattered(..)));
+        if exterior {
+            // Share the high diagonal in both position and UV. Extend the
+            // sample beyond the needle quartiles so twig tips end in air,
+            // instead of slicing a straight edge through the dense centre.
+            let upper = (cap.peak.y - 0.16).max(0.03);
+            let lower = cap.tip(0., 1., 0., 0.95).2.y.clamp(0.64, 0.97);
+            let (s, c) = turn.sin_cos();
+            let axis = Vec3::new(s, 0., c);
+            let across = Vec3::new(c, 0., -s);
+            for (arm, drop, u, v) in [
+                (axis * 0.98, 0.03, 0.03, upper),
+                (across * 1.04, 0.14, 0.03, lower),
+                (-axis * 0.94, 0.02, 0.97, lower),
+                (-across * 1.01, 0.09, 0.97, upper),
+            ] {
+                let t = cap.height - drop;
+                let local = arm * (cap.radius * width) + Vec3::Y * (t * height);
+                vertex(geo, local, Vec3::Y + arm * 0.81, t, u, v);
+            }
+            geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
+        } else {
             vertex(geo, Vec3::Y * (cap.height * height), Vec3::Y, cap.height, cap.peak.x, cap.peak.y);
             // Adjacent faces share their UV edge. Flip the twig fan and
             // vary its reach so tips follow the gaps of the source tree.
