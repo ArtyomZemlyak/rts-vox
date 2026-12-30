@@ -469,7 +469,10 @@ def polypore_ron(asset, inspection):
     if type(mm) is not int or mm not in (100, 200):
         raise ValueError("body cell must be 100 or 200 mm")
     size = [shape.NX, shape.NY, shape.NZ]
-    volume = shape.holdfast()
+    buttressed = asset.get("buttressed", False)
+    if type(buttressed) is not bool:
+        raise ValueError("buttressed must be a boolean")
+    volume = shape.holdfast(buttressed=buttressed)
     if inspection is not None:
         body = inspection_body(dict(asset, size=size, cell_mm=mm), volume)
         inspection.append(dict(body, comparisons=[], micro=0, surface="Polypore"))
@@ -617,7 +620,7 @@ def place_assets(spec, side, ceiling, elevation, directory, inspection):
         if kind == "unit" and not from_raster:
             optional += ("loadout", "rotating_at")
         if kind == "building" and "surface" in asset:
-            fields(asset, ("type", "id", "at", "surface"), ("allied", "yaw", "cell_mm"))
+            fields(asset, ("type", "id", "at", "surface"), ("allied", "yaw", "cell_mm", "buttressed"))
         elif kind == "stock":
             fields(asset, ("type", "id", "at", "kind"), ("allied", "yaw"))
         else:

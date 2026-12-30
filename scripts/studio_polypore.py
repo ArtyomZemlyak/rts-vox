@@ -8,7 +8,7 @@ IRIS, TEAL, IVORY, GLOW, CORE = 0xF1, 0xB1, 0x81, 0x71, 0x52
 
 
 @cache
-def holdfast():
+def holdfast(*, buttressed=False):
     """A fluted skirt with tapering buttresses, a bent stem and three shelves."""
     grid = bytearray(NX * NY * NZ)
 
@@ -60,4 +60,24 @@ def holdfast():
         for y in range(6, 13):
             for x in range(28, 35):
                 put(x, y, z, CORE)
+    # Stagger the shoulders up the stipe. Every extra layer is actual tissue
+    # in front of the same core. Keep the existing contact ring at y=0,
+    # the shelf silhouettes and the 200 mm foundation contacts unchanged.
+    if buttressed:
+        for y in range(1, 24):
+            t = y / 41
+            cx, cz = 28 + 4 * sin(5 * t), 25 - 4 * t * t
+            for x in range(NX):
+                for z in range(NZ):
+                    if grid[(z * NY + y) * NX + x]:
+                        continue
+                    a = atan2(z - cz, x - cx)
+                    rib = cos(7 * a + .071 * y + .42 * sin(3 * a + 1.5))
+                    shoulder = 14.5 + 3.2 * sin(3 * a + .8) + 1.5 * cos(2 * a - .1)
+                    along = min(1, max(0, (shoulder + 6 - y) / 12))
+                    along *= along * (3 - 2 * along)
+                    flute = .7 * rib + 2.7 * max(0, rib) ** 2 + .45 * cos(11 * a)
+                    span = 6.2 + along * (9.8 - .092 * y + flute)
+                    if hypot(x - cx, z - cz) <= span:
+                        put(x, y, z, GLOW if rib > .96 else IVORY if rib > -.22 else TEAL)
     return bytes(grid)

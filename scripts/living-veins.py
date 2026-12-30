@@ -37,8 +37,7 @@ def audit_body(grid):
     print(f"Holdfast: {sum(map(bool, grid))} connected voxels, core {grid.count(CORE)}")
 
 
-def checked_body(scene, grid, bake=False):
-    """Replace only body 0's hex payload. Keep the material mode and every other byte."""
+def body_span(scene):
     # Ignore comments without shifting any byte range in the source text.
     clean = re.sub(r'//[^\r\n]*', lambda m: ' ' * len(m[0]), scene)
     body = re.search(r'\bunit_bodies\s*:\s*\{\s*0\s*:\s*\(([^{}]*?)\)\s*,?\s*(?=\d+\s*:|\})', clean)
@@ -50,10 +49,25 @@ def checked_body(scene, grid, bake=False):
                 f"cell_mm:Some({CELL_MM})", "surface:Some(Polypore)")
     if not match or any(tag not in fields for tag in required):
         raise ValueError("expected a marked Studio Polypore with the original grid and pitch")
-    if not bake and grid.hex() != match[1]:
+    return body.start(1) + match.start(1), body.start(1) + match.end(1)
+
+
+def selected_grid(scene, form):
+    """Existing authored bodies retain their physical profile on a normal re-bake."""
+    if form is None:
+        begin, end = body_span(scene)
+        if scene[begin:end] == holdfast(buttressed=True).hex():
+            form = "buttressed"
+    return holdfast(buttressed=form == "buttressed")
+
+
+def checked_body(scene, grid, bake=False):
+    """Replace only body 0's hex payload. Keep the material mode and every other byte."""
+    begin, end = body_span(scene)
+    encoded = grid.hex()
+    if not bake and encoded != scene[begin:end]:
         raise ValueError("Studio body differs; inspect or re-bake")
-    begin = body.start(1) + match.start(1)
-    return scene[:begin] + grid.hex() + scene[begin + len(match[1]):]
+    return scene[:begin] + encoded + scene[end:]
 
 
 def find_checker(path):
@@ -85,6 +99,7 @@ def physical_audit(scene, stock, checker, base_x=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--form", choices=["standard", "buttressed"], help="select a specific physical profile")
     parser.add_argument("--bake", action="store_true", help="replace only the Studio voxel string")
     parser.add_argument("--stock", type=Path, default=ROOT / "data", help="path to stock data/")
     parser.add_argument("--scene", type=Path, default=FIELD, help="Living Veins RON to inspect")
@@ -97,7 +112,7 @@ def main():
     if not __debug__:
         parser.error("run without -O so all recipe checks are enabled")
     scene = args.scene.read_bytes().decode("utf-8")
-    grid = holdfast()
+    grid = selected_grid(scene, args.form)
     audit_body(grid)
     scene = checked_body(scene, grid, args.bake)
     if args.body_only:

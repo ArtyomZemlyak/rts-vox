@@ -53,10 +53,36 @@ class Polypore(unittest.TestCase):
             spec["assets"][0]["cell_mm"] = 100
             self.assertIn("cell_mm:Some(100)", STUDIO["compile_scene"](spec))
 
+    def test_buttresses_add_real_tissue_but_leave_the_core_and_ground_contacts_alone(self):
+        spec, _ = STUDIO["load_layout"](RECIPE)
+        spec["assets"][0]["buttressed"] = True
+        alternate = STUDIO["compile_scene"](spec)
+        after = bytes.fromhex(re.search(r'voxels:Some\("([0-9a-f]+)"\)', alternate)[1])
+        before = LIVING["holdfast"]()
+        self.assertTrue(after == LIVING["holdfast"](buttressed=True))
+        nx, ny = LIVING["NX"], LIVING["NY"]
+        added = []
+        for i, (a, b) in enumerate(zip(before, after, strict=True)):
+            if a != b:
+                self.assertEqual(a, 0)
+                self.assertEqual(b & 15, 1)
+                self.assertIn(i // nx % ny, range(1, 24))
+                added.append(i)
+        self.assertGreater(len(added), 3000)
+        self.assertLess(len(added), 11000)
+        LIVING["audit_body"](after)
+
+        for label, grid in (("standard", before), ("buttressed", after)):
+            scene = LIVING["checked_body"](alternate, grid, bake=True)
+            self.assertTrue(LIVING["selected_grid"](scene, None) == grid)
+            self.assertTrue(LIVING["selected_grid"](scene, label) == grid)
+            self.assertTrue(LIVING["checked_body"](scene, grid) == scene)
+
     def test_invalid_surface_and_conflicting_sources_fail(self):
         spec, _ = STUDIO["load_layout"](RECIPE)
         for bad in (dict(type="unit"), dict(type="stock"), dict(type="object"),
                     dict(surface="Other"), dict(surface=None), dict(cell_mm=150),
+                    dict(buttressed=1), dict(buttressed="true"),
                     dict(parts=[]), dict(raster={}), dict(size=[58, 54, 52]), dict(paint={})):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 STUDIO["compile_scene"](dict(spec, assets=[dict(spec["assets"][0], **bad)]))
