@@ -201,8 +201,16 @@ def _bough(out, lod, recipe, arm):
     d, k = cos(angle), sin(angle)
     folded = lod == 0 and cell != 3
     # Short, asymmetric fringes on the sheltered side of the rib. Preserve
-    # the attachment itself and leave bare deadwood and far cards alone.
+    # the attachment itself. Only the close live sprays use this fold.
     fringe = (0.12 + 0.37 * recipe.hang) * (0.93 + 0.27 * sin(key))
+
+    # Coarse sprays stand in for both the primary rib and the folded
+    # underside. Roll them around the live branch axis, retaining its
+    # attachment, daughter joint and direction of roll.
+    bank = 0.
+    if lod and cell != 3:
+        side = 1 if roll > 0 else -1
+        bank = side * (0.13 if lod == 1 else 0.28) * (0.91 + 0.18 * y + 0.16 * sin(key))
 
     def main(edge, t):
         x, h, z = _joint(y, reach, drop, angle, t)
@@ -215,6 +223,7 @@ def _bough(out, lod, recipe, arm):
             sweep = w * (0.28 * sin(key + 2.6 * t)) * t
             x += d * sweep
             z += k * sweep
+        h += w * bank
         return (x - k * w, h + w * roll * (0.4 + 0.6 * t), z + d * w)
 
     spans = ((0.0, 0.31, 0.70, 1.0), (0.0, 0.47, 1.0), (0.0, 1.0))[lod]
@@ -350,6 +359,15 @@ def _parts(lod, form, variant):
             0xDFE8D0,
         )
     nature.canopy_normals(out, leader, 0.57, 0.6)
+    if lod == 2:
+        # Trim only the outside fringe of live sprays. Share the same UV
+        # corners with the leader so the cutout cache keeps one chart
+        # per side. Keep the dry lower twigs sparse.
+        for i, vertex in enumerate(out):
+            u, v = vertex[6:8]
+            if v < 0.5:
+                centre = 0.25 if u < 0.5 else 0.75
+                out[i] = (*vertex[:6], centre + (u - centre) * 0.90, v, vertex[8])
     x, y, z = nature.PINE_BOUNDS[lod]
     width = recipe.crown_scale
     bounds = (
