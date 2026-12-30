@@ -67,7 +67,8 @@ pub(super) fn center(view: &ColonyView, i: usize) -> Vec3 {
             }
         }
     }
-    p + Vec3::new(0.059*c, 0.084 + 0.42*r, 0.059*s)
+    let wobble = 0.044/(1.+r*r);
+    p + Vec3::new(wobble*c, 0.084 + 0.42*r, wobble*s)
 }
 
 pub(super) fn crown(view: &ColonyView, i: usize) -> Vec3 {
@@ -164,21 +165,6 @@ pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
             let v = if right.is_some() { q } else { q+dir*0.073 };
             let b = pigment(view, j);
             skin.mantle([(u, r, color), (v, r2, b)], [left, right]);
-            // A raised pale cord appears only on strands that have carried
-            // a packet. Its position is stable when page IDs are recycled.
-            if node.connected && next.connected && !node.scout && !next.scout {
-                let seam = |x: Vec3, w: f32| {
-                    let drift = (x.x*0.31-x.z*0.25).sin();
-                    x+Vec3::new(drift*0.25, 0.63, drift*0.18)*w
-                };
-                let m = (p+q)*0.5;
-                let w = (r+r2)*0.5;
-                skin.strand(&[
-                    (seam(p, r), r*0.31),
-                    (seam(m, w), w*0.30),
-                    (seam(q, r2), r2*0.31),
-                ], 5, Vec3::new(1., 0.88, 0.24), Vec3::new(1., 0.83, 0.16));
-            }
         }
     }
     skin

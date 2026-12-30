@@ -198,7 +198,7 @@ mod tests {
         let mut world = bevy::prelude::World::new();
         let mut stream = Stream::default();
         let mut meshes = Assets::<Mesh>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<Living>::default();
         let tissue = Tissue::new(&mut materials);
         stream.prepare(&view, false, &mut world.commands());
         stream.display(view.tick, 0., &mut world.commands(), &mut meshes, &tissue);
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(p.place(0., 5, 0), p.place(0.9, 22, 3));
         let id = p.entity.unwrap();
         let handle = |w: &bevy::prelude::World| {
-            w.get::<MeshMaterial3d<StandardMaterial>>(id).unwrap().0.id()
+            w.get::<MeshMaterial3d<Living>>(id).unwrap().0.id()
         };
         assert_eq!(handle(&world), tissue.dry.id());
         view.nodes[1].connected = true;

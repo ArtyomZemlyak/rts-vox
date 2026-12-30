@@ -11,11 +11,15 @@ mod form;
 mod veins;
 #[path = "mycelium/transport.rs"]
 mod transport;
+#[path = "mycelium/tissue.rs"]
+pub(super) mod tissue;
+use tissue::Living;
 
 use form::{Skin, IVORY, HONEY, BARK, UMBER, GOLD, LIGHT};
 type Cell = [i32; 3];
 
 pub fn install(app: &mut App) {
+    tissue::plugin(app);
     app.init_resource::<DisplayState>().add_systems(Update, sync.after(advance));
 }
 
@@ -37,7 +41,7 @@ impl Batch {
         self.key = None;
     }
 
-    fn publish(&mut self, skin: Skin, material: &Handle<StandardMaterial>,
+    fn publish(&mut self, skin: Skin, material: &Handle<Living>,
                secondary: Option<Secondary>, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         if skin.xyz.is_empty() {
             self.clear(commands, meshes);
@@ -63,18 +67,18 @@ impl Batch {
 }
 
 struct Tissue {
-    dry: Handle<StandardMaterial>,
-    fibre: Handle<StandardMaterial>,
-    cuticle: Handle<StandardMaterial>,
-    nectar: Handle<StandardMaterial>,
+    dry: Handle<Living>,
+    fibre: Handle<Living>,
+    cuticle: Handle<Living>,
+    nectar: Handle<Living>,
 }
 
 impl Tissue {
-    fn new(materials: &mut Assets<StandardMaterial>) -> Self {
+    fn new(materials: &mut Assets<Living>) -> Self {
         // Diffuse transmission is a thin-surface approximation to backlight.
         // The depth buffer remains authoritative through overlapping gills.
-        let mut add = |rough, transmission, reflectance, emissive| {
-            materials.add(StandardMaterial {
+        let mut add = |rough, transmission, reflectance, emissive, wetness, relief| {
+            materials.add(tissue::material(StandardMaterial {
                 base_color: Color::WHITE,
                 perceptual_roughness: rough,
                 metallic: 0.,
@@ -82,19 +86,19 @@ impl Tissue {
                 reflectance,
                 emissive,
                 ..default()
-            })
+            }, wetness, relief))
         };
         Self {
-            dry: add(0.68, 0.125, 0.37, LinearRgba::BLACK),
-            fibre: add(0.48, 0.10, 0.43, LinearRgba::BLACK),
-            cuticle: add(0.39, 0.17, 0.44, LinearRgba::rgb(0.115, 0.073, 0.004)),
+            dry: add(0.68, 0.125, 0.37, LinearRgba::BLACK, 0.12, 0.045),
+            fibre: add(0.48, 0.10, 0.43, LinearRgba::BLACK, 0.44, 0.095),
+            cuticle: add(0.39, 0.17, 0.44, LinearRgba::rgb(0.115, 0.073, 0.004), 0.67, 0.054),
             // Sap remains inside the lit tissue. A tiny moving load should
             // retain its material colour instead of blooming into a spark.
-            nectar: add(0.38, 0.12, 0.45, LinearRgba::rgb(0.31, 0.154, 0.014)),
+            nectar: add(0.38, 0.12, 0.45, LinearRgba::rgb(0.31, 0.154, 0.014), 0.90, 0.013),
         }
     }
 
-    fn clear(self, materials: &mut Assets<StandardMaterial>) {
+    fn clear(self, materials: &mut Assets<Living>) {
         for handle in [self.dry, self.fibre, self.cuticle, self.nectar] {
             materials.remove(handle.id());
         }
@@ -116,7 +120,7 @@ struct Colony {
 }
 
 impl Colony {
-    fn new(generation: u64, root: Cell, materials: &mut Assets<StandardMaterial>) -> Self {
+    fn new(generation: u64, root: Cell, materials: &mut Assets<Living>) -> Self {
         Self {
             generation, root, tick: None, fraction: -1., tissue: Tissue::new(materials),
             fruit: Batch::default(), veins: Batch::default(), patches: Vec::new(),
@@ -125,7 +129,7 @@ impl Colony {
     }
 
     fn clear(mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>,
-             materials: &mut Assets<StandardMaterial>) {
+             materials: &mut Assets<Living>) {
         for batch in [&mut self.fruit, &mut self.veins, &mut self.contacts, &mut self.active] {
             batch.clear(commands, meshes);
         }
@@ -182,7 +186,7 @@ fn sync(
     menu: Option<Res<frontend::Menu>>,
     mut state: ResMut<DisplayState>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Living>>,
 ) {
     let view = scene.sim.colony_view()
         .filter(|v| !v.nodes.is_empty() && !menu.as_ref().is_some_and(|m| m.shown()));

@@ -14,6 +14,8 @@ pub(super) struct Skin {
     pub(super) xyz: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
+    // Distance from the crown and local radius. Other surfaces stay neutral.
+    section: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
 
@@ -21,6 +23,7 @@ impl Skin {
     fn vertex(&mut self, p: Vec3, normal: Vec3, c: Vec3) -> u32 {
         let i = self.xyz.len() as u32;
         self.xyz.push(p.to_array());
+        self.section.push([0., 0.]);
         self.normals.push(normal.to_array());
         self.colors.push([c.x, c.y, c.z, 1.0]);
         i
@@ -41,6 +44,7 @@ impl Skin {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.xyz);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.section);
         mesh.insert_indices(Indices::U32(self.indices));
         (mesh, Aabb::from_min_max(min, max))
     }
@@ -112,12 +116,12 @@ impl Skin {
         // (distance from axis, height, normal lateral component, normal
         // vertical component, proportion of the living colour)
         const HALF: [(f32, f32, f32, f32, f32); 7] = [
-            (0.,    0.68,  0.,  1.,   1.),
-            (0.50,  0.59,  0.35, 0.94, 1.),
-            (0.81,  0.34,  0.76, 0.65, 0.94),
-            (1.03, -0.05,  0.66, 0.75, 0.64),
-            (1.39, -0.29,  0.55, 0.84, 0.21),
-            (1.50, -0.46,  1., -0.15, 0.),
+            (0.,    0.68,  0.,   1.,   1.),
+            (0.28,  0.51,  0.58, 0.82, 0.91),
+            (0.57,  0.42,  0.57, 0.82, 0.88),
+            (0.93, -0.04,  0.42, 0.91, 0.31),
+            (1.15, -0.075, 0.39, 0.92, 0.65),
+            (1.50, -0.49,  1., -0.15, 0.09),
             (0.,   -0.65,  0., -1.,   0.),
         ];
         const N: u32 = 2 * (HALF.len() as u32 - 1);
@@ -125,11 +129,22 @@ impl Skin {
             let axis = joints[k].unwrap_or(axis);
             let side = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
             let up = side.cross(axis);
+            // Replace the separately capped cord on every short link with
+            // one continuous raised keel. Only paid channels reach this size.
+            let fed = ((r-0.74)/0.64).clamp(0., 1.);
+            let fold = (p.x*0.43+p.z*0.27).sin();
+            let crest = tint.lerp(LIGHT, fed*0.60);
             for j in 0..N {
                 let (d, y, nx, ny, blend) = HALF[j.min(N-j) as usize];
                 let x = if j <= N/2 { 1. } else { -1. };
                 let n = (side*(nx*x)+up*ny).normalize();
-                self.vertex(p+(side*(d*x)+up*y)*r, n, UMBER.lerp(tint, blend));
+                let height = if ny > 0. {
+                    y + (1.-d*2.2).max(0.)*0.19*fed + fold*0.061*(1.-d)
+                } else { y };
+                let width = d*(1.+0.078*d*fold);
+                let color = if d == 0. { crest } else { tint };
+                let i = self.vertex(p+(side*(width*x)+up*height)*r, n, UMBER.lerp(color, blend));
+                self.section[i as usize] = [d/1.5, r];
             }
         }
         let end = base+N;
@@ -335,6 +350,7 @@ mod tests {
         assert!(!skin.xyz.is_empty());
         assert_eq!(skin.xyz.len(), skin.normals.len());
         assert_eq!(skin.xyz.len(), skin.colors.len());
+        assert_eq!(skin.xyz.len(), skin.section.len());
         assert_eq!(skin.indices.len()%3, 0);
         let mut edges = BTreeMap::<(u32, u32), i32>::new();
         for t in skin.indices.chunks_exact(3) {
@@ -391,6 +407,9 @@ mod tests {
             assert_eq!(s.xyz[j], s.xyz[k]);
             assert_eq!(s.normals[j], s.normals[k]);
             assert_eq!(s.colors[j], s.colors[k]);
+            assert_eq!(s.section[j], s.section[k]);
+            assert_eq!(s.section[j][1], a.1);
+            assert!((0.0..=1.).contains(&s.section[j][0]));
         }
         assert_eq!(s.indices.len()/3, 48);
     }

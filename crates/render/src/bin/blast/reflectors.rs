@@ -342,6 +342,7 @@ pub(super) fn publish(
     mut pixels: MessageReader<AssetEvent<Image>>,
     materials: Res<Assets<StandardMaterial>>,
     foliage: Option<Res<Assets<super::grass::FoliageMaterial>>>,
+    living: Option<Res<Assets<super::mycelium::tissue::Living>>>,
     mut events: MessageReader<AssetEvent<Mesh>>,
     query: Query<
         (
@@ -359,7 +360,10 @@ pub(super) fn publish(
             Option<&BankRock>,
             Has<Structure>,
             (Option<&bevy::mesh::MeshTag>, Option<&TreePart>),
-            Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
+            (
+                Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
+                Option<&MeshMaterial3d<super::mycelium::tissue::Living>>,
+            ),
             Option<&Secondary>,
             Has<super::fragments::Surface>,
         ),
@@ -442,7 +446,7 @@ pub(super) fn publish(
         rock,
         structure,
         (tag, tree),
-        page,
+        (page, tissue),
         secondary,
         fragment,
     ) in &query
@@ -456,6 +460,7 @@ pub(super) fn publish(
         let (base, repeat) = paint::source(&materials, sources, secondary);
         let Some(material) = base
             .or_else(|| Some(&foliage.as_ref()?.get(page?.0.id())?.base))
+            .or_else(|| Some(&living.as_ref()?.get(tissue?.0.id())?.base))
         else {
             continue;
         };

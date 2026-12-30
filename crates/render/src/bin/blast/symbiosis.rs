@@ -2,6 +2,7 @@
 //! Only completed surface / bore samples from the simulation may grow a branch.
 //! The skin follows the displayed hull between ticks. Nothing writes back to it.
 use super::*;
+use super::mycelium::tissue::{self, Living};
 use sim_core::blast::colony::{AttackKind, ContactView};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -20,27 +21,27 @@ pub fn install(app: &mut App) {
     app.add_systems(Update, sync.after(advance).after(moving::animate));
 }
 
-fn finishes(assets: &mut Assets<StandardMaterial>) -> [Handle<StandardMaterial>; LAYERS] {
+fn finishes(assets: &mut Assets<Living>) -> [Handle<Living>; LAYERS] {
     std::array::from_fn(|index| {
         let (roughness, reflectance, glow) = match index {
             SKIN => (0.68, 0.38, LinearRgba::BLACK),
             WAX => (0.31, 0.48, LinearRgba::rgb(0.09, 0.036, 0.005)),
             _ => (0.25, 0.45, LinearRgba::rgb(1.7, 0.53, 0.055)),
         };
-        assets.add(StandardMaterial {
+        assets.add(tissue::material(StandardMaterial {
             metallic: 0.,
             perceptual_roughness: roughness,
             reflectance,
             emissive: glow,
             ..default()
-        })
+        }, [0.24, 0.73, 0.88][index], [0.06, 0.055, 0.02][index]))
     })
 }
 
 #[derive(Default)]
 struct Pool {
     generation: Option<u64>,
-    finishes: Option<[Handle<StandardMaterial>; LAYERS]>,
+    finishes: Option<[Handle<Living>; LAYERS]>,
     contacts: BTreeMap<usize, Attachment>,
 }
 
@@ -76,7 +77,7 @@ impl Attachment {
         &mut self,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
-        materials: &[Handle<StandardMaterial>; LAYERS],
+        materials: &[Handle<Living>; LAYERS],
         layers: [Skin; LAYERS],
         pose: Transform,
     ) {
@@ -114,7 +115,7 @@ fn sync(
     cameras: Query<&Transform, With<GasCamera>>,
     menu: Option<Res<frontend::Menu>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Living>>,
     mut pool: Local<Pool>,
 ) {
     let view = scene
@@ -230,6 +231,11 @@ impl Skin {
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
+        // Fuse the grain to the plate even when the hull rotates.
+        let xy: Vec<_> = self.positions.iter().map(|p| [p[0], p[1]]).collect();
+        let z: Vec<_> = self.positions.iter().map(|p| [p[2], 0.]).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, xy);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, z);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
@@ -403,6 +409,51 @@ fn colour_wave(distance: f32, phase: f32) -> f32 {
     (0.5 + 0.5 * (distance * 0.78 - phase).cos()).powi(5)
 }
 
+/// Round a single *connected* series of confirmed contacts. A quadratic
+/// stays in the convex hull of the two adjacent edges and moves its samples
+/// by less than half a cell. The endpoints at cuts and bores stay fixed.
+/// Share the close-up ring allowance across every split of this attachment.
+fn round_contact(path: &[Joint], spare: &mut usize) -> Vec<Joint> {
+    let mut out = Vec::with_capacity(path.len() + path.len().min(*spare));
+    for (i, &sample) in path.iter().enumerate() {
+        if i == 0 || i + 1 == path.len() {
+            out.push(sample);
+            continue;
+        }
+        let a = path[i-1];
+        let b = path[i+1];
+        let incoming = a.p - sample.p;
+        let outgoing = b.p - sample.p;
+        let bend = incoming.normalize_or_zero().dot(outgoing.normalize_or_zero());
+        // Stay on the known plate at a reversal or across opposite faces.
+        if bend > 0.85 || a.up.dot(b.up) < -0.4 {
+            out.push(sample);
+            continue;
+        }
+        let u = (incoming * 0.47).clamp_length_max(0.71);
+        let v = (outgoing * 0.47).clamp_length_max(0.71);
+        let at = |t: f32| {
+            let left = (1.-t)*(1.-t);
+            let right = t*t;
+            let up = sample.up + (a.up-sample.up)*(left*0.47)
+                + (b.up-sample.up)*(right*0.47);
+            Joint {
+                p: sample.p + u*left + v*right,
+                up: up.normalize_or(sample.up),
+                ..sample
+            }
+        };
+        if *spare != 0 && bend > -0.93 {
+            out.push(at(0.2));
+            out.push(at(0.8));
+            *spare -= 1;
+        } else {
+            out.push(at(0.5));
+        }
+    }
+    out
+}
+
 struct Brush {
     close: bool,
     step: f32,
@@ -444,10 +495,11 @@ impl Brush {
         (mode + 0.18 * self.strength + if self.captured { 0.11 } else { 0. }) * self.step.sqrt().min(1.55)
     }
 
-    fn draw_run(&self, dst: &mut [Skin; LAYERS], path: &[Joint], buds: &mut usize) {
+    fn draw_run(&self, dst: &mut [Skin; LAYERS], path: &[Joint], buds: &mut usize, spare: &mut usize) {
         if path.len() < 2 {
             return;
         }
+        let path = round_contact(path, spare);
         let mut crest = Vec::with_capacity(path.len());
         let mut cord = Vec::with_capacity(path.len());
         let mut dist = 0.;
@@ -461,10 +513,7 @@ impl Brush {
             let side = sample.up.cross(tangent);
             let weave = (dist * 0.87).sin();
             let radius = sample.radius * (1. + 0.17 * wave + 0.095 * (dist * 1.42).cos());
-            let p = sample.p.lerp(
-                (a.p + b.p) * 0.5,
-                if i > 0 && i + 1 < path.len() { 0.24 } else { 0. },
-            );
+            let p = sample.p;
             let up = (sample.up * 2. + a.up + b.up).normalize_or(sample.up);
             let root = Joint {
                 p: p + up * (0.26 * radius),
@@ -713,6 +762,7 @@ fn assemble(
     let mut last_pair = None;
     let mut root = None;
     let mut buds = 0;
+    let mut spare = if close { 16 + MAX_SURFACE.saturating_sub(attack.surface.len()) } else { 0 };
     let radius = brush.width();
     for (index, &cell) in attack.surface.iter().take(MAX_SURFACE).enumerate() {
         let point = surface(cell, &solid).map(|(p, up)| Joint {
@@ -726,7 +776,7 @@ fn assemble(
                 next.p.distance(prev.p) > brush.step * 1.9 + 1. || prev.up.dot(next.up) < -0.49
             })
         }) {
-            brush.draw_run(&mut dst, &run, &mut buds);
+            brush.draw_run(&mut dst, &run, &mut buds, &mut spare);
             run.clear();
         }
         let Some(sample) = point else { continue };
@@ -742,7 +792,7 @@ fn assemble(
         last_pair = Some((sample, forward));
         run.push(sample);
     }
-    brush.draw_run(&mut dst, &run, &mut buds);
+    brush.draw_run(&mut dst, &run, &mut buds, &mut spare);
     if let Some(start) = root {
         let span = centre(attack.anchor) - origin - start.p;
         if (0.4..=5.5).contains(&span.length()) && span.dot(start.up) > -0.75 {
@@ -805,6 +855,31 @@ mod tests {
                 assert!(cross.length_squared() > 1e-14);
                 assert!(cross.dot(n(a) + n(b) + n(c)) >= 0.);
             }
+        }
+    }
+
+    #[test]
+    fn mycelium_contact_bends_within_support_and_keeps_material_anchored() {
+        let make = |p| Joint { p, up: Vec3::Y, radius: 0.43, tint: Vec3::ONE };
+        let path = [make(Vec3::ZERO), make(2.*Vec3::X), make(2.*Vec3::X+2.*Vec3::Z)];
+        let mut spare = 1;
+        let curved = round_contact(&path, &mut spare);
+        assert_eq!(curved.len(), 4);
+        assert_eq!(spare, 0);
+        assert_eq!(curved[0].p, path[0].p);
+        assert_eq!(curved[3].p, path[2].p);
+        assert!(curved[1].p.x < curved[2].p.x && curved[1].p.z < curved[2].p.z);
+        assert!(curved[1..=2].iter().all(|j| j.p.distance(path[1].p) < 0.5));
+        assert_eq!(round_contact(&path, &mut spare).len(), 3);
+        let mut skin = Skin::default();
+        skin.grow(&curved, 8, 0.72, 0.1);
+        let points = skin.positions.clone();
+        let mesh = skin.mesh();
+        use bevy::mesh::VertexAttributeValues::Float32x2;
+        let Some(Float32x2(xy)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!("local xy") };
+        let Some(Float32x2(z)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("local z") };
+        for (i, p) in points.iter().enumerate() {
+            assert_eq!([xy[i][0], xy[i][1], z[i][0]], *p);
         }
     }
 
