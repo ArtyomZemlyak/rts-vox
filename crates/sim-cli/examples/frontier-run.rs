@@ -306,14 +306,57 @@ fn landing_order(r: &BlastRange, rules: Contest) -> Option<Command> {
     let kind = Kind::GrebenStorage;
     if r.commander_tool_tip(actor).is_none()
         || !matches!(r.battle.actors[actor].order, Order::Auto | Order::Hold)
-        || r.commander_accessible_matter(actor) < r.construction_cost(kind)?
-        || r.construction_sites().iter().any(|s| s.allied && s.kind == kind
-            && !s.complete && !s.destroyed && !s.cancelled)
+        || !r.order_queue(actor).is_empty()
     {
+        return None;
+    }
+    // Recover an interrupted landing before quoting a second, full-price depot.
+    if let Some(site) = r.construction_sites().into_iter()
+        .find(|s| s.kind == kind && r.can_commander_build(actor, s.id))
+    {
+        return Some(Command::Order {
+            actor,
+            order: Order::Build(site.id),
+            destination: None,
+        });
+    }
+    if r.commander_accessible_matter(actor) < r.construction_cost(kind)? {
         return None;
     }
     let at = r.suggested_greben_site(actor)?;
     Some(Command::PlaceConstruction { actor, kind, at, queued: false })
+}
+
+// Use the same column samples as the G scanner. Work from the rim within
+// reach first, then allow one approach. A missing sample includes protected
+// structures and bays. Dig starts on the surface, never inside a buried lens.
+fn bore_face(
+    [x, z]: [i32; 2],
+    reach: i32,
+    mut survey: impl FnMut(i32, i32) -> Option<(u16, u32, i32)>,
+) -> Option<[i32; 3]> {
+    if reach <= 0 {
+        return None;
+    }
+    for radius in [reach, 2 * reach] {
+        let mut best = None;
+        for [a, b] in [[10, 0], [9, 4], [7, 7], [4, 9]] {
+            let (u, v) = (radius * a / 10, radius * b / 10);
+            for [dx, dz] in [[u, v], [-v, u], [-u, -v], [v, -u]] {
+                let (cx, cz) = (x + dx, z + dz);
+                if let Some((_, count, top)) = survey(cx, cz) {
+                    let key = (count, [cx, top - 1, cz]);
+                    if best.is_none_or(|old| key > old) {
+                        best = Some(key);
+                    }
+                }
+            }
+        }
+        if let Some((_, face)) = best {
+            return Some(face);
+        }
+    }
+    None
 }
 
 fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
@@ -349,19 +392,38 @@ fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
                 }
             }
         }
-        // Visitors without replicators give an ordinary dig order at an exposed face.
+        // The commander can take an exposed face. Only the crawler drills
+        // through overburden and resumes with another shaft after unloading.
         if rules.player == Faction::Aliens
             && matches!(unit.kind, Kind::Crawler | Kind::Commander)
+            && !r.unit_under_construction(id)
             && !r.hauling(id)
             && r.tank_fill(id).is_some_and(|(used, cap)| used < cap)
-            && (unit.kind != Kind::Commander || r.commander_tool_tip(id).is_some())
-            && matches!(r.battle.actors[id].order, Order::Auto | Order::Hold)
         {
             let [x, z] = unit.position;
             let Some(tool) = r.mining().and_then(|m| m.data().kind(unit.kind)) else {
                 continue;
             };
             let radius = tool.dig_reach as i32;
+            let order = r.battle.actors[id].order;
+            let idle = matches!(order, Order::Auto | Order::Hold) && r.order_queue(id).is_empty();
+            if unit.kind == Kind::Crawler {
+                let crawler = &r.units[id];
+                if !crawler.status.engine || !crawler.crawler_tool_intact()
+                    || r.unit_mining_region(id).is_some()
+                {
+                    continue;
+                }
+                let spent = matches!(order, Order::Dig(_))
+                    && r.tank_held(id) == Some(0)
+                    && r.order_queue(id).len() <= 1
+                    && r.crawler_bore_position(id).is_some_and(|p| p[1] <= 1);
+                if !idle && !spent {
+                    continue;
+                }
+            } else if !idle || r.commander_tool_tip(id).is_none() {
+                continue;
+            }
             let stride = (tool.dig_radius / 2).max(1) as usize;
             let mut best = None;
             for dx in (-radius..=radius).step_by(stride) {
@@ -383,7 +445,18 @@ fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
                     }
                 }
             }
-            if let Some((_, p)) = best {
+            // Preserve exposed faces for the normal landing, but keep the
+            // drill off its own tracks and respect scanner exclusions.
+            let face = if unit.kind == Kind::Crawler {
+                best.filter(|(d2, [a, _, b])| {
+                    *d2 >= (radius * 3 / 4).pow(2) && r.column_dominant_ore(*a, *b).is_some()
+                })
+                .map(|(_, p)| p)
+                .or_else(|| bore_face([x, z], radius, |a, b| r.column_dominant_ore(a, b)))
+            } else {
+                best.map(|(_, p)| p)
+            };
+            if let Some(p) = face {
                 result.push((id, Order::Dig(p)));
             }
         }
@@ -483,6 +556,29 @@ fn report(r: &BlastRange) {
         player.summary("player"),
         rival.summary("rival"),
     );
+    // active_miners is station work. A mobile drill is a different actor
+    // and cutting through cover is not evidence of ore credit.
+    if rules.player == Faction::Aliens {
+        for (id, u) in r.units.iter().enumerate() {
+            if !u.status.alive || !r.allied(id) {
+                continue;
+            }
+            if u.kind == Kind::Crawler {
+                println!(
+                    "FRONTIER_CRAWLER tick={} actor={id} order={:?} cutting={} hauling={} held_iu={}",
+                    r.tick, r.battle.actors[id].order, r.crawler_bore_cutting(id),
+                    r.hauling(id), r.tank_held(id).unwrap_or(0)
+                );
+            } else if r.production_front(id) == Some(Kind::Crawler) {
+                if let Some((work, total, paid, cost)) = r.production_progress(id) {
+                    println!(
+                        "FRONTIER_CRAWLER_QUEUE tick={} producer={id} work={work}/{total} paid_iu={paid}/{cost}",
+                        r.tick
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[path = "mycelium/helm.rs"]
@@ -742,7 +838,17 @@ fn run(opt: Run) -> Result<(), String> {
         if let Some(policy) = &raid {
             policy.verify_orders(&r)?;
         }
+        let old_len = r.units.len();
         r.step();
+        // Production appends paid hulls. Report the first observable state
+        // even if a subsequent drone overwrites the factory's exit marker.
+        if rules.player == Faction::Aliens && r.tick >= opt.start {
+            for id in old_len..r.units.len() {
+                if r.allied(id) && r.units[id].kind == Kind::Crawler {
+                    println!("FRONTIER_CRAWLER_SPAWN tick={} actor={id}", r.tick);
+                }
+            }
+        }
     }
     if let Some(policy) = &raid {
         policy.report()?;
@@ -828,6 +934,56 @@ mod tests {
 
     fn parse(words: &[&str]) -> Result<Run, String> {
         options(words.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn visitor_bore_orders_the_surface_of_covered_stock_ore() {
+        use modding::range::RangeStrata;
+
+        // Stock PG geology under a flat landing pad, without building a world.
+        let strata = RangeStrata::stock_for_seed(0xd7d8_798c);
+        let top = 272u32;
+        let at = [1200, 1900];
+        let reach = 120;
+        let mut samples = 0;
+        let face = bore_face(at, reach, |x, z| {
+            samples += 1;
+            let d2 = (x - at[0]).pow(2) + (z - at[1]).pow(2);
+            assert!((100 * 100..=reach * reach).contains(&d2));
+            if x <= at[0] {
+                return None; // protected side of the depot
+            }
+            let bed = strata.column_profile(
+                x as u32, z as u32, top, top as i32, [10000, 1024, 10000], false,
+            );
+            let is_ore = |y| matches!(
+                bed.at(y), MAT_ORE_FERRITE | MAT_ORE_RICH | MAT_ORE_ENERGY
+            );
+            assert!(!is_ore(top - 2)); // rock under the surface skin
+            let mut ore = (1..top - 1).step_by(top.div_ceil(96) as usize).filter(|&y| is_ore(y));
+            let first = ore.next()?;
+            Some((bed.at(first), 1 + ore.count() as u32, top as i32))
+        });
+        assert_eq!(samples, 16);
+        let [x, y, _] = face.expect("crawler can reach a covered vein");
+        assert!(x > at[0]);
+        assert_eq!(y, top as i32 - 1);
+    }
+
+    #[test]
+    fn visitor_bore_is_bounded_and_never_digs_a_rejected_column() {
+        let mut calls = 0;
+        assert_eq!(bore_face([0, 0], 100, |_, _| {
+            calls += 1;
+            None
+        }), None);
+        assert_eq!(calls, 32);
+        let approach = |x, z| match (x, z) {
+            (200, 0) => Some((MAT_ORE_ENERGY, 3, 90)),
+            (0, 200) => Some((MAT_ORE_FERRITE, 6, 101)),
+            _ => None,
+        };
+        assert_eq!(bore_face([0, 0], 100, approach), Some([0, 100, 200]));
     }
 
     #[test]
