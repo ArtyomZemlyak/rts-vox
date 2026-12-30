@@ -444,17 +444,16 @@ impl Network {
         f.begin_growth();
         // A discretionary connection must never pin the last vacancy or
         // compete with a stranded packet. Its existing cells remain real.
-        if f.graft.is_some()
-            && (free == 0
-                || self
-                    .packets
-                    .iter()
-                    .any(|p| !self.nodes[p.id as usize].connected))
-        {
+        let rescue = self
+            .packets
+            .iter()
+            .any(|p| !self.nodes[p.id as usize].connected);
+        if f.graft.is_some() && (free == 0 || rescue) {
             f.graft = None;
         }
         let graft = f.graft;
         let timeout = f.tuning.idle_ticks;
+        let grace = timeout / f.tuning.side_stride;
         let reserve = (cap * usize::from(f.tuning.renewal_percent) / 100)
             .max((self.cfg.growth_budget as usize).min(cap / 4));
         let pressure = free < reserve;
@@ -575,7 +574,22 @@ impl Network {
                 continue;
             }
             if keep[i] {
-                n.idle = 0;
+                // Transport explicitly resets idle on every paid hop.
+                // Preserve ordinary decay through short lulls and repairs.
+                // After that, divide the *remaining* strength by the time
+                // left until retirement. Reuse resets the clock at once.
+                if !n.scout && n.strength > 1 {
+                    if !rescue && n.connected {
+                        n.idle = n.idle.saturating_add(1);
+                        if n.idle > grace {
+                            let remaining = timeout.saturating_sub(n.idle).saturating_add(1);
+                            let loss = (n.strength - 1).div_ceil(remaining);
+                            n.strength -= loss;
+                        }
+                    }
+                } else {
+                    n.idle = 0;
+                }
                 continue;
             }
             n.idle = n.idle.saturating_add(1);
@@ -724,6 +738,11 @@ impl Network {
         } else {
             None
         };
+        // Sometimes reuse a quiet shoulder before it becomes an idle
+        // leaf. This is a priority among already sampled physical sites,
+        // not an extra tip or a claim to any of the freight it carried.
+        let reuse =
+            mature && (self.turn / u32::from(g.bud_ticks)).is_multiple_of(u32::from(g.side_stride));
         let mut best = None;
         for _ in 0..LATERALS {
             let id = f.rng.below(self.nodes.len() as u32);
@@ -778,10 +797,12 @@ impl Network {
             if crowded_queue && (crowded || near) {
                 continue;
             }
+            let fading = reuse && fed && n.idle > g.idle_ticks / g.side_stride;
             let rank = (
                 crowded,
                 near,
                 !fed,
+                reuse && !fading,
                 Reverse(gap),
                 n.links.len(),
                 key(at),
@@ -791,11 +812,11 @@ impl Network {
             if best.is_none_or(|old| rank < old) {
                 best = Some(rank);
             }
-            if !crowded && !near && fed && n.links.len() <= 2 {
+            if !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
                 break;
             }
         }
-        if let Some((_, _, _, _, _, _, id, bearing)) = best {
+        if let Some((_, _, _, _, _, _, _, id, bearing)) = best {
             if let Some(i) = release {
                 f.laterals.remove(i);
             }

@@ -708,3 +708,74 @@ fn mycelium_fusion_yields_the_last_slot_to_transport() {
     assert!(Vacancies::for_pass(&n).available());
     restore(&n);
 }
+
+#[test]
+fn mycelium_idle_trunk_keeps_a_grace_period_and_new_traffic_restarts_it() {
+    let w = world(&[]);
+    let mut n = elbow(&w);
+    let packet = n.packets.pop_back().unwrap();
+    let id = packet.id as usize;
+    n.nodes[id].scout = false;
+    n.nodes[id].strength = 4096;
+    n.cfg.hops_per_tick = 1;
+    let g = n.field.as_ref().unwrap().tuning;
+    let grace = g.idle_ticks / g.side_stride;
+    let ground = Surface::new(&w, None, &n);
+    for _ in 0..grace {
+        n.refresh(ground);
+        n.retire(&[], &[]);
+    }
+    assert_eq!(n.nodes[id].strength, 4096 - grace * n.cfg.decay);
+    let high = n.nodes[id].strength;
+    n.refresh(ground);
+    n.retire(&[], &[]);
+    let faded = n.nodes[id].strength;
+    assert!(faded < high - n.cfg.decay && faded > high / 2);
+    n.restore_tips();
+    let mut idle = restore(&n);
+    for _ in grace + 1..g.idle_ticks {
+        let before = idle.nodes[id].strength;
+        idle.refresh(ground);
+        idle.retire(&[], &[]);
+        assert!(idle.nodes[id].strength <= before);
+    }
+    assert_eq!(idle.nodes[id].strength, 1);
+    assert!(idle.delivery().is_none());
+    n.packets.push_back(packet);
+    n.transfer();
+    assert_eq!(n.nodes[id].idle, 0);
+    assert_eq!(n.nodes[id].strength, faded + n.cfg.reinforcement);
+    assert_eq!(n.cargo().next().unwrap().2, 420);
+    n.refresh(ground);
+    n.retire(&[], &[]);
+    assert_eq!(
+        n.nodes[id].strength,
+        faded + n.cfg.reinforcement - n.cfg.decay
+    );
+    n.restore_tips();
+    restore(&n);
+}
+
+#[test]
+fn mycelium_idle_trunk_pauses_extra_decay_during_a_real_packet_cut() {
+    let w = world(&[]);
+    let mut n = elbow(&w);
+    let id = n.packets[0].id as usize;
+    n.nodes[id].scout = false;
+    n.nodes[id].strength = 4096;
+    n.nodes[id].idle = n.field.as_ref().unwrap().tuning.idle_ticks - 1;
+    assert!(n.cut([ROOT[0] + 4, ROOT[1], ROOT[2]]));
+    assert!(!n.nodes[id].connected && n.nodes[id].live);
+    let ground = Surface::new(&w, None, &n);
+    n.refresh(ground);
+    n.retire(&[], &[]);
+    assert_eq!(n.nodes[id].strength, 4096 - n.cfg.decay);
+    assert!(n.delivery().is_none() && n.take_stranded().is_none());
+    assert_eq!(n.cargo().next().unwrap().2, 420);
+    n.restore_tips();
+    let mut twin = restore(&n);
+    let at = twin.nodes[id].at;
+    assert!(twin.cut(at));
+    assert_eq!(twin.take_stranded().unwrap().2, 420);
+    assert!(twin.take_stranded().is_none());
+}
