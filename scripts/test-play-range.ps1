@@ -70,6 +70,37 @@ function Test-RangeLaunchSelection {
         Assert-LaunchArguments @{Caldera=$true} '--range data/range-caldera.ron --skip-menu --start-battle --drive --realtime --zoom 2.45'
         Assert-LaunchArguments @{LayoutPath='dir with space/map.ron'} '--weapon energy --chassis tank --range "dir with space/map.ron" --drive'
         Assert-LaunchArguments @{} '--weapon energy --chassis tank --range "data/range-km.ron" --drive'
+        # All ordered pairs, both orientations of the colony camera, and
+        # safe defaults. The preview uses no real game, GPU or live build.
+        $sides = 'Terrans', 'Cybers', 'Aliens', 'Mycelium'
+        foreach ($player in $sides) {
+            foreach ($enemy in $sides) {
+                $pair = @{Frontier=$player;Rival=$enemy}
+                if ($player -eq $enemy) {
+                    Assert-LaunchRejection $pair 'Choose two different factions'
+                    continue
+                }
+                $play = '--frontier {0} --rival {1} --skip-menu --realtime' -f $player.ToLowerInvariant(), $enemy.ToLowerInvariant()
+                Assert-LaunchArguments $pair "$play $limits"
+                $pair.Zone = 2
+                $pair.PathTracing = $true
+                if ('Mycelium' -in @($player, $enemy)) {
+                    Assert-LaunchArguments $pair "$play --zone 2 --path-tracing $limits"
+                } else {
+                    Assert-LaunchRejection $pair 'battles involving Mycelium'
+                }
+            }
+        }
+        Assert-LaunchArguments @{Frontier='mycelium';Zone=3} "--frontier mycelium --rival terrans --skip-menu --realtime --zone 3 $limits"
+        Assert-LaunchArguments @{Frontier='Aliens'} "--frontier aliens --rival mycelium --skip-menu --realtime $limits"
+        Assert-LaunchRejection @{Rival='Cybers'} 'Choose -Frontier before'
+        Assert-LaunchRejection @{Frontier='Terrans';Zone=4} 'battles involving Mycelium'
+        Assert-LaunchRejection @{Frontier='Aliens';Veins=10} 'Use -Veins'
+        foreach ($mode in 'Battle','Rail','Expedition','Mycelium','Caldera','Settings','ProvingGround') {
+            $mix = @{Frontier='Cybers'}
+            $mix[$mode] = $true
+            Assert-LaunchRejection $mix 'Use -Frontier separately'
+        }
         $date = [DateTime]::UtcNow.AddHours(-2)
         [IO.File]::WriteAllText($staged, 'fixture')
         [IO.File]::SetLastWriteTimeUtc($staged, $date)
@@ -191,4 +222,4 @@ if ($env:OS -eq 'Windows_NT') {
     }
 }
 if ($env:WGPU_BACKEND -cne $initialBackend) { throw 'Preview changed process settings.' }
-Write-Output 'Launch preview passed for generated terrain, Voxel Studio, rail, colony and expedition.'
+Write-Output 'Launch preview passed for generated terrain, Voxel Studio, rail, colony, all 12 mineral pairings and expedition.'
