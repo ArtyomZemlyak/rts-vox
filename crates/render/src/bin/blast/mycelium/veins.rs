@@ -72,7 +72,23 @@ pub(super) fn center(view: &ColonyView, i: usize) -> Vec3 {
 }
 
 pub(super) fn crown(view: &ColonyView, i: usize) -> Vec3 {
-    center(view, i)+Vec3::Y*(0.73*breadth(view, i))
+    let p = center(view, i);
+    let r = breadth(view, i);
+    let node = &view.nodes[i];
+    if !node.connected { return p + Vec3::Y*(0.73*r); }
+    // The visible packet must ride partly above a fully reinforced ridge.
+    // Its XZ, material, route, timing and ownership still come from transport.
+    let axis = flow_joint(view, i).map(|x| x.0).or_else(|| {
+        let other = if node.flow {
+            live_parent(view, i)
+        } else {
+            node.neighbours().iter().map(|&k| k as usize).find(|&k| {
+                view.nodes.get(k).is_some_and(|n| n.flow) && live_parent(view, k) == Some(i)
+            })
+        }?;
+        (center(view, other)-p).try_normalize()
+    }).unwrap_or(Vec3::X);
+    p + Vec3::Y*(form::sap_level(p, r, axis)+0.045*r)
 }
 
 #[cfg(test)]
@@ -106,7 +122,9 @@ pub(super) fn signature(view: &ColonyView, page: usize) -> u64 {
 
 pub(super) fn midpoint(a: Vec3, b: Vec3, i: usize) -> Vec3 {
     let side = (b-a).cross(Vec3::Y).normalize_or_zero();
-    let lift = if (a.y-b.y).abs() > 0.45 { 0.22 } else { 0.028 };
+    // The wet crest already follows the grade. A second step-sized lift
+    // would separate a small pulse from the surface halfway up the ramp.
+    let lift = 0.028;
     (a+b)*0.5 + side*(0.09*phase(i).sin()) + Vec3::Y*lift
 }
 
@@ -212,6 +230,9 @@ pub(super) fn active_signature(view: &ColonyView) -> u64 {
                 let p = &view.nodes[j];
                 (p.at, p.live, p.connected, p.scout, tier(p.strength), center(view, j).to_array().map(f32::to_bits)).hash(&mut h);
             }
+            // A stale parent can keep its coordinates while the reciprocal
+            // link disappears. That also opens a seam at the next ring.
+            if n.flow { live_parent(view, i).hash(&mut h); }
             if n.source { contact(view, n.at).hash(&mut h); }
             // The wet margin samples the current ground and breathes only
             // with simulation time. Never invalidate the paged veins for it.
@@ -316,6 +337,39 @@ fn fringe(skin: &mut Skin, view: &ColonyView, i: usize, free: impl Fn(Cell) -> b
     fan(skin, p, heading, view.tick, spread);
 }
 
+// A pressure ridge passes through a node only if one live packet trail
+// enters and another leaves it. Lateral links without flow do not cap it.
+// A confluence or a fold is closed locally, never bridged across the turn.
+fn flow_joint(view: &ColonyView, i: usize) -> Option<(Vec3, f32)> {
+    let n = &view.nodes[i];
+    if !n.flow { return None; }
+    let parent = live_parent(view, i)?;
+    let mut children = n.neighbours().iter().filter_map(|&id| {
+        let k = id as usize;
+        let other = view.nodes.get(k)?;
+        (other.flow && other.parent == Some(i as u32) && live_parent(view, k) == Some(i)).then_some(k)
+    });
+    let child = children.next()?;
+    if children.next().is_some() { return None; }
+    let p = center(view, i);
+    let a = p - center(view, child);
+    let b = center(view, parent) - p;
+    let axis = (a.try_normalize()? + b.try_normalize()?).try_normalize()?;
+    let flat = axis.with_y(0.).try_normalize()?;
+    let mut width = 0.62*breadth(view, i);
+    for edge in [a.with_y(0.), b.with_y(0.)] {
+        let length = edge.length();
+        let cosine = flat.dot(edge.try_normalize()?);
+        if cosine < 0.64 { return None; }
+        // Keep the inside shoulder on its own half of the shorter link.
+        let sine = (1.-cosine*cosine).max(0.).sqrt();
+        if width*sine > 0.43*length {
+            width = 0.43*length/sine;
+        }
+    }
+    Some((axis, width))
+}
+
 pub(super) fn active(view: &ColonyView, supported: impl Fn(Cell) -> bool) -> (Skin, Skin) {
     let mut wet = Skin::default();
     let mut light = Skin::default();
@@ -341,10 +395,7 @@ pub(super) fn active(view: &ColonyView, supported: impl Fn(Cell) -> bool) -> (Sk
         if n.flow {
             let a = breadth(view, i);
             let b = breadth(view, j);
-            let mid = if i < j { midpoint(p, q, i^j) } else { midpoint(q, p, i^j) };
-            light.strand(&[(p+Vec3::Y*a*0.82, a*0.29),
-                           (mid+Vec3::Y*(a+b)*0.43, (a+b)*0.154),
-                           (q+Vec3::Y*b*0.82, b*0.29)], 5, GOLD, LIGHT);
+            light.sap([(p, a), (q, b)], [flow_joint(view, i), flow_joint(view, j)]);
         }
     }
     (wet, light)
@@ -454,6 +505,63 @@ mod tests {
         view.nodes[i].flow = true;
         let (wet, lit) = active(&view, |_| true);
         assert!(wet.xyz.is_empty() && lit.xyz.is_empty());
+    }
+
+    #[test]
+    fn mycelium_sap_only_follows_current_reciprocal_packet_hops() {
+        use sim_core::blast::mycelium::{Config, Network};
+        struct Floor;
+        impl voxel::Generator for Floor {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if [x,y,z] == [28,3,12] { 17 } else if y < 4 { 2 } else { 0 }
+            }
+        }
+        let world = voxel::World::new(32, 32, 32, 128, Box::new(Floor));
+        let root = [12,4,12];
+        let mut net = Network::new(root, Config {
+            max_nodes: 64, search_budget: 240, growth_budget: 9, hops_per_tick: 2,
+            packet_limit: 4, reinforcement: 96, decay: 1,
+        }).unwrap();
+        for _ in 0..8 {
+            net.grow(&world, &[[28,3,12]]);
+            if net.nodes().len() > STEM { break; }
+        }
+        let mut view = ColonyView {
+            root, nodes: net.nodes().to_vec(), cargo: vec![], sources: vec![],
+            delivered: 0, mined: 0, tick: 8, attacks: vec![],
+        };
+        for n in &mut view.nodes {
+            n.flow = false;
+            n.front = false;
+            n.source = false;
+            n.scout = false;
+            n.strength = u16::MAX;
+        }
+        let a = view.nodes.len()-1;
+        let b = live_parent(&view, a).unwrap();
+        let c = live_parent(&view, b).unwrap();
+        // Strength alone records the past, never an active pulse.
+        assert!(active(&view, |_| true).1.xyz.is_empty());
+        view.nodes[a].flow = true;
+        view.nodes[b].flow = true;
+        let key = active_signature(&view);
+        let lit = active(&view, |_| true).1;
+        assert_eq!(lit.xyz.len(), 30);
+        let level = crown(&view, b);
+        let crest = lit.xyz.iter().filter(|p| {
+            p[0] == level.x && p[2] == level.z
+        }).map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        // The 0.11 dm droplet bias and its small phase variation come
+        // from transport::Pulse. Its centre stays near the surface.
+        assert!((level.y+0.11-crest).abs() < 0.17);
+        assert_eq!(active(&view, |_| false).1.xyz, lit.xyz);
+        view.tick += 1;
+        assert_eq!(active_signature(&view), key);
+        view.nodes[c].connected = false;
+        assert_ne!(active_signature(&view), key);
+        assert_eq!(active(&view, |_| true).1.xyz.len(), 16);
+        view.nodes[b].connected = false;
+        assert!(active(&view, |_| true).1.xyz.is_empty());
     }
 
     #[test]

@@ -9,6 +9,16 @@ pub(super) const UMBER: Vec3 = Vec3::new(0.087, 0.034, 0.02);
 pub(super) const LIGHT: Vec3 = Vec3::new(1.0, 0.89, 0.46);
 const TAU: f32 = std::f32::consts::TAU;
 
+// Height of the existing mantle at its crest. The soft lip and the
+// transported load share this datum. Account for the steeper apparent
+// profile of a tilted ring but stay close to the skin at a grade break.
+pub(super) fn sap_level(p: Vec3, r: f32, axis: Vec3) -> f32 {
+    let fed = ((r-0.74)/0.64).clamp(0., 1.);
+    let fold = (p.x*0.43+p.z*0.27).sin();
+    let lift = (1.-axis.y*axis.y).max(0.48).sqrt().recip();
+    r*(0.68 + 0.19*fed + 0.061*fold)*lift
+}
+
 #[derive(Default)]
 pub(super) struct Skin {
     pub(super) xyz: Vec<[f32; 3]>,
@@ -155,6 +165,62 @@ impl Skin {
             self.quad(base+j, base+k, end+k, end+j);
             if let Some(i) = start_cap { self.indices.extend_from_slice(&[i, base+k, base+j]); }
             if let Some(i) = end_cap { self.indices.extend_from_slice(&[i, end+j, end+k]); }
+        }
+    }
+
+
+    /// A low, broad, wet shoulder on a link that actually carried sap.
+    /// The lower vertices penetrate the mantle. A seam uses exactly the
+    /// same geometry and normals on both legs, including across static pages.
+    pub(super) fn sap(
+        &mut self, ends: [(Vec3, f32); 2], joints: [Option<(Vec3, f32)>; 2],
+    ) {
+        let Some(chord) = (ends[1].0-ends[0].0).try_normalize() else { return };
+        let base = self.xyz.len() as u32;
+        const N: u32 = 7;
+        for (i, (p, r)) in ends.into_iter().enumerate() {
+            let (axis, width) = joints[i].unwrap_or((chord, 0.39*r));
+            let side = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+            let up = side.cross(axis);
+            let height = sap_level(p, r, axis);
+            let crest = height + if joints[i].is_some() { 0.10*r } else { 0.045*r };
+            let warmth = ((r-0.60)*0.6).clamp(0., 1.);
+            let core = LIGHT.lerp(IVORY, warmth*0.28);
+            // As flow stops the raised lip narrows to meet the underlying
+            // ridge. The last section still has volume on a one-hop route.
+            for j in 0..N {
+                let sign = if j <= N/2 { 1. } else { -1. };
+                let (x, y, nx, ny, color) = match j.min(N-j) {
+                    0 => (0., crest, 0., 1., core),
+                    1 => (0.49, crest*0.86, 0.57, 0.82, GOLD.lerp(core, 0.54)),
+                    2 => (1., crest*0.55, 0.94, 0.34, HONEY.lerp(GOLD, 0.41)),
+                    _ => (0.58, 0.18*r, 0.56, -0.83, HONEY*0.67),
+                };
+                self.vertex(
+                    p + side*(x*sign*width) + Vec3::Y*y,
+                    (up*ny + side*(nx*sign)).normalize(),
+                    color,
+                );
+            }
+        }
+        let end = base + N;
+        for i in 0..N {
+            let j = (i+1)%N;
+            self.quad(base+i, base+j, end+j, end+i);
+        }
+        for (k, (p, r)) in ends.into_iter().enumerate() {
+            if joints[k].is_some() { continue; }
+            let center = self.vertex(p + Vec3::Y*(0.51*r),
+                if k == 0 { -chord } else { chord }, GOLD);
+            for i in 0..N {
+                let j = (i+1)%N;
+                let triangle = if k == 0 {
+                    [center, base+j, base+i]
+                } else {
+                    [center, end+i, end+j]
+                };
+                self.indices.extend_from_slice(&triangle);
+            }
         }
     }
 
@@ -366,6 +432,62 @@ mod tests {
             assert!((Vec3::from(normal).length_squared()-1.).abs() < 0.001);
         }
         assert!(skin.colors.iter().flatten().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn mycelium_sap_has_closed_ends_and_matching_through_rings() {
+        let a = (Vec3::new(320.5, 17., 128.5), 0.59);
+        let b = (a.0+Vec3::X+Vec3::Y, 1.62);
+        let c = (b.0+Vec3::X+Vec3::Z, 1.91);
+        let mut isolated = Skin::default();
+        isolated.sap([a, b], [None, None]);
+        check_closed(&isolated);
+        assert_eq!((isolated.xyz.len(), isolated.indices.len()/3), (16, 28));
+        let axis = Vec3::new(2., 1., 1.).normalize();
+        let seam = Some((axis, 0.64));
+        let mut path = Skin::default();
+        path.sap([a, b], [None, seam]);
+        let next = path.xyz.len();
+        path.sap([b, c], [seam, None]);
+        assert_eq!((path.xyz.len(), path.indices.len()/3), (30, 42));
+        for i in 0..7 {
+            assert_eq!(path.xyz[7+i], path.xyz[next+i]);
+            assert_eq!(path.normals[7+i], path.normals[next+i]);
+            assert_eq!(path.colors[7+i], path.colors[next+i]);
+        }
+    }
+
+    #[test]
+    fn mycelium_sap_keeps_the_crest_exposed_without_a_hovering_underside() {
+        for r in [0.48, 0.90, 1.74, 2.18] {
+            for slope in [-1., 0., 1.] {
+                let p = Vec3::new(201.5, 14., 328.5);
+                let q = p+Vec3::new(1., slope, 0.);
+                let axis = (q-p).normalize();
+                let mut dry = Skin::default();
+                dry.mantle([(p, r, GOLD), (q, r, GOLD)], [None; 2]);
+                let mut wet = Skin::default();
+                wet.sap([(p, r), (q, r)], [Some((axis, r*0.62)); 2]);
+                for k in 0..2 {
+                    let top = wet.xyz[7*k][1];
+                    let bottom = wet.xyz[7*k+3][1];
+                    let deck = dry.xyz[12*k][1];
+                    let y = [p,q][k].y;
+                    // The mantle is perpendicular to the link. Project its
+                    // crest onto the vertical through the transport node.
+                    let projected = y + (deck-y)/(1.-axis.y*axis.y);
+                    assert!(bottom < deck && projected < top);
+                    assert_eq!(wet.xyz[7*k][0], [p, q][k].x);
+                }
+                // The top strip faces out even down a one-cell step.
+                for face in wet.indices.chunks_exact(3) {
+                    let [a, b, c] = [face[0],face[1],face[2]].map(|i| Vec3::from(wet.xyz[i as usize]));
+                    let normal = (b-a).cross(c-a);
+                    assert!(normal.is_finite() && normal.length_squared() > 1e-10);
+                    if face[0] % 7 == 0 { assert!(normal.y > 0.); }
+                }
+            }
+        }
     }
 
     #[test]
