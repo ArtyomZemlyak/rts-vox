@@ -3167,14 +3167,16 @@ pub(super) fn update(
                 };
                 let mut transform = b.local;
                 transform.translation += base;
-                commands.spawn((
+                let organic = polygonal && anatomy.active(id);
+                let mut child = commands.spawn((
                     Mesh3d(handle),
-                    MeshMaterial3d(material(
-                        art, b.finish, unit.revision.dead, heat, polygonal && anatomy.active(id),
-                    )),
+                    MeshMaterial3d(material(art, b.finish, unit.revision.dead, heat, organic)),
                     transform,
                     Witness(id, b.local, b.segment, b.turret),
                 ));
+                if organic && !unit.revision.dead && holdfast::transmitted(b.finish) {
+                    child.insert(bevy::light::TransmittedShadowReceiver);
+                }
             }
             art.seen[id] = Some(built_revision);
         }

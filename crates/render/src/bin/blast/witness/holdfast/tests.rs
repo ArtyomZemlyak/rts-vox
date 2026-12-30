@@ -207,6 +207,10 @@ fn palette_is_bounded_opaque_and_dies_without_luminous_tissue() {
         assert_eq!(palette.burned_for(h).as_ref(), Some(&dead));
         let m = assets.get(h).unwrap();
         assert_eq!(m.metallic, 0.);
+        let thin = c == GILL || c == LIP;
+        assert_eq!(transmitted(Surface::Finish(c)), thin);
+        assert_eq!(m.thickness > 0., thin);
+        assert!(m.thickness * (voxel::unit::WORLD_MM as f32) < 200.);
         assert_eq!(m.occlusion_texture, m.metallic_roughness_texture);
         let map = images.get(m.normal_map_texture.as_ref().unwrap()).unwrap();
         assert_eq!(map.texture_descriptor.mip_level_count, 8);
@@ -222,6 +226,8 @@ fn palette_is_bounded_opaque_and_dies_without_luminous_tissue() {
     assert!(stem.perceptual_roughness > cap.perceptual_roughness);
     assert!(lip.emissive.red < 0.02);
     assert_eq!(assets.get(&dead).unwrap().emissive, LinearRgba::BLACK);
+    assert!(!transmitted(Surface::Cut));
+    assert_eq!(assets.get(&dead).unwrap().diffuse_transmission, 0.);
     assert_eq!(assets.len(), 6);
     assert_eq!(images.len(), 2);
 }
@@ -377,4 +383,90 @@ fn polypore_loose_chips_share_tissue_frame_and_exposed_faces_with_wreck() {
         assert!(curved);
         assert_eq!(count,(4*chips.len()+2)*6);
     }
+}
+
+#[test]
+fn polypore_cut_shares_pigment_and_keeps_outward_triangles_at_both_diagonals() {
+    use std::collections::HashMap;
+    let mut unit = fixture();
+    let original = unit.body.clone();
+    // A rounded bite crossing root, stem and underside, away from the core.
+    for [x, y, z] in cells(&original) {
+        let p = Vec3::new(x as f32, y as f32, z as f32);
+        if p.distance_squared(Vec3::new(24., 7., 12.)) < 64. {
+            unit.body.remove(x, y, z);
+        }
+    }
+    let mut shell = Shell::extract(&unit, &original);
+    shell.sculpt(&Shelf::discover(&original), Vec3::ONE, foot(&original));
+    check_faces(&shell, &unit.body);
+    let mut alternate = 0;
+    let mut total = 0;
+    let mut smooth = 0;
+    for face in &shell.faces {
+        let [a, b, c, d] = face.corners.map(|i| shell.knots[i].point);
+        if face.use_bd(&shell.knots) {
+            assert!((c - b).cross(d - b).dot(face.normal) > 0.035);
+            assert!((d - b).cross(a - b).dot(face.normal) > 0.035);
+            alternate += 1;
+        }
+        if face.wound {
+            for i in face.corners {
+                let v = &shell.knots[i];
+                let n = v.scar_normal(face.normal);
+                assert!(n.is_finite() && (n.length() - 1.).abs() < 1e-4);
+                assert!(n.dot(face.normal) > 0.);
+                if n == v.fracture {
+                    smooth += 1;
+                }
+                total += 1;
+            }
+        }
+    }
+    let budget = shell.faces.len();
+    assert!(alternate > budget/8 && alternate < budget);
+    assert!(total > 128 && smooth > total/2);
+    let buffers = shell.split(&unit.body);
+    assert_eq!(buffers.iter().map(|b| b.idx.len()).sum::<usize>(), 6*budget);
+    let mut rind = HashMap::new();
+    for b in &buffers[..4] {
+        for (p, c) in b.pos.iter().zip(&b.col) {
+            rind.insert(p.map(f32::to_bits), *c);
+        }
+    }
+    let mut welded = 0;
+    for (i, p) in buffers[4].pos.iter().enumerate() {
+        let tangent = Vec3::from_slice(&buffers[4].tan[i][..3]);
+        let normal = Vec3::from(buffers[4].nrm[i]);
+        assert!(tangent.dot(normal).abs() < 0.001);
+        if let Some(c) = rind.get(&p.map(f32::to_bits)) {
+            assert_eq!(*c, buffers[4].col[i]);
+            welded += 1;
+        }
+    }
+    assert!(welded > 16);
+}
+
+#[test]
+fn polypore_detail_tracks_the_recess_in_the_same_two_tiles() {
+    let maps = pores();
+    let base = 128 * 128 * 4;
+    let mut cavities = 0;
+    let mut crests = 0;
+    let mut relief = 0;
+    for (n, orm) in maps[0].rgba[..base].chunks_exact(4)
+        .zip(maps[1].rgba[..base].chunks_exact(4))
+    {
+        assert!(orm[0] >= 154 && orm[1] >= 182);
+        if orm[0] < 181 {
+            cavities += 1;
+        }
+        if orm[0] > 239 {
+            crests += 1;
+        }
+        if n[2] < 248 {
+            relief += 1;
+        }
+    }
+    assert!(cavities > 64 && crests > 256 && relief > 256);
 }

@@ -2,6 +2,8 @@
 //! are already physical. Find their centres once, then dress only exposed faces
 //! of the current occupancy. No second body, world coordinates or ownership test.
 use super::*;
+#[path = "holdfast/rind.rs"]
+mod rind;
 use modding::range::{RangeBody, StudioSurface};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -94,6 +96,23 @@ const LIP: usize = look::Finish::Energy as usize;
 const SCAR: usize = look::Finish::Rubber as usize;
 const CHANNELS: [usize; 5] = [CAP, GILL, STEM, LIP, SCAR];
 
+// The strong transmission lobes see the shadow cascades. Leave ordinary
+// rind, exposed pith, voxel mode and all non-fungal materials alone.
+pub(crate) fn transmitted(finish: Surface) -> bool {
+    matches!(finish, Surface::Finish(GILL | LIP))
+}
+
+fn optical_depth(channel: usize) -> f32 {
+    // Distance to the opposite scattering layer, in world units. This
+    // models the shallow tissue underneath the outer rind.
+    let mm = match channel {
+        GILL => 88.,
+        LIP => 132.,
+        _ => 0.,
+    };
+    mm / voxel::unit::WORLD_MM as f32
+}
+
 #[derive(Default)]
 pub(crate) struct Materials {
     live: [Option<Handle<StandardMaterial>>; 5],
@@ -159,6 +178,7 @@ impl Materials {
                         roughness
                     },
                     diffuse_transmission: diffuse,
+                    thickness: optical_depth(channel),
                     reflectance,
                     metallic: 0.,
                     emissive: if channel == LIP {
@@ -196,11 +216,18 @@ fn nap(p: Vec2) -> (f32, f32, f32) {
     let body = grain(q, 14, 16);
     let fur = grain(q, 43, 13);
     let fleck = grain(q, 58, 17);
-    // A few collapsed pores in the softer tissue, without regular rows.
-    let pit = fade(0.28, 0.93, grain(q, 27, 21) + 0.24 * body);
-    let height = 0.22 * body + 0.12 * fur + 0.045 * fleck - 0.39 * pit;
-    let occlusion = 0.965 + 0.034 * body - 0.30 * pit;
-    let rough = 0.86 + 0.064 * body + 0.045 * fur + 0.016 * fleck;
+    // Rolled pore rims, recessed throats and fine broken fibres. Reuse
+    // the same six samples for relief, ambient occlusion and roughness.
+    let wall = grain(q, 22, 21) + 0.27 * body + 0.073 * fur;
+    let pit = fade(0.31, 0.74, wall);
+    let collar = fade(0.02, 0.34, wall) * (1. - pit);
+    let silk = (1. - fade(0.04, 0.49, (fur + 0.26 * fleck).abs())) * (1. - pit);
+    let height = 0.22 * body + 0.088 * fur + 0.091 * silk + 0.13 * collar
+        - 0.49 * pit + 0.039 * fleck;
+    let occlusion = (0.916 + 0.066 * body + 0.054 * collar + 0.031 * silk
+        - 0.313 * pit + 0.021 * fleck).clamp(0.605, 1.);
+    let rough = (0.86 + 0.073 * body + 0.052 * fur + 0.024 * fleck
+        - 0.068 * pit + 0.035 * silk).clamp(0.716, 1.);
     (height, occlusion, rough)
 }
 
@@ -225,11 +252,11 @@ fn pores() -> [look::Tile; 2] {
     let get = |x: usize, y: usize| heights[x % N + N * (y % N)];
     for y in 0..N {
         for x in 0..N {
-            let n = Vec3::new(
+            let slope = Vec2::new(
                 get(x + N - 1, y) - get(x + 1, y),
                 get(x, y + N - 1) - get(x, y + 1),
-                2.,
-            ).normalize();
+            );
+            let n = slope.clamp_length_max(1.62).extend(1.55).normalize();
             normal.rgba.extend(n.to_array().map(|v| (127.5 * v + 127.5).round() as u8));
             normal.rgba.push(255);
         }
@@ -551,10 +578,10 @@ impl Shell {
         for (v, sum) in self.knots.iter_mut().zip(sums) {
             v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
             if v.cut {
-                // Ease the broken lip, retaining a crease where rind meets pith.
-                v.fracture = (v.fracture + 0.42 * sum).normalize_or_zero();
+                v.fracture = v.fracture.normalize_or_zero();
             }
         }
+        self.dress_cut(&mut delta);
     }
 
     fn protect_faces(&mut self) {
@@ -634,8 +661,8 @@ impl Shell {
                 if group < 4 {
                     v.local[slot] = id;
                 }
-                let normal = if f.wound && v.fracture.dot(f.normal) > 0. {
-                    (v.fracture + 0.15 * f.normal).normalize()
+                let normal = if f.wound {
+                    v.scar_normal(f.normal)
                 } else if group == 4 || v.normal == Vec3::ZERO {
                     f.normal
                 } else {
@@ -643,8 +670,6 @@ impl Shell {
                 };
                 let tint = if f.core {
                     Vec3::new(0.92, 0.33, 0.036)
-                } else if f.wound {
-                    v.pith()
                 } else {
                     v.tint
                 };
@@ -659,16 +684,20 @@ impl Shell {
                 buf.tan.push(tangent.extend(sign).to_array());
                 // A long grain on the stem and finer, round pores underneath.
                 // Positive per-axis scale keeps the projected tangent frame.
-                let tile = match group { 1 => 9.6, 2 => 10.7, _ => 13.6 };
+                let tile = match group { 1 => 11.6, 2 | 4 => 14.2, _ => 14.8 };
                 let mut rest = position;
-                if group == 2 || f.wound { rest.y *= 0.29; }
+                if group == 2 || f.wound { rest.y *= 0.38; }
                 buf.uv.push([rest.dot(u) / tile, rest.dot(w) / tile]);
                 buf.pos.push(position.to_array());
                 buf.nrm.push(normal.to_array());
                 buf.col.push(tint.extend(1.).to_array());
                 id
             });
-            buf.idx.extend_from_slice(&[a, b, c, a, c, d]);
+            if f.use_bd(&self.knots) {
+                buf.idx.extend_from_slice(&[b, c, d, b, d, a]);
+            } else {
+                buf.idx.extend_from_slice(&[a, b, c, a, c, d]);
+            }
         }
         buffers
     }
@@ -725,11 +754,11 @@ impl Knot {
         let p = self.origin;
         let texture = grain(Vec2::new(p.x + 0.25 * p.y, p.z - 0.17 * p.y) / 47., 12, 37);
         let depth = if inward.length_squared() >= 2. {
-            0.31 + 0.065 * texture
+            0.377 + 0.031 * texture
         } else {
-            0.055 + 0.035 * texture
+            0.083 + 0.051 * texture
         };
-        self.point += inward.normalize_or_zero() * (depth + self.dent * 0.045);
+        self.point += inward.normalize_or_zero() * (depth + self.dent * 0.033);
     }
 
     fn pith(&self) -> Vec3 {
@@ -739,9 +768,13 @@ impl Knot {
         let field = Vec2::new(p.x + 0.09 * p.y, p.z - 0.14 * p.y);
         let cord = grain(field / 53., 17, 53);
         let bruise = grain(field / 83., 9, 31);
-        let pulp = OCHRE.lerp(FLAX, 0.62 + cord * 0.25);
-        let tint = WALNUT.lerp(pulp, 0.58 + 0.25 * bruise + 0.12 * cord);
-        tint * (1. - 0.52 * self.occlusion) * (1. - 0.68 * self.dent)
+        let split = fade(0.34, 0.90, cord + 0.31 * bruise);
+        let fibre = 1. - fade(0.045, 0.345, (cord - 0.21 - 0.19 * bruise).abs());
+        let sap = OCHRE.lerp(FLAX, 0.62 + 0.24 * bruise);
+        let raw = WALNUT.lerp(sap, 0.61 + 0.24 * bruise + 0.13 * cord);
+        raw.lerp(BONE, 0.38 * fibre)
+            .lerp(SOIL, 0.64 * split)
+            * (1. - 0.58 * self.occlusion) * (1. - 0.68 * self.dent)
     }
 
     fn dress(&mut self, shelves: &[Shelf], team: Vec3, foot: Vec3) {
@@ -769,15 +802,17 @@ impl Knot {
         let channel = fade(0.17, 0.98, phase.cos());
         let strand = fade(0.39, 0.97, (phase + 0.59 + stain * 0.5).cos());
         let height = fade(0.1, 15., p.y + 2.1 * stain);
-        let ridge = (0.30 * ivory + 0.68 * vein + 0.16 * strand).min(1.);
+        let lace = fade(0.33, 0.88, (phase * 2. + 1.62 * fleck).sin());
+        let ridge = (0.31 * ivory + 0.68 * vein + 0.21 * strand).min(1.);
         let recess = SLATE.lerp(team, 0.14);
         let stem = SOIL.lerp(WALNUT, height)
             .lerp(recess, 0.78 * teal)
             .lerp(OCHRE, ridge)
             .lerp(FLAX, (0.11 * ivory + 0.45 * vein + 0.36 * channel) * (0.38 + 0.62 * height))
-            * (0.43 + 0.48 * height + 0.11 * stain + 0.055 * fleck);
+            .lerp(SOIL, 0.22 * lace * (1. - strand))
+            * (0.43 + 0.48 * height + 0.14 * stain + 0.096 * fleck);
         self.tint = stem;
-        let mut relief = 0.076 * ridge - 0.125 * channel + 0.04 * fleck;
+        let mut relief = 0.086 * ridge - 0.13 * channel + 0.042 * fleck - 0.034 * lace;
         if let Some((s, q)) = nearest {
             let a = q.z.atan2(q.x);
             let r = q.x.hypot(q.z) / s.reach(a);
@@ -794,18 +829,25 @@ impl Knot {
             let edge = fade(0.862, 0.998, arc + 0.036 * ivory + 0.012 * vein);
             let rolled = edge * (1. - 0.53 * underside);
             let fold = (arc * 31.3 + 0.78 * stain).cos();
+            let fine = (arc * 76. + 0.56 * ripple + 1.25 * stain).cos();
             let crown = growth_band(arc)
                 .lerp(HONEY, 0.19 * vein)
                 .lerp(BONE, 0.12 * ivory)
-                * (0.91 + 0.08 * fold + 0.12 * stain + 0.047 * fleck - 0.12 * groove);
-            let gill = WALNUT.lerp(BONE, 0.52 + 0.19 * vein + 0.12 * stain)
-                .lerp(recess, 0.21 * teal) * (0.94 - 0.46 * groove + 0.043 * fleck);
+                * (0.88 + 0.095 * fold + 0.12 * stain + 0.064 * fleck
+                    + 0.062 * fine - 0.135 * groove);
+            // Toward the stem the flesh is thicker and the folds are
+            // deep. Only the free edge shows the pale end of each rib.
+            let open = fade(0.33, 0.97, r + 0.052 * ripple + 0.034 * fleck);
+            let gill = WALNUT.lerp(BONE, 0.41 + 0.15 * open + 0.19 * vein + 0.12 * stain)
+                .lerp(recess, 0.21 * teal)
+                * (0.71 + 0.24 * open - 0.39 * groove + 0.081 * fleck);
             let rim = FLAX.lerp(BONE, 0.71 + 0.21 * stain)
-                .lerp(HONEY, 0.26 * vein) * (0.96 + 0.037 * fleck - 0.10 * groove);
+                .lerp(HONEY, 0.26 * vein) * (0.90 + 0.066 * fleck + 0.09 * fine - 0.126 * groove);
             self.tint = stem.lerp(crown.lerp(gill, underside).lerp(rim, rolled), seat);
             self.weight = Vec3::new(1. - underside, underside, rolled) * seat;
             let ridges = 0.092 * fold * (1. - underside)
-                + 0.083 * rolled + 0.034 * fleck - (0.042 + 0.156 * underside) * groove;
+                + 0.082 * rolled + 0.034 * fleck + 0.034 * fine
+                - (0.042 + 0.168 * underside) * groove;
             relief += (ridges - relief) * seat;
         }
         if !self.cut && self.origin.y > 0. {

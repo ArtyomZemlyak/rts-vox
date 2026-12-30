@@ -926,6 +926,9 @@ pub fn draw(
                             MeshMaterial3d(diagnostic_material.as_ref().unwrap_or(&original_material).clone()),
                             Transform::default(),
                         ));
+                        if polygonal && fungal && !dead && witness::holdfast::transmitted(finish) {
+                            child.insert(bevy::light::TransmittedShadowReceiver);
+                        }
                         if f.mass_g == 0 { child.insert(super::reflectors::Massless); }
                         children.push(child.id());
                     }
