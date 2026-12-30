@@ -567,8 +567,21 @@ impl BlastRange {
         }
     }
 
-    fn extend_greben(&mut self, side: bool, anchor: usize, reach: i32) -> Option<usize> {
-        let origin = self.units[anchor].at;
+    /// Find a nearby legal depot pad without placing a project or charging matter.
+    /// Rollouts and manual landing previews must use the same clearance as the replicator.
+    pub fn suggested_greben_site(&self, anchor: usize) -> Option<[i32; 3]> {
+        let u = self.units.get(anchor)?;
+        if !u.status.alive || !matches!(u.kind, K::Commander | K::GrebenStorage)
+            || self.unit_under_construction(anchor)
+        {
+            return None;
+        }
+        let side = self.allied(anchor);
+        let origin = u.at;
+        let reach = self.mining()?.data().kind(K::Commander)?.dig_reach as i32;
+        if reach <= 0 {
+            return None;
+        }
         // Stay inside the commander's fabrication reach even on a modest slope.
         let span = reach - reach / 9;
         let offsets = [
@@ -590,11 +603,16 @@ impl BlastRange {
             if self.near_allied_rail(at, side) || self.blocks_mining_face(x, z, 0) {
                 continue;
             }
-            if let Some(site) = self.create_construction_site(K::GrebenStorage, side, at) {
-                return Some(site);
+            if self.can_construct(K::GrebenStorage, side, at) {
+                return Some(at);
             }
         }
         None
+    }
+
+    fn extend_greben(&mut self, anchor: usize) -> Option<usize> {
+        let at = self.suggested_greben_site(anchor)?;
+        self.create_construction_site(K::GrebenStorage, self.allied(anchor), at)
     }
 
     pub(super) fn replicate_industry(
@@ -741,7 +759,7 @@ impl BlastRange {
                 }
                 return;
             }
-            if let Some(site) = self.extend_greben(side, id, tool.dig_reach as i32) {
+            if let Some(site) = self.extend_greben(id) {
                 self.economy_ai_order(id, Order::Build(site), side);
             }
             return;
@@ -771,7 +789,7 @@ impl BlastRange {
         let batch = self.economic_rules().drone_batch.min(price);
         if !active_site && hub_count < hub_goal && drones > 0 && batch > 0 && spendable >= batch {
             let anchor = hubs[pass % hubs.len()];
-            if let Some(site) = self.extend_greben(side, anchor, tool.dig_reach as i32) {
+            if let Some(site) = self.extend_greben(anchor) {
                 self.replication.sides[index].project = Some((site as u16, anchor as u16));
                 return;
             }

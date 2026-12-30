@@ -1214,6 +1214,21 @@ impl BlastRange {
         let policy_miners = policy.map_or(1, |p| usize::from(p.mining_crawlers));
         let exp_fighters = policy.map_or(2, |p| usize::from(p.expansion_combat_units));
 
+        // A frontier opening needs a powered drill or a subspace coupler.
+        // The human replicator already starts its own Greben. CPU seats go
+        // through this planner and otherwise postpone it until two factories.
+        // Never strand an unfunded landing or override an active project.
+        if !greben_exists
+            && self.faction(side).is_some_and(|f| f != modding::range_frontier::Faction::Mycelium)
+            && available >= cost(RangeUnitKind::GrebenStorage)
+            && !self.construction_sites().iter().any(|s| {
+                s.allied == side && s.kind == RangeUnitKind::GrebenStorage
+                    && !s.complete && !s.destroyed && !s.cancelled
+            })
+        {
+            return Some(RangeUnitKind::GrebenStorage);
+        }
+
         if factory_count == 0 {
             return Some(RangeUnitKind::KilFactoryT1);
         }
@@ -1915,6 +1930,7 @@ impl BlastRange {
                 let mut site = sites
                     .iter()
                     .find(|s| {
+                        // A real unfinished project takes precedence over choosing a new pad.
                         Some(s.kind) == desired
                             && !s.complete
                             && self.can_commander_build(commander, s.id)
@@ -1924,6 +1940,10 @@ impl BlastRange {
                     .filter(|_| site.is_none() && self.commander_tool_tip(commander).is_some())
                 {
                     // Bounded candidate search. Placement remains authoritative.
+                    let opening_pad = (kind == RangeUnitKind::GrebenStorage
+                        && self.faction(side).is_some() && factories.is_empty())
+                        .then(|| self.suggested_greben_site(commander))
+                        .flatten();
                     // Pass 0 keeps buildings out of factory exit corridors and within
                     // `commander_supply_reach` of `primary_factory`; Pass 1 relaxes
                     // the hub-distance cap when inner pads are full.
@@ -1963,7 +1983,8 @@ impl BlastRange {
                     let hub_reach = (self.commander_supply_reach() - 80).max(400);
                     let hub_reach2 = hub_reach * hub_reach;
                     'place: for pass in 0..2 {
-                        for [dx, dz] in pads {
+                        let first = opening_pad.map(|[x, _, z]| [x - origin[0], z - origin[2]]);
+                        for [dx, dz] in first.into_iter().chain(pads) {
                             let x = origin[0] + dx;
                             let z = origin[2] + dz;
                             if x < 1
@@ -2744,6 +2765,46 @@ mod tests {
             r.tank_held(0)
         );
         assert!(r.matter.economy.ledger.balanced());
+    }
+
+    #[test]
+    fn frontier_cpu_opens_with_a_paid_hub_on_both_machine_seats() {
+        use modding::range_frontier::{Contest, Faction::*};
+        let stock = modding::range_economy::Balance::stock().initial_matter;
+        let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/energy-cannon.ron"
+        )).unwrap();
+        for (player, rival) in [(Aliens, Terrans), (Cybers, Aliens)] {
+            let mut layout = battle_layout();
+            layout.endless_battle = false;
+            layout.ready = Some(modding::range::RangeReady {
+                commander_stock: stock,
+                enemy_commander_stock: Some(stock),
+                ..Default::default()
+            });
+            let rules = Contest { player, rival, ..Contest::stock() };
+            let mut r = BlastRange::with_layout(cfg, rules.deploy(layout).unwrap()).unwrap();
+            assert!(r.set_physics_workers(1) && r.set_navigation_workers(1));
+            assert!(r.set_ai_vs_ai(true));
+            r.start_battle().unwrap();
+            for u in &mut r.units { u.status.weapon = false; }
+            let cost = r.construction_cost(RangeUnitKind::GrebenStorage).unwrap();
+            assert!((1..=stock).contains(&cost));
+            let initial = r.matter.economy.ledger.initial();
+            r.economic_ai_phase();
+            r.frontier_industry();
+            let sites = r.construction_sites();
+            assert_eq!(sites.len(), 2);
+            for (id, side) in [(0, true), (1, false)] {
+                let site = sites.iter().find(|s| s.allied == side).unwrap();
+                assert_eq!(site.kind, RangeUnitKind::GrebenStorage);
+                assert_eq!(site.required, cost);
+                assert!(!site.complete);
+                assert_eq!(r.battle.actors[id].order, battle::Order::Build(site.id));
+            }
+            assert_eq!(r.matter.economy.ledger.initial(), initial);
+            assert!(r.matter.economy.ledger.balanced());
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use modding::{
     range_frontier::{Contest, Faction},
 };
 use sim_core::blast::{
-    battle::{Order, Phase},
+    battle::{commands::Command, Order, Phase},
     BlastRange,
 };
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode};
@@ -22,7 +22,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --player terrans|cybers|aliens|mycelium [--rival FACTION]
     Choose distinct factions. The default rival is Mycelium, or Terrans for Mycelium.
     Mycelium uses Living Veins. All other pairs use Proving Ground v2.
-  --mode idle|player|auto   no local orders / tactical orders / CPU vs CPU
+  --mode idle|player|auto   no local orders / tactical and alien industry orders / CPU vs CPU
   --mode captured|suppress  raid with confirmed captures, others idle / player
   --scene FIELD.ron         load an authored colony layout with the same opening as the game
   --pace RULES.ron          use Frontier rules with the selected CLI seats
@@ -279,6 +279,43 @@ fn verify(r: &BlastRange, tick: u32, expected: Contest) -> Result<(), String> {
     Ok(())
 }
 
+// A commander-only landing has no crawler to command yet. Use the same
+// placement and production requests as the HUD. The sim still has to
+// build the depot, power its coupler, pay for and physically launch a miner.
+fn landing_order(r: &BlastRange, rules: Contest) -> Option<Command> {
+    if rules.player != Faction::Aliens {
+        return None;
+    }
+    let alive = |(id, u): &(usize, &sim_core::blast::RangeUnit)| {
+        u.status.alive && r.allied(*id) && !r.unit_under_construction(*id)
+    };
+    let mut own = r.units.iter().enumerate().filter(alive);
+    if let Some((actor, _)) = own.clone().find(|(id, _)| r.mass_fabricator(*id)) {
+        if own.any(|(id, u)| u.kind == Kind::Crawler
+            || r.production_queue(id).is_some_and(|q| q.contains(&Kind::Crawler)))
+            || r.production_front(actor).is_some()
+        {
+            return None;
+        }
+        let kind = Kind::Crawler;
+        let (price, _, _) = r.production_quote(actor, kind)?;
+        return (r.production_accessible_matter(actor)? >= price)
+            .then_some(Command::Produce { actor, kind });
+    }
+    let (actor, _) = own.find(|(_, u)| u.kind == Kind::Commander)?;
+    let kind = Kind::GrebenStorage;
+    if r.commander_tool_tip(actor).is_none()
+        || !matches!(r.battle.actors[actor].order, Order::Auto | Order::Hold)
+        || r.commander_accessible_matter(actor) < r.construction_cost(kind)?
+        || r.construction_sites().iter().any(|s| s.allied && s.kind == kind
+            && !s.complete && !s.destroyed && !s.cancelled)
+    {
+        return None;
+    }
+    let at = r.suggested_greben_site(actor)?;
+    Some(Command::PlaceConstruction { actor, kind, at, queued: false })
+}
+
 fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
     let mut result = Vec::new();
     let Some(view) = r.enemy_ai_observation() else {
@@ -314,12 +351,14 @@ fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
         }
         // Visitors without replicators give an ordinary dig order at an exposed face.
         if rules.player == Faction::Aliens
-            && unit.kind == Kind::Crawler
+            && matches!(unit.kind, Kind::Crawler | Kind::Commander)
             && !r.hauling(id)
+            && r.tank_fill(id).is_some_and(|(used, cap)| used < cap)
+            && (unit.kind != Kind::Commander || r.commander_tool_tip(id).is_some())
             && matches!(r.battle.actors[id].order, Order::Auto | Order::Hold)
         {
             let [x, z] = unit.position;
-            let Some(tool) = r.mining().and_then(|m| m.data().kind(Kind::Crawler)) else {
+            let Some(tool) = r.mining().and_then(|m| m.data().kind(unit.kind)) else {
                 continue;
             };
             let radius = tool.dig_reach as i32;
@@ -666,16 +705,26 @@ fn run(opt: Run) -> Result<(), String> {
                 return Err(format!("tick={t} rejected colony order={order:?}"));
             }
             println!("FRONTIER_ORDER tick={t} actor={id} order={order:?}");
-            log.push((t, id, order));
+            log.push((t, Command::Order { actor: id, order, destination: None }));
             count += 1;
         }
         if let Some(policy) = raid.as_mut() {
             for (id, order) in policy.issue(&mut r)? {
-                log.push((t, id, order));
+                log.push((t, Command::Order { actor: id, order, destination: None }));
                 count += 1;
             }
         }
         if matches!(opt.mode, Mode::Player | Mode::Suppress) && t % HZ == 0 {
+            if let Some(command) = landing_order(&r, rules) {
+                if !r.execute_command(command).accepted() {
+                    return Err(format!("tick={t} rejected={command:?}"));
+                }
+                if t >= opt.start {
+                    println!("FRONTIER_INPUT tick={t} {command:?}");
+                }
+                log.push((t, command));
+                count += 1;
+            }
             for (id, order) in orders(&r, rules) {
                 if raid.as_ref().is_some_and(|policy| policy.owns(id)) {
                     continue;
@@ -686,7 +735,7 @@ fn run(opt: Run) -> Result<(), String> {
                 if t >= opt.start {
                     println!("FRONTIER_ORDER tick={t} actor={id} order={order:?}");
                 }
-                log.push((t, id, order));
+                log.push((t, Command::Order { actor: id, order, destination: None }));
                 count += 1;
             }
         }
@@ -728,9 +777,9 @@ fn run(opt: Run) -> Result<(), String> {
             break;
         }
         while commands.peek().is_some_and(|v| v.0 == t) {
-            let (_, id, order) = commands.next().unwrap();
-            if !replay.battle_order(id, order, None) {
-                return Err(format!("replay order tick={t}"));
+            let (_, command) = commands.next().unwrap();
+            if !replay.execute_command(command).accepted() {
+                return Err(format!("replay tick={t} rejected={command:?}"));
             }
         }
         replay.step();
