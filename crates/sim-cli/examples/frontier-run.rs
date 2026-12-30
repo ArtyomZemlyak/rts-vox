@@ -6,7 +6,7 @@ use modding::{
     clock::HZ,
     range::RangeUnitKind as Kind,
     range_frontier::{Contest, Faction, living_veins},
-    range_strata::{MAT_ORE_ENERGY, MAT_ORE_FERRITE, MAT_ORE_RICH},
+    range::strata::{MAT_ORE_ENERGY, MAT_ORE_FERRITE, MAT_ORE_RICH},
 };
 use sim_core::blast::{
     BlastRange,
