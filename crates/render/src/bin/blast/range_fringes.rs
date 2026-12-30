@@ -83,6 +83,27 @@ fn fringe_mesh(geometry: grass::TileGeometry, retain: bool) -> Mesh {
     mesh
 }
 
+// Match the short ecological transition in gas_draw::exterior_surface.
+// This is a probability, not an extra row of instances or interior trees.
+fn verge_weight(distance: f32, field: f32) -> f32 {
+    let t = ((distance - 22.) / (214. + 178. * field)).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
+}
+
+fn verge_cover(old: f32, pine: bool, distance: f32, field: f32, turf: f32, forest: f32) -> f32 {
+    let carry = verge_weight(distance, field);
+    let local = if pine {
+        // Do not plant a second forest where the interior is an open flat.
+        old.max(0.56 * forest * (0.45 + 0.55 * field))
+    } else {
+        // The inner grass is patchy. Keep open sightlines instead of
+        // following the last turf texel at a constant shrub density.
+        let clump = (0.18 + 1.37 * field).clamp(0., 1.);
+        (0.76 * turf + 0.18 * forest).min(0.84) * clump
+    };
+    old + carry * (local - old)
+}
+
 fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
     if s.exterior.is_none() {
         return;
@@ -155,6 +176,16 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
                 let chance =
                     0.62 * live * turf + (0.005 + (mix - 0.42).max(0.) * 1.14) * (1. - 0.5 * live);
                 chance.min(0.84)
+            };
+            let runtime = s.layers() == render::ground_survey::LAYERS;
+            let cover = if runtime && distance < 414. {
+                let a = (u + (u - x).clamp(-96, 96)).clamp(0, w - 1);
+                let b = (v + (v - z).clamp(-96, 96)).clamp(0, d - 1);
+                let turf = s.filtered(a, b, 2, 0);
+                let forest = s.filtered(a, b, 4, 0);
+                verge_cover(cover, pine, distance, field, turf, forest)
+            } else {
+                cover
             };
             if r(8) > cover * fade {
                 continue;
@@ -307,6 +338,47 @@ impl Patches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verge_follows_stands_without_a_line_of_brush_or_a_distant_change() {
+        for field in [0., 0.25, 0.5, 0.75, 1.] {
+            assert_eq!(verge_weight(0., field), 1.);
+            assert_eq!(verge_weight(414., field), 0.);
+            for pine in [true, false] {
+                let mut prior = 1.;
+                for away in 0..=414 {
+                    let w = verge_weight(away as f32, field);
+                    assert!(w <= prior && w >= 0.);
+                    prior = w;
+                    let cover = verge_cover(0.07, pine, away as f32, field, 0.9, 0.85);
+                    assert!((0.0..=1.0).contains(&cover));
+                }
+                assert_eq!(verge_cover(0.07, pine, 414., field, 0.9, 0.85), 0.07);
+                assert_eq!(verge_cover(0., pine, 33., field, 0., 0.), 0.);
+            }
+        }
+        assert!(verge_cover(0.02, true, 56., 0.63, 0.4, 0.85) > 0.30);
+    }
+
+    #[test]
+    fn runtime_verge_anchors_stay_outside_and_follow_the_same_triangles() {
+        let map = modding::map_studio::plain(512, 48).unwrap();
+        let s = render::auto_survey::landscape_with_suns(&map, render::auto_survey::STOCK_SUNS).unwrap();
+        let [w, d] = s.size.map(|n| n as i32);
+        for layer in [Layer::Trees, Layer::Brush] {
+            let mut count = 0;
+            sites(&s, layer, |site| {
+                let [x, y, z] = site.base;
+                let distance = ((x-x.clamp(0, w-1)) as f32).hypot((z-z.clamp(0, d-1)) as f32);
+                assert!(distance >= if layer == Layer::Trees { 29. } else { 5. });
+                let (height, grade) = s.exterior_surface(x as f32 + 0.5, z as f32 + 0.5).unwrap();
+                assert_eq!(height.round() as i32, y);
+                assert_eq!(Vec2::from_array(grade), site.grade);
+                count += 1;
+            });
+            assert!(count > 0);
+        }
+    }
+
     #[test]
     fn ray_belt_reuses_the_same_lit_sheet_and_stops_at_the_sun_boundary() {
         use bevy::asset::RenderAssetUsages;
