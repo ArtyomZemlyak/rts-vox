@@ -576,6 +576,23 @@ impl Network {
         self.routes.iter().any(|r| !r.rescue && r.goal == p)
     }
 
+    // Digging below a branching point removes its support on the next
+    // terrain refresh. Prefer another *known* contact in the same area
+    // when a child has no local way back to the parent of that point.
+    // This local test is conservative: a longer bypass may still exist.
+    fn undermines_arm(&self, [x, y, z]: Cell) -> bool {
+        if self.field.is_none() { return false; }
+        let Some(&id) = self.index.get(&[x, y + 1, z]) else { return false };
+        let holder = &self.nodes[id as usize];
+        let Some(parent) = holder.parent else { return false };
+        holder.links.iter().any(|&child| {
+            let n = &self.nodes[child as usize];
+            n.parent == Some(id) && !n.links.iter().any(|&around| {
+                around != id && (around == parent || self.nodes[around as usize].links.contains(&parent))
+            })
+        })
+    }
+
     fn contacts(&mut self, world: &World, targets: &[Cell], sites: &Sites) {
         let mut best = None;
         for &source in targets {
@@ -590,7 +607,10 @@ impl Network {
             if world.has_pending_dig(x, y, z) {
                 continue;
             }
-            let rank = sites.order(source, self.last_source);
+            let (wrap, area, cycled, point) = sites.order(source, self.last_source);
+            // Area rotation outranks the preference. The last reachable
+            // ledge remains legal; ordinary cargo protection still applies.
+            let rank = (wrap, area, self.undermines_arm(source), cycled, point);
             if best.is_none_or(|old| rank < old) {
                 let material = world.material(x, y, z);
                 if material != 0 {
@@ -818,5 +838,87 @@ impl Network {
             }
         }
         self.turn = self.turn.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+    use voxel::Generator;
+
+    struct Ore;
+    impl Generator for Ore {
+        fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+            if y < 4 {
+                17
+            } else {
+                0
+            }
+        }
+    }
+
+    fn line(w: &World) -> Network {
+        let mut n = Network::foraging(
+            [32, 4, 32],
+            Config {
+                max_nodes: 128,
+                growth_budget: 4,
+                search_budget: 32,
+                packet_limit: 4,
+                hops_per_tick: 1,
+                reinforcement: 24,
+                decay: 1,
+            },
+            48,
+        )
+        .unwrap();
+        let ground = Surface::new(w, None, &n);
+        for x in 33..=54 {
+            n.append(ground, [x, 4, 32], n.nodes.len() as Id);
+        }
+        n
+    }
+
+    #[test]
+    fn mycelium_lace_mining_prefers_another_ledge_in_the_same_area() {
+        let world = World::new(96, 32, 96, 96, Box::new(Ore));
+        let mut n = line(&world);
+        let cut = [35, 3, 32];
+        let safe = [35, 3, 33];
+        let sites = Sites::new(n.root(), &[cut, safe]);
+        assert!(n.undermines_arm(cut));
+        assert!(!n.undermines_arm(safe));
+        n.contacts(&world, &[cut, safe], &sites);
+        assert_eq!(n.offer.unwrap().source, safe);
+        n.offer = None;
+        n.contacts(&world, &[cut], &sites);
+        assert_eq!(n.offer.unwrap().source, cut);
+        assert!(n.cut([35, 4, 32]));
+        assert!(!n.nodes.last().unwrap().connected);
+    }
+
+    #[test]
+    fn mycelium_lace_mining_keeps_the_distinct_area_turn_and_direct_bypass() {
+        let world = World::new(96, 32, 96, 96, Box::new(Ore));
+        let mut n = line(&world);
+        let cut = [35, 3, 32];
+        // A separate scheduling area must get its own turn.
+        let mut n2 = Network::foraging(n.root(), n.cfg, 56).unwrap();
+        let ground = Surface::new(&world, None, &n2);
+        for x in 33..=68 {
+            n2.append(ground, [x, 4, 32], n2.nodes.len() as Id);
+        }
+        let far = [68, 3, 33];
+        let sites = Sites::new(n2.root(), &[cut, far]);
+        assert_ne!(sites.area(cut), sites.area(far));
+        n2.contacts(&world, &[cut, far], &sites);
+        assert_eq!(n2.offer.unwrap().source, cut);
+        // A real second path around the held cell removes the preference.
+        let ground = Surface::new(&world, None, &n);
+        assert!(n.undermines_arm(cut));
+        n.append(ground, [35, 4, 33], n.nodes.len() as Id);
+        assert!(!n.undermines_arm(cut));
+        assert!(n.cut([35, 4, 32]));
+        assert!(n.nodes[n.index[&[54, 4, 32]] as usize].connected);
     }
 }
