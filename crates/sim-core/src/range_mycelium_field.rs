@@ -239,6 +239,44 @@ impl Field {
         growth >= 2 * LEADERS as u32 && self.sweep >= (LEADERS / 2) as u32
     }
 
+    // Compare only our own growing tips. A fork may leave on either
+    // side of its stem. Never probe terrain, future ore or a path at
+    // the projected position. Only sense() can actually leave the fork.
+    fn fan_side(&mut self, stem: Tip, nodes: &[Node], ground: Surface<'_>) {
+        // The stem has just advanced to a fresh slot. Only a daughter
+        // created by this split can already be waiting there.
+        let Some(&child) = self.laterals.back() else { return };
+        if child.id != stem.id || child.age != 0 || child.depth != stem.depth + 1 {
+            return;
+        }
+        let [x, y, z] = nodes[stem.id as usize].at;
+        let span = i32::from(child.span.min(self.tuning.frond));
+        let room = |bearing: u8| {
+            let [u, v] = COMPASS[bearing as usize];
+            let p = [x + u * span / 64, y, z + v * span / 64];
+            if p[0] <= 0 || p[0] >= ground.world.nx as i32 - 1
+                || p[2] <= 0 || p[2] >= ground.world.nz as i32 - 1
+                || ground.bounds.is_some_and(|b| !b.contains(p))
+            {
+                return 0;
+            }
+            // Beyond one frond a neighbour cannot change the decision.
+            let mut gap = 10 * span as u32;
+            for t in self.tips().filter(|t| t.id != stem.id) {
+                let at = nodes[t.id as usize].at;
+                if at[0].abs_diff(p[0]).max(at[2].abs_diff(p[2])) * 10 < gap {
+                    gap = gap.min(distance(p, at));
+                }
+            }
+            gap
+        };
+        let other = (2 * stem.bearing + BEARINGS - child.bearing) % BEARINGS;
+        let here = room(child.bearing);
+        if here < 10 * span as u32 && room(other) > here + span as u32 {
+            self.laterals.back_mut().unwrap().bearing = other;
+        }
+    }
+
     fn sprout(&mut self, tip: &mut Tip, limit: usize, spread: bool) {
         if tip.age != tip.fork || tip.depth == 2 {
             return;
@@ -316,7 +354,21 @@ impl Field {
 
 impl Tip {
     fn heading(self, root: Cell, at: Cell, g: Growth) -> [i32; 2] {
+        self.course(root, at, g, false)
+    }
+
+    fn course(self, root: Cell, at: Cell, g: Growth, broad: bool) -> [i32; 2] {
         let [u, v] = COMPASS[self.bearing as usize];
+        // On a broad front siblings follow slightly different corridors.
+        // Keep the saved sector for initial splitting and restart. Shift
+        // its actual axis before lateral correction, or the same twelve
+        // rays reappear as soon as each long bend straightens.
+        let skew = if broad && self.depth == 0 {
+            (i32::from(self.phase >> 5) % 33 - 16) * i32::from(g.bend) / 64
+        } else {
+            0
+        };
+        let (u, v) = (u - v * skew / 64, v + u * skew / 64);
         // Short bends ride a longer drifting course. Both waves are local
         // to a tip. No frame clock, floating point, or global radial phase.
         let phase = i32::from(self.phase);
@@ -1123,9 +1175,11 @@ impl Network {
     // error. No geometry is inserted here. sense() must still pay for and
     // validate the next step against the current world and vacancies.
     fn leave_wall(&self, ground: Surface<'_>, tip: &mut Tip) {
+        let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         if tip.depth != 0
             || tip.error.unsigned_abs() != 64
-            || self.nodes.len() != self.cfg.max_nodes as usize
+            || (self.nodes.len() != self.cfg.max_nodes as usize
+                && !(broad && self.field.as_ref().unwrap().laterals.len() >= LEADERS))
             || ground.focus.is_some()
         {
             return;
@@ -1184,7 +1238,7 @@ impl Network {
         for change in [2, 3, 4, 5] {
             let bearing = (axis - sign * change).rem_euclid(i32::from(BEARINGS)) as u8;
             let candidate = Tip { bearing, error: 0, ..*tip };
-            let [u, v] = candidate.heading(self.root(), at, g);
+            let [u, v] = candidate.course(self.root(), at, g, broad);
             let ahead = u * dx + v * dz;
             let away = u * sx + v * sz;
             if ahead < 16 || away < 32 {
@@ -1201,7 +1255,10 @@ impl Network {
 
     fn sense(&self, ground: Surface<'_>, tip: Tip, slots: &Vacancies) -> Option<(Cell, i16)> {
         let at = self.nodes[tip.id as usize].at;
-        let heading = tip.heading(self.root(), at, self.field.as_ref().unwrap().tuning);
+        let heading = tip.course(
+            self.root(), at, self.field.as_ref().unwrap().tuning,
+            self.cfg.growth_budget >= 2 * LEADERS as u32,
+        );
         let mut best = None;
         for [dx, dz] in NEIGHBOURS {
             let forward = dx * heading[0] + dz * heading[1];
@@ -1302,6 +1359,11 @@ impl Network {
         } else {
             limit
         };
+        // As soon as a full set of side shoots can share the work,
+        // let both generations extend before the first wave hits a wall.
+        // A sparse queue still falls back to leaders at the normal cap.
+        let wide = broad && ground.focus.is_none() && f.laterals.len() >= LEADERS;
+        let busy = wide && f.laterals.len() >= LATERALS / 2;
         // A larger scene budget should buy ramification, not a faster
         // straight advance. Avoid lending unused bud slots to leaders.
         let stride = u32::from(f.tuning.side_stride);
@@ -1312,6 +1374,13 @@ impl Network {
             self.cfg.growth_budget.div_ceil(stride)
         } else {
             self.cfg.growth_budget
+        };
+        let cadence = if mature || spread {
+            2 * stride
+        } else if busy {
+            stride + stride.div_ceil(2)
+        } else {
+            stride
         };
         let mut leads = 0;
         let fused = if weaving {
@@ -1329,10 +1398,8 @@ impl Network {
                 break;
             }
             let f = self.field.as_mut().unwrap();
-            let side = if mature || spread {
-                !f.steps.is_multiple_of(stride * 2)
-            } else if broad {
-                !f.steps.is_multiple_of(stride)
+            let side = if mature || spread || broad {
+                !f.steps.is_multiple_of(cadence)
             } else {
                 f.steps.is_multiple_of(stride)
             };
@@ -1392,7 +1459,10 @@ impl Network {
             }
             self.leave_wall(ground, &mut tip);
             let f = self.field.as_mut().unwrap();
-            f.sprout(&mut tip, limit, spread);
+            f.sprout(&mut tip, limit, spread || wide);
+            if wide {
+                f.fan_side(tip, &self.nodes, ground);
+            }
             if tip.depth == 0 {
                 f.leaders.push_back(tip);
             } else if f.laterals.len() < LATERALS {

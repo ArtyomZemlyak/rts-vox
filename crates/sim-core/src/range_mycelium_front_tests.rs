@@ -314,6 +314,17 @@ fn mycelium_front_wall_escape_steers_only_a_stalled_unpaid_leader() {
     let mut young = tip;
     net.leave_wall(surface, &mut young);
     assert_eq!(young, tip);
+
+    // A populated canopy can shed the wall well before slot pressure.
+    // It still respects a player focus and cannot lay an unpaid link.
+    for id in 1..=LEADERS as Id {
+        net.field.as_mut().unwrap().lateral(id, 6, 1);
+    }
+    net.leave_wall(guided, &mut young);
+    assert_eq!(young, tip);
+    net.leave_wall(surface, &mut young);
+    assert_eq!(young, turned);
+    assert_eq!(net.nodes.len(), 65);
 }
 
 #[test]
@@ -361,4 +372,96 @@ fn mycelium_front_bare_shoulder_follows_real_transport_and_stops_at_a_fork() {
     assert_eq!(score(&n, 48), 0);
     assert_eq!(score(&n, 38), 0);
     assert!(n.cargo().next().is_none());
+}
+
+#[test]
+fn mycelium_front_fork_opens_away_from_a_nearby_tip_without_growing_a_cell() {
+    let w = World::new(256, 32, 256, 256, Box::new(Plain));
+    let mut n = Network::foraging(
+        ROOT,
+        Config {
+            max_nodes: 512,
+            growth_budget: 48,
+            search_budget: 384,
+            packet_limit: 8,
+            hops_per_tick: 4,
+            reinforcement: 96,
+            decay: 1,
+        },
+        124,
+    ).unwrap();
+    let ground = Surface::new(&w, None, &n);
+    for dz in 1..=20 {
+        n.append(ground, [128, 4, 128 + dz], dz as Id);
+    }
+    n.reconnect();
+    let f = n.field.as_mut().unwrap();
+    let stem = f.leaders[0];
+    f.leaders.clear();
+    f.lateral(stem.id, 6, 1);
+    f.laterals[0].span = 20;
+    f.laterals[0].fork = 8;
+    let child = f.laterals[0];
+    // Equal free space preserves the original roll.
+    f.fan_side(stem, &n.nodes, ground);
+    assert_eq!(f.laterals[0], child);
+    f.leaders.push_back(Tip { id: 20, ..stem });
+    let before = n.nodes.clone();
+    let rng = f.rng;
+    f.fan_side(stem, &n.nodes, ground);
+    assert_eq!(f.laterals[0], Tip { bearing: 18, ..child });
+    assert_eq!(f.rng, rng);
+    assert_eq!(before, n.nodes);
+}
+
+#[test]
+fn mycelium_front_broad_fans_pay_each_step_and_resume_before_first_contact() {
+    struct Hidden;
+    impl Generator for Hidden {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            if [x,y,z] == [243,3,243] { 17 } else if y < 4 { 2 } else { 0 }
+        }
+    }
+    let w = World::new(256, 32, 256, 256, Box::new(Plain));
+    let other = World::new(256, 32, 256, 256, Box::new(Hidden));
+    let mut g = Growth::stock();
+    g.range_limit = g.smell;
+    let mut n = Network::foraging_with_growth(
+        ROOT,
+        Config {
+            max_nodes: 4096,
+            growth_budget: 72,
+            search_budget: 384,
+            packet_limit: 8,
+            hops_per_tick: 4,
+            reinforcement: 96,
+            decay: 1,
+        },
+        180, g,
+    ).unwrap();
+    let mut twin = n.clone();
+    for _ in 0..16 {
+        let len = n.nodes.len();
+        n.grow(&w, &[]);
+        twin.grow(&other, &[[243,3,243]]);
+        assert_eq!(n, twin);
+        assert!(n.nodes.len() <= len + 72 && n.request().is_none());
+    }
+    let mut b = Blob::new();
+    n.save(&mut b);
+    let mut s = Scan::new(&b.v);
+    twin = Network::load(&mut s).unwrap();
+    assert_eq!(s.left(), 0);
+    let mut broad = false;
+    for _ in 0..32 {
+        let len = n.nodes.len();
+        n.grow(&w, &[]);
+        twin.grow(&w, &[]);
+        assert_eq!(n, twin);
+        assert!(n.nodes.len() <= len + 72 && n.request().is_none());
+        let f = n.field.as_ref().unwrap();
+        broad |= f.laterals.len() >= LATERALS / 2;
+    }
+    assert!(broad && n.cargo().next().is_none());
+    assert!(n.nodes.iter().skip(1).all(|v| v.scout && !v.flow && v.strength == 1));
 }
