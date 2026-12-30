@@ -8,6 +8,9 @@ use modding::range::RangeUnitDef;
 #[path = "range_combat_review_tests.rs"]
 mod combat_review_tests;
 
+#[path = "range_commander_charge_tests.rs"]
+mod commander_charge_tests;
+
 fn restore_checked(range: &BlastRange, label: &str, kind: RangeUnitKind) -> BlastRange {
     let bytes = range.snapshot();
     let mut last: Option<(&'static str, usize, Option<usize>)> = None;
