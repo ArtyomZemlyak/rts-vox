@@ -4887,8 +4887,7 @@ fn exterior_region(pos:vec3<f32>,n:vec3<f32>)->ExteriorRegion {
     let rock_range=p.world_quality.z>1.5 && textureNumLayers(range_ground_tex)>=16u;
     let field_patch=noise2_grad(pos.xz/67.+vec2(31.,43.)).x;
     // Runtime surveys stop at the last real terrain cell. Project only
-    // ecology a short way across the boundary. Use an inward transect
-    // capped in world units, so a single texel never stretches to infinity.
+    // ecology. Never export road markings, collision or digging rights.
     let verge=p.world_quality.z>.5 && p.world_quality.z<1.5 && textureNumLayers(range_ground_tex)>=14u;
     let rim=clamp(pos.xz,vec2(0.),size);
     let relay=1.-smoothstep(22.,236.+178.*field_patch,away);
@@ -4896,10 +4895,34 @@ fn exterior_region(pos:vec3<f32>,n:vec3<f32>)->ExteriorRegion {
     var environment=vec4(0.);
     var probe=rim;
     if verge && relay>0. {
-        let inward=clamp(rim-pos.xz,vec2(-96.),vec2(96.));
-        probe=clamp(rim+inward,vec2(0.),size);
-        habitat=survey_at(probe,2);
-        environment=survey_at(probe,4);
+        if textureNumLayers(range_ground_tex)==14u {
+            // Follow the edge which feeds the apron. The same 0.43 slope
+            // widens the shoulders in auto_survey/hinterland.rs. Sampling
+            // *across* the edge here would paint the inland cliff twice.
+            let drift=pos.xz-rim;
+            let spread=vec2(-drift.y,drift.x)*.43;
+            let left=clamp(rim-spread,vec2(0.),size);
+            let right=clamp(rim+spread,vec2(0.),size);
+            let share=.5+.34*(field_patch-.5);
+            habitat=mix(survey_at(left,2),survey_at(right,2),share);
+            environment=mix(survey_at(left,4),survey_at(right,4),share);
+            // Coarse sediment settles first on the actual outer slope.
+            // Eight survey steps exhaust a full deposit on level ground
+            // in ecology::runoff. Keep bedrock distinct from loose grains.
+            let level=smoothstep(.73,.97,n.y);
+            let loss=smoothstep(0.,mix(72.,128.,group),away)*level;
+            let fines=environment.g*loss*(1.-habitat.g);
+            environment.g*=1.-loss;
+            habitat.b=saturate(habitat.b+.30*fines);
+            habitat.r=saturate(habitat.r+.78*.40*fines);
+            // Read hydrology at the boundary. A washed gully still feeds
+            // it. The road term in grass_floor fades outside playable land.
+        } else {
+            let inward=clamp(rim-pos.xz,vec2(-96.),vec2(96.));
+            probe=clamp(rim+inward,vec2(0.),size);
+            habitat=survey_at(probe,2);
+            environment=survey_at(probe,4);
+        }
     }
     // Keep road paint, yard ruts and baked irradiance on the surveyed side.
     // Carry the underlying pasture farther along the saddles than across
@@ -5270,6 +5293,33 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         // A near pine also has its filtered silhouette in the survey.
         // Both approximate coverage of the same solar disc.
         var sun_mask=fixed_visibility+(1.-baked)*dynamic_visibility;
+        // The inside receiver keeps the darker of the horizon and the
+        // near relief. Continue that rule on the survey apron. The long
+        // horizon starts at 118 dm and can step over a whole shoulder.
+        // Only taps going back into the registered field can refine it.
+        if verge && continuity>0. && textureNumLayers(range_ground_tex)==14u {
+            let into=clamp(pos.xz,vec2(0.),size)-pos.xz;
+            if dot(into,sun.xz)>0. && all(into*sun.xz>=vec2(0.)) {
+                let flight=abs(into)/max(abs(sun.xz),vec2(.0001));
+                let entry=max(flight.x,flight.y);
+                let inset=.5/vec2<f32>(textureDimensions(range_ground_tex,0));
+                var gap=4.;
+                // Anchor the intervals at ray entry. Each covers two
+                // survey steps. A fixed origin slides over a narrow ridge
+                // and produces multiple detached strips of the same shadow.
+                for(var k=0u;k<5u;k++) {
+                    let q=pos+sun*(entry+16.+32.*f32(k));
+                    let uv=q.xz*p.survey_grid.xy;
+                    if all(uv>=vec2(0.)) && all(uv<=vec2(1.)) {
+                        let sample=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,
+                            clamp(uv,inset,vec2(1.)-inset),0,0.);
+                        gap=min(gap,q.y-dot(sample.zw,vec2(255.,65280.)));
+                    }
+                }
+                let occluded=1.-smoothstep(-2.,1.,gap);
+                sun_mask=min(sun_mask,1.-continuity*occluded);
+            }
+        }
         // The woodland runs out before the last cascade. Fade with
         // the scattered crowns instead of cutting through the foothills.
         if away<9450. {
