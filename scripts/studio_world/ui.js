@@ -268,6 +268,13 @@
     const item=p.layoutExamples[key];
     return typeof item?.title==="string" && typeof item.raw==="string" ? item : null;
   }
+  // The physical preview already includes this pass. Recreate the same grid
+  // for both layout import and publication, even in the fallback template.
+  function uplandOption(p) {
+    const seed=p.upland?.seed;
+    if (Number.isInteger(seed) && seed>=0 && seed<=4294967295) return " --upland "+seed;
+    return p.uplandDisabled===true ? " --no-upland" : "";
+  }
   function layoutCommand(p,values,objectsOnly=false,dirty=false,example="") {
     if (dirty) return {error:"Сохраните текущий план карты. Если файл скачан, подтвердите его через Ctrl + O."};
     const {dm,error}=coordinates(p,values);
@@ -279,7 +286,7 @@
       return {error:"Выберите доступный пример библиотеки."};
     const layout=example ? "data/asset-studio/library/"+example+".json" : "studio-plan.json";
     return {template,text:'python -B scripts/asset-studio.py world import-layout "'+layout+'" '+
-      source+' --plan "'+PLAN_FILE+'" --at '+dm.join(" ")+(objectsOnly ? " --objects-only" : "")+' --out "'+out+'"'};
+      source+uplandOption(p)+' --plan "'+PLAN_FILE+'" --at '+dm.join(" ")+(objectsOnly ? " --objects-only" : "")+' --out "'+out+'"'};
   }
   function fordCommand(p,values) {
     const {dm,error}=coordinates(p,values);
@@ -295,7 +302,7 @@
   const mountainProfile=value=>value==="alpine" || value==="landscape" ? value : "";
   function buildCommand(p,tank=tankStart(p),profile=p.mountainPreset) {
     const example=p.buildExample;
-    const options=(mountainProfile(profile) ? " --mountains "+profile : "")+tank.options;
+    const options=uplandOption(p)+(mountainProfile(profile) ? " --mountains "+profile : "")+tank.options;
     if (typeof example==="string" && example.includes("__PLAN__"))
       return {text:example.replace("__PLAN__",PLAN_FILE)+options,template:false};
     return {text:'python scripts/asset-studio.py world build "world-plan.json" --scene "scene.ron" --out "out/map"'+options,template:true};
@@ -418,6 +425,12 @@
     if (p.hasHorizon===false) {
       mountains.disabled=true;
       write(el("mountainGuide"),"Длина карты по Z меньше 76,8 м. В этой съёмке нет внешнего рельефа. Для изменения поля используйте кисть «Гребень».");
+    }
+    if (p.uplandStats) {
+      const s=p.uplandStats, guide=el("mountainGuide");
+      write(guide,"На поле включено выветривание · зерно "+p.upland.seed+". "+
+        (s.changed ? "Изменено узлов сетки "+s.changed+", углубление до "+metres(s.max_cut_dm)+" м. " :
+         "На исходной сетке нет подходящих открытых склонов. ")+guide.textContent);
     }
     let previousPan=false, tankIssue="";
     const attached=() => !!draft || !!gesture || tank.picking;

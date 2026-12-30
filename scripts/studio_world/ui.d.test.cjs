@@ -304,3 +304,23 @@ test("all guide buttons and UI references are backed by controls in this shell",
   assert.match(html,/world verify "out\/map"/);
   assert.ok(html.includes("<!--SCRIPTS-->"));
 });
+
+test("physical upland follows preview into both commands, independent of the exterior",()=>{
+  const p={size:[2048,512,1536],upland:{seed:0},mountainPreset:"alpine"};
+  assert.match(buildCommand(p).text,/ --upland 0 --mountains alpine$/);
+  assert.match(layoutCommand(p,["19","20"]).text,/ --upland 0 --plan/);
+  p.layoutSource='--scene "test.ron"';
+  p.buildExample='world build "__PLAN__" --scene "test.ron"';
+  p.upland.seed=4294967295;
+  assert.match(buildCommand(p).text,/ --upland 4294967295 --mountains alpine$/);
+  assert.match(layoutCommand(p,["19","20"]).text,/ --upland 4294967295 --plan/);
+  for (const seed of ["2 --out bad",1.1,-1,4294967296,true]) {
+    p.upland.seed=seed;
+    assert.doesNotMatch(buildCommand(p).text,/upland/);
+    assert.doesNotMatch(layoutCommand(p,["19","20"]).text,/upland/);
+  }
+  delete p.upland;
+  p.uplandDisabled=true;
+  assert.match(buildCommand(p).text,/ --no-upland --mountains alpine$/);
+  assert.match(layoutCommand(p,["19","20"]).text,/ --no-upland --plan/);
+});

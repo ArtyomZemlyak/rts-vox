@@ -101,9 +101,17 @@ def save_source(stage, raw, rows):
     write(folder / "kit.json", encoded(maps.kit(rows, "base.ron")))
 
 
-def source(scene, checker, owners=None, *, base=None):
+def upland_tool():
+    if __package__:
+        from . import studio_upland
+    else:
+        import studio_upland
+    return studio_upland
+
+
+def source(scene, checker, owners=None, *, base=None, upland=None):
     """A package reopens its original grid plus the entire editable plan."""
-    history = None
+    history = profile = None
     folder = scene.parent
     if scene.name.casefold() == "scene.ron":
         # The kit's copy has the same physical RON but no separate history.
@@ -166,12 +174,17 @@ def source(scene, checker, owners=None, *, base=None):
             layers[0]["spawnBounds"] = data["spawnBounds"]
     if history is not None:
         project = layers[0]
-        if (history["source"] != project["source"]
+        original = project
+        if (folder / "source/upland.json").is_file():
+            profile = upland_tool().read_profile(folder, history["source"])
+            # Bind the verified history to this base before allowing a seed change.
+            original = dict(project, source=upland_tool().signature(dict(profile, base=project["source"])))
+        if (history["source"] != original["source"]
                 and record.get("editing") == "studio-source/1"):
             raise ValueError("The archived base and owners passed verification, but the current "
                              "Studio catalogue or source format differs. Reopen with the original "
                              "Studio version and model library.")
-        project["commands"] = maps.validate(history, project)
+        project["commands"] = maps.validate(history, original)
         # The verified surface records which skyline was requested.
         # Keep it when reopening, independent of the physical brush history.
         inputs = world_build.previous(folder / "surface").get("inputs")
@@ -182,6 +195,8 @@ def source(scene, checker, owners=None, *, base=None):
                 raise ValueError("This map has a player tank. Rebuild asset-studio-check with "
                                  "the foundry feature or supply a current --checker.")
             project["spawn"] = read_spawn(folder)
+    if profile is not None or upland is not None:
+        layers = upland_tool().layers_for(layers, profile, upland)
     return raw, layers
 
 
@@ -496,6 +511,10 @@ def verify(folder, checker, sampler, *, replay=True):
             raise ValueError("Missing or unsupported Studio editing source")
         if (folder / "source/spawn.json").is_file():
             spawn = read_spawn(folder)
+    if (folder / "source/upland.json").is_file():
+        if record.get("editing") != "studio-source/1":
+            raise ValueError("Upland requires an editable Studio source")
+        upland_tool().read_profile(folder, record["source"])
     if validate_files(folder)["survey_sha256"] != record["survey"]:
         raise ValueError("Survey provenance mismatch")
     if replay:
@@ -521,6 +540,8 @@ def build(raw, layers, plan, out, checker, sampler):
         stage = base / "map"
         stage.mkdir()
         save_source(stage, raw, layers[1])
+        if "upland" in project:
+            write(stage / "source/upland.json", encoded(project["upland"]))
         write(base / "patch.json", encoded(patch))
         scene = stage / "scene.ron"
         deployment = []
@@ -685,6 +706,11 @@ def main(argv=None):
             sub.add_argument("--scene", type=Path, default=DEFAULT)
             sub.add_argument("--owners", type=Path, help="explicit world-kit/1 recipe")
             sub.add_argument("--base", type=Path, help="original RON for a legacy Studio export")
+            terrain = sub.add_mutually_exclusive_group()
+            terrain.add_argument("--upland", type=int, metavar="SEED",
+                                 help="Weather exposed uplands before physical edits (seed 0..4294967295)")
+            terrain.add_argument("--no-upland", dest="upland", action="store_const", const="off",
+                                 help="Return to the original grid before replaying the embedded plan")
         if name == "editor":
             sub.add_argument("--name")
             sub.add_argument("--surfaces", type=Path)
@@ -756,7 +782,12 @@ def main(argv=None):
             out = args.folder.resolve(strict=True)
             record = verify(out, checker, sampler)
         else:
-            raw, layers = source(args.scene.resolve(strict=True), checker, args.owners, base=args.base)
+            raw, layers = source(args.scene.resolve(strict=True), checker, args.owners,
+                                 base=args.base, upland=args.upland)
+            if "upland" in layers[0]:
+                recipe, stats = layers[0]["upland"], layers[0]["uplandStats"]
+                print(f"upland seed={recipe['seed']} changed={stats['changed']} "
+                      f"max_cut_dm={stats['max_cut_dm']} grid={recipe['grid']}")
             out = args.out.resolve()
             if args.action == "editor":
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -765,7 +796,8 @@ def main(argv=None):
                 write(out, editor(args, layers))
                 print(f"{out} | {len(layers[0]['models'])} objects | {layers[0]['source']}")
                 return
-            if args.action != "import-layout" and args.plan is None and "commands" not in layers[0]:
+            if (args.action != "import-layout" and args.plan is None and "commands" not in layers[0]
+                    and not (args.action == "build" and "upland" in layers[0])):
                 raise ValueError("A plain RON requires a plan. Use world editor to create it first.")
             plan = maps.wrap(layers[0], identify(args.plan, layers[0]))
             if args.action in ("river", "import-layout"):
