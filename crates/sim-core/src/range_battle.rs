@@ -5247,7 +5247,7 @@ impl BlastRange {
             if weapon.bursts() {
                 bursts.push(shot);
             } else {
-                Self::launch_projectiles(self.tick, b, shot, &stream);
+                self.launch_projectiles(self.tick, b, shot, &stream);
             }
         }
         vapor_batch.flush(&mut self.matter.debris, &mut self.matter.economy);
@@ -5304,19 +5304,24 @@ impl BlastRange {
                 // older full salvo accumulates room. Solids and beams continue.
                 blocked[side] = true;
             } else {
-                reserved += shot.count;
-                by_side[side] += shot.count;
-                Self::launch_projectiles(self.tick, b, shot, &stream);
+                let count = shot.count;
+                // A blocked muzzle is temporarily ineligible. It keeps its
+                // charge deadline but consumes no FIFO or wave capacity.
+                if self.launch_projectiles(self.tick, b, shot, &stream) {
+                    reserved += count;
+                    by_side[side] += count;
+                }
             }
         }
         completed("orders_projectile_commit");
     }
     fn launch_projectiles(
+        &self,
         tick: u32,
         b: &mut Battle,
         shot: ProjectileLaunch,
         stream: &modding::range_weapon::Stream,
-    ) {
+    ) -> bool {
         let ProjectileLaunch {
             owner: id,
             kind,
@@ -5342,16 +5347,9 @@ impl BlastRange {
             Weapon::Laser | Weapon::Lightning => unreachable!("beam is not a projectile"),
         };
         let a = &mut b.actors[id];
-        record_gate(&mut b.fire_trace, id, FireGate::Fired);
-        if let Some(events) = &mut b.shot_audit {
-            events.push(ShotAudit::Launch {
-                owner: id,
-                weapon,
-                target: a.target,
-                point: p,
-                count,
-            });
-        }
+        // Stage the exact volley in the unused suffix. No audit event,
+        // actor state, resource, earlier projectile or FIFO ticket is touched.
+        let first = b.rounds.len();
         let speed = config.shell_speed;
         for barrel in 0..count {
             let muzzle = muzzles[if shell && !matches!(kind, RangeUnitKind::EidolonTank | RangeUnitKind::EclipseT1) {
@@ -5453,6 +5451,28 @@ impl BlastRange {
                 },
             });
         }
+        if fire_lane::guard_mobile(kind, weapon, a.order, b.autonomous, self.allied(id)) {
+            let gravity = if weapon == Weapon::MachineGun || weapon.energetic() {
+                0
+            } else {
+                config.gravity
+            };
+            if fire_lane::obstructed(self, &b.rounds[first..], gravity) {
+                b.rounds.truncate(first);
+                record_gate(&mut b.fire_trace, id, FireGate::Hold);
+                return false;
+            }
+        }
+        record_gate(&mut b.fire_trace, id, FireGate::Fired);
+        if let Some(events) = &mut b.shot_audit {
+            events.push(ShotAudit::Launch {
+                owner: id,
+                weapon,
+                target: a.target,
+                point: p,
+                count,
+            });
+        }
         a.fired = a.fired.wrapping_add(1);
         if weapon == Weapon::Nuclear {
             a.order = Order::Hold;
@@ -5492,6 +5512,7 @@ impl BlastRange {
                         .max(1)
                 };
         }
+        true
     }
     fn battle_flight(&mut self, b: &mut Battle) {
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
@@ -6074,6 +6095,10 @@ mod foundation_tests;
 #[cfg(test)]
 #[path = "range_round_capture_tests.rs"]
 mod round_capture_tests;
+
+#[cfg(test)]
+#[path = "range_mobile_lane_tests.rs"]
+mod mobile_lane_tests;
 
 #[cfg(test)]
 #[path = "range_battle_tests.rs"]

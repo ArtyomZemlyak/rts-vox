@@ -1,4 +1,4 @@
-//! Stationary direct guns can wait or slew, but cannot flank their own base.
+//! Stationary direct guns can wait or slew. Mobile guns check the muzzle exit only.
 //! Predict contact in the current poses. Do not suppress collisions in flight.
 use super::*;
 
@@ -142,7 +142,7 @@ impl<'a> Gun<'a> {
         let start = muzzle.map(Fx::to_int_trunc);
         let allied = r.allied(id);
         let protected = |i: usize| r.units[i].status.alive && r.allied(i) == allied;
-        let (mut velocity, gravity) = match self.weapon {
+        let (velocity, gravity) = match self.weapon {
             Weapon::Kinetic => (
                 weapons::kinetic_velocity(muzzle, p, self.config),
                 self.config.gravity,
@@ -159,7 +159,7 @@ impl<'a> Gun<'a> {
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
         // The aim point is a lead estimate. A missed or elevated round
         // continues beyond it and can still strike a friendly body.
-        let mut left = self.flight;
+        let left = self.flight;
         let end = horizon(muzzle, velocity.map(|v| v.mul(dt)), left);
         let risk = (0..r.units.len())
             .any(|i| i != id && protected(i) && overlaps(start, end, r.units[i].bounds()));
@@ -178,10 +178,48 @@ impl<'a> Gun<'a> {
                 overlaps(start, end, bounds).then_some((i, bounds))
             })
             .collect();
-        let mut pos = muzzle;
-        // Bounded for custom very slow ammunition. Stock eligible shots
-        // cross the whole tactical range in substantially fewer ticks.
-        for _ in 0..128 {
+        let flight = Flight {
+            pos: muzzle,
+            velocity,
+            gravity,
+            left,
+        };
+        // The stationary guard protects through the full effective flight.
+        // Very slow custom rounds may run out of its bounded safety window.
+        flight.sweep(r, allied, &bodies, 128).unwrap_or(if risk {
+            Lane::Friendly
+        } else {
+            Lane::Cover
+        })
+    }
+}
+
+struct Flight {
+    pos: [Fx; 3],
+    velocity: [Fx; 3],
+    gravity: i32,
+    left: Fx,
+}
+
+impl Flight {
+    // Same quantisation, gravity order, shield, cover and unit ordering as
+    // battle_flight. None means an unobstructed but unfinished look-ahead.
+    fn sweep(
+        self,
+        r: &BlastRange,
+        allied: bool,
+        bodies: &[(usize, Bounds)],
+        ticks: u32,
+    ) -> Option<Lane> {
+        let Self {
+            mut pos,
+            mut velocity,
+            gravity,
+            mut left,
+        } = self;
+        let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
+        let protected = |i: usize| r.units[i].status.alive && r.allied(i) == allied;
+        for _ in 0..ticks {
             velocity[1] = velocity[1].sub(Fx::from_int(gravity).mul(dt));
             let delta = velocity.map(|v| v.mul(dt));
             let steps = (delta
@@ -197,22 +235,22 @@ impl<'a> Gun<'a> {
                     std::array::from_fn(|k| pos[k].add(delta[k].mul(Fx::from_ratio(i, steps))));
                 let cell = q.map(Fx::to_int_trunc);
                 if !r.shields.is_empty() && r.dome_crossed_for(prev, cell, Some(allied)).is_some() {
-                    return Lane::Clear; // attacking a hostile shield is useful
+                    return Some(Lane::Clear); // attacking a hostile shield is useful
                 }
                 if material(&r.world, cell) != 0 {
-                    return Lane::Cover;
+                    return Some(Lane::Cover);
                 }
-                for &(j, (lo, hi)) in &bodies {
+                for &(j, (lo, hi)) in bodies {
                     if (0..3).all(|k| cell[k] >= lo[k] && cell[k] <= hi[k])
                         && r.units[j].solid(cell)
                     {
-                        return if protected(j) {
+                        return Some(if protected(j) {
                             Lane::Friendly
                         } else if !r.units[j].status.alive {
                             Lane::Cover
                         } else {
                             Lane::Clear
-                        };
+                        });
                     }
                 }
                 prev = cell;
@@ -223,17 +261,91 @@ impl<'a> Gun<'a> {
             if left <= Fx::ZERO
                 || !super::super::in_flight_bounds(pos, r.size, velocity[1], gravity)
             {
-                return Lane::Clear;
+                return Some(Lane::Clear);
             }
         }
-        // With very slow custom ammunition, do not turn an unfinished
-        // safety check into permission to fire through an allied structure.
-        if risk {
-            Lane::Friendly
-        } else {
-            Lane::Cover
+        None
+    }
+}
+
+// An explicit player Attack, Ground and Pilot must stay fully physical.
+// A moving vehicle fires on its automatically acquired target. Rules AI
+// may also maintain an Attack designation for either controlled side.
+pub(super) fn guard_mobile(
+    kind: RangeUnitKind,
+    weapon: Weapon,
+    order: Order,
+    autonomous: bool,
+    allied: bool,
+) -> bool {
+    !kind.emplacement()
+        && matches!(
+            weapon,
+            Weapon::Kinetic
+                | Weapon::Energy
+                | Weapon::MachineGun
+                | Weapon::Annihilation
+                | Weapon::Blast
+        )
+        && match order {
+            Order::Auto | Order::Move => true,
+            Order::Attack(_) => autonomous || !allied,
+            _ => false,
+        }
+}
+
+const EXIT_TICKS: u32 = 2;
+
+// The physical launch has already resolved muzzle offsets, spread, lead,
+// barrel elevation and the current salvo serial, without spending a round.
+// Use one bounded candidate list for the pair. A far-away ally is not a
+// reason to freeze a moving gun for the whole duration of an artillery arc.
+pub(super) fn obstructed(r: &BlastRange, rounds: &[Round], gravity: i32) -> bool {
+    let Some(first) = rounds.first() else {
+        return false;
+    };
+    debug_assert!(rounds.len() <= 2);
+    let allied = r.allied(first.owner);
+    let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
+    let mut lo = first.pos.map(Fx::to_int_trunc);
+    let mut hi = lo;
+    for shot in rounds {
+        let mut pos = shot.pos;
+        let mut velocity = shot.velocity;
+        for step in 0..=EXIT_TICKS {
+            if step != 0 {
+                velocity[1] = velocity[1].sub(Fx::from_int(gravity).mul(dt));
+                pos = std::array::from_fn(|k| pos[k].add(velocity[k].mul(dt)));
+            }
+            let at = pos.map(Fx::to_int_trunc);
+            for k in 0..3 {
+                lo[k] = lo[k].min(at[k]);
+                hi[k] = hi[k].max(at[k]);
+            }
         }
     }
+    let mut bodies = Vec::new();
+    let mut risk = false;
+    for (id, unit) in r.units.iter().enumerate() {
+        if id == first.owner {
+            continue;
+        }
+        let bounds = unit.bounds();
+        if (0..3).all(|k| lo[k] <= bounds.1[k] && hi[k] >= bounds.0[k]) {
+            risk |= unit.status.alive && r.allied(id) == allied;
+            bodies.push((id, bounds));
+        }
+    }
+    risk && rounds.iter().any(|round| {
+        Flight {
+            pos: round.pos,
+            velocity: round.velocity,
+            gravity,
+            left: round.distance,
+        }
+        .sweep(r, allied, &bodies, EXIT_TICKS)
+            == Some(Lane::Friendly)
+    })
 }
 
 // Check the former fallback first. Only a real change of lock should reset
