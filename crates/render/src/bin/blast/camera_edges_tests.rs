@@ -52,6 +52,34 @@ fn ridge_clearance_survives_a_reverse_orbit_at_play_zoom() {
 }
 
 #[test]
+fn oblique_pan_clears_the_western_corner_at_tactical_zoom() {
+    let survey = world_quality::built_in();
+    let eye = Vec3::new(477., 949., 1932.);
+    let tr = Transform::from_translation(eye).looking_at(Vec3::new(120., 260., 3258.), Vec3::Y);
+    let height = 1577.;
+    for aspect in [16. / 9., 2., 2.4] {
+        let mut p = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: height },
+            far: 30000.,
+            ..OrthographicProjection::default_3d()
+        });
+        survey_clip(&tr, &mut p, Some(survey), 10000, aspect);
+        let Projection::Orthographic(ortho) = p else { unreachable!() };
+        let mut tested = 0;
+        for i in 0..=64 {
+            let screen_x = (i as f32 / 64. - 0.5) * height * aspect;
+            let at = tr.transform_point(Vec3::new(screen_x, -0.5 * height, -ortho.near));
+            if let Some((y, _)) = survey.exterior_surface(at.x, at.z) {
+                assert!(at.y - y > 15., "aspect {aspect} at {at:?}, ground {y}");
+                tested += 1;
+            }
+        }
+        assert!(tested > 8);
+        assert!(ortho.near > -height, "a far peak entered at {aspect}");
+    }
+}
+
+#[test]
 fn section_pass_preserves_framing_clearance_at_the_western_headwall() {
     // The 280 m forest view after the capture camera clears its aim plane.
     // The near bottom corner still intersects rock unless survey_clip runs

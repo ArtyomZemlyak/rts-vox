@@ -185,6 +185,10 @@ struct Frustum {
     down: f32,
     width: f32,
     half: f32,
+    // The tactical camera may already intersect the foothill next to
+    // its lower edge, even while distant summits should stay behind it.
+    local: f32,
+    distant: f32,
 }
 
 impl Frustum {
@@ -211,7 +215,14 @@ impl Frustum {
         let roof = (y + self.half * self.level) / self.down;
         let rear = (h + r + self.half * self.down) / self.level;
         let upper = roof.min(rear).min((h + r) * self.level + y * self.down);
-        best.max((1. + upper) * smooth(1. - gap / 132.))
+        // The near plane occupies [-half*down, half*down] along the
+        // ground. Keep a second downhill half-width to get out of the
+        // adjacent face. Fade only beyond that reach, so a remote ridge
+        // cannot pull the plane back through the selected unit. The rear
+        // bound decreases for enclosing blocks, as do side and below.
+        let rear_gap = h - r - 2. * self.half * self.down;
+        let local = self.local * smooth(1. - rear_gap / 132.);
+        best.max((1. + upper) * smooth(1. - gap / 132.) * local.max(self.distant))
     }
 }
 
@@ -240,7 +251,8 @@ impl GroundSurvey {
         }
         let down = back[1];
         let clearance = clearance_blend(down, 2. * half_height, self.size[0].max(self.size[1]));
-        if clearance <= 0. {
+        let local = smooth((down - 0.16) / 0.14);
+        if local <= 0. {
             return Some(1.);
         }
         let level = back[0].hypot(back[2]);
@@ -254,6 +266,8 @@ impl GroundSurvey {
             down,
             width: half_width,
             half: half_height,
+            local,
+            distant: clearance,
         };
         let mut best = 0_f32;
         let mut first = 0;
@@ -265,7 +279,7 @@ impl GroundSurvey {
             }
             first = end;
         }
-        Some(1. - clearance * best)
+        Some(1. - best)
     }
 }
 
@@ -282,6 +296,8 @@ mod tests {
             down: 0.6,
             width: 150.,
             half: 100.,
+            local: 1.,
+            distant: 1.,
         };
         let cliff = Column {
             x: 0.,
@@ -308,6 +324,28 @@ mod tests {
         );
         let outside = v.extension(Column { x: 236., ..cliff }, 0.);
         assert!((outside - 200.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn low_orbit_clears_the_near_bank_without_revealing_an_opposite_peak() {
+        let v = Frustum {
+            eye: [0., 949., 0.],
+            axis: [0., 1.],
+            level: 2. / 5_f32.sqrt(),
+            down: 1. / 5_f32.sqrt(),
+            width: 1402.,
+            half: 788.5,
+            local: 1.,
+            distant: 0.,
+        };
+        let edge = Column::bounds([1340., 470.], [1400., 500.], 519., 0.);
+        let peak = Column::bounds([-200., 3200.], [0., 3600.], 7200., 0.);
+        let bank = v.extension(edge, 0.);
+        assert!(bank > 240.);
+        assert_eq!(v.extension(peak, bank), bank);
+        assert!(v.extension(Column::envelope([edge, peak].into_iter()), 0.) >= bank);
+        let strategic = Frustum { distant: 1., ..v };
+        assert!(strategic.extension(peak, bank) > 4000.);
     }
 
     #[test]
@@ -339,6 +377,8 @@ mod tests {
             down: 0.6,
             width: 1880.,
             half: 1010.,
+            local: 1.,
+            distant: 1.,
         };
         let mut tiles = Vec::new();
         for j in -5..5 {
