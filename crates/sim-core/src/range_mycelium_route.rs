@@ -5,6 +5,19 @@ use super::*;
 
 pub(super) const MAX_VISITED: usize = 16384;
 
+// A new collecting strand can deposit at most 16 m of tissue per second.
+// A route is extended once per tick. Charge the true 3-D edge length,
+// rounded up to millimetres. Neither the A* metric nor cargo speed changes.
+const FRONT_MM: u32 = 16_000 / modding::clock::HZ;
+
+fn edge_mm(a: Cell, b: Cell) -> u32 {
+    match (a[0] != b[0]) as u8 + (a[1] != b[1]) as u8 + (a[2] != b[2]) as u8 {
+        1 => 100,
+        2 => 142,
+        _ => 174,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Mark {
     pub cost: u32,
@@ -241,17 +254,30 @@ impl Route {
         budget: &mut u32,
         slots: &mut Vacancies,
     ) -> bool {
+        let paced = net.field.is_some() && !self.rescue;
+        let mut remaining = FRONT_MM;
         while *budget > 0 && (net.nodes.len() < net.cfg.max_nodes as usize || slots.available()) {
-            let Some(p) = self.path.pop_front() else {
+            let Some(&p) = self.path.front() else {
                 break;
             };
-            *budget -= 1;
             let at = net.nodes[self.tip as usize].at;
+            let previous = net.index.get(&p).copied();
+            let live = previous.filter(|&i| net.nodes[i as usize].live);
+            if paced && live.is_none() {
+                let length = edge_mm(at, p);
+                if length > remaining {
+                    // Keep the validated path in its saved queue. Return
+                    // unused work to advance() and ultimately explore().
+                    break;
+                }
+                remaining -= length;
+            }
+            self.path.pop_front();
+            *budget -= 1;
             if !adjacent(at, p) || !w.supported(p) || !w.clear(at, p) {
                 return false;
             }
-            let previous = net.index.get(&p).copied();
-            if let Some(id) = previous.filter(|&i| net.nodes[i as usize].live) {
+            if let Some(id) = live {
                 // Rejoin a severed component or share another tip's new path.
                 if !net.nodes[self.tip as usize].links.contains(&id) {
                     for (a, b) in [(self.tip, id), (id, self.tip)] {

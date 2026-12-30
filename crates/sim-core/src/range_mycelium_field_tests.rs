@@ -1043,3 +1043,111 @@ fn mycelium_pockets_small_budget_is_conservative_and_large_scan_is_charged() {
         (0, 0)
     );
 }
+
+#[test]
+fn mycelium_rate_saved_route_paces_a_real_approach_and_returns_unused_steps() {
+    let goal = [226, 3, 128];
+    let w = world(&[goal]);
+    let mut n = network();
+    n.cfg.growth_budget = 72;
+    n.cfg.search_budget = 1536;
+    let mut replay: Option<Network> = None;
+    let limit = 16_000 / modding::clock::HZ / 100;
+    let mut walked = 0u32;
+    // The host already knows the goal. Test route work apart from the
+    // explorers, which could themselves reach or cross the same line.
+    let sites = Sites::new(ROOT, &[goal]);
+    while walked < 97 {
+        let requested = (97 - walked).min(limit);
+        let step = |net: &mut Network| {
+            let ground = Surface::new(&w, None, net);
+            let mut slots = Vacancies::for_pass(net);
+            let (search, growth) =
+                net.advance(ground, &[goal], &sites, &mut slots, 1536, 36);
+            assert!(search <= 1536);
+            assert_eq!(growth, requested);
+            // Reproduce the end-of-pass publication required by the codec.
+            net.restore_tips();
+            for route in &net.routes {
+                net.nodes[route.tip as usize].front = true;
+            }
+        };
+        step(&mut n);
+        if let Some(mut other) = replay.take() {
+            step(&mut other);
+            assert_eq!(n, other);
+        }
+        walked += requested;
+        assert_eq!(n.nodes.len(), walked as usize + 1);
+        assert_eq!(n.nodes.last().unwrap().at, [128 + walked as i32, 4, 128]);
+        if walked == limit {
+            assert_eq!(n.routes[0].path.len(), (97 - limit) as usize);
+            replay = Some(restore(&n));
+        }
+    }
+    assert!(n.routes.is_empty());
+    assert!(n.collector(goal).is_some());
+
+    // In a whole pass, the other expanding tips are still entitled to
+    // the steps not consumed by that approach.
+    let mut branch = network();
+    branch.cfg.growth_budget = 20;
+    branch.grow_known(&w, None, &[goal], &[]);
+    assert!(branch.nodes.len() <= 21);
+    assert!(branch.nodes.len() > 11 + limit as usize);
+    let mut twin = restore(&branch);
+    branch.grow_known(&w, None, &[goal], &[]);
+    twin.grow_known(&w, None, &[goal], &[]);
+    assert_eq!(branch, twin);
+}
+
+#[test]
+fn mycelium_rate_diagonal_cost_and_an_already_live_prefix() {
+    let goal = [207, 3, 208];
+    let w = world(&[goal]);
+    let mut n = network();
+    let sites = Sites::new(ROOT, &[goal]);
+    let ground = Surface::new(&w, None, &n);
+    let mut slots = Vacancies::for_pass(&n);
+    let steps = 16_000 / modding::clock::HZ / 142;
+    let (_, paid) = n.advance(ground, &[goal], &sites, &mut slots, 384, 24);
+    assert_eq!(paid, steps);
+    assert_eq!(n.nodes.len(), steps as usize + 1);
+    assert_eq!(n.routes[0].path.len(), (79 - steps) as usize);
+    // A different strand reached the next two cells during this pass.
+    for k in 0..2 {
+        let next = n.routes[0].path[k];
+        n.append(ground, next, n.nodes.len() as Id);
+    }
+    let old = n.nodes.len();
+    let (_, paid) = n.advance(ground, &[goal], &sites, &mut slots, 384, 24);
+    assert_eq!(paid, 2 + steps);
+    assert_eq!(n.nodes.len(), old + steps as usize);
+}
+
+#[test]
+fn mycelium_rate_bypasses_rescue_and_surveyed_networks() {
+    let goal = [167, 3, 128];
+    let w = world(&[goal]);
+    let mut legacy = Network::new(ROOT, network().config()).unwrap();
+    let mut slots = Vacancies::for_pass(&legacy);
+    let sites = Sites::new(ROOT, &[goal]);
+    let ground = Surface::new(&w, None, &legacy);
+    let (_, growth) = legacy.advance(ground, &[goal], &sites, &mut slots, 384, 24);
+    assert_eq!(growth, 24);
+    let mut n = network();
+    let ground = Surface::new(&w, None, &n);
+    for i in 1..=25 {
+        n.append(ground, [128 + i, 4, 128], i as Id);
+    }
+    n.packets.push_back(Packet { id: 25, material: 17, amount: 420 });
+    for i in 1..=24 {
+        assert!(n.cut([128 + i, 4, 128]));
+    }
+    assert!(!n.nodes[25].connected);
+    let mut slots = Vacancies::for_pass(&n);
+    let (_, growth) = n.advance(ground, &[], &Sites::new(ROOT, &[]), &mut slots, 384, 30);
+    assert!(growth > 8);
+    assert!(n.nodes[25].connected);
+    assert_eq!(n.cargo().map(|p| p.2).sum::<u64>(), 420);
+}
