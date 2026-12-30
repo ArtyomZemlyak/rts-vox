@@ -33,6 +33,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --guide SET CLEAR         issue a real Base marker in that sector, then cancel with Hold
                             requires --sector and start <= SET < checkpoint < CLEAR < stop
   --allow-long              required above ten seconds of simulated time
+  --root-audit              trace root support, impacts, supply and HQ on the colony side
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
 Ore percentages use confirmed ore only. Active hubs worked within the last 8 ticks.
@@ -61,6 +62,7 @@ struct Run {
     sector: Option<[i32; 2]>,
     guide: Option<(u32, u32)>,
     out: Option<PathBuf>,
+    root_audit: bool,
     require_end: bool,
     expected: Option<u64>,
 }
@@ -94,6 +96,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut guide = None;
     let mut out = None;
     let mut expected = None;
+    let mut root_audit = false;
     let mut require_end = false;
     let mut allow_long = false;
     let number = |s: &str| s.parse::<u32>().map_err(|_| format!("invalid tick {s}"));
@@ -138,6 +141,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
             }
             "--guide" if guide.is_none() => guide = Some((number(&value()?)?, number(&value()?)?)),
             "--out" => out = Some(PathBuf::from(value()?)),
+            "--root-audit" => root_audit = true,
             "--require-end" => require_end = true,
             "--allow-long" => allow_long = true,
             "--expect-hash" => {
@@ -217,6 +221,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         sector,
         guide,
         out,
+        root_audit,
         require_end,
         expected,
     })
@@ -438,6 +443,8 @@ fn report(r: &BlastRange) {
 
 #[path = "mycelium/helm.rs"]
 mod helm;
+#[path = "mycelium/recovery.rs"]
+mod recovery;
 #[path = "mycelium/suppression.rs"]
 mod suppression;
 
@@ -480,6 +487,13 @@ fn run(opt: Run) -> Result<(), String> {
         return Err("deployed faction mismatch".into());
     }
     let seed = map.colony;
+    let mut audit = if opt.root_audit {
+        Some(recovery::Audit::new(
+            seed.ok_or("--root-audit needs a colony")?.allied,
+        ))
+    } else {
+        None
+    };
     let size = map.size;
     let mut r = BlastRange::with_layout(fixture::config(), map)?;
     serial(&mut r)?;
@@ -518,6 +532,9 @@ fn run(opt: Run) -> Result<(), String> {
         let progress = mark || (t >= opt.start && (t - opt.start) % opt.every == 0);
         if progress {
             report(&r);
+        }
+        if let Some(trace) = &mut audit {
+            trace.observe(&r, progress)?;
         }
         if let Some(s) = &sector {
             s.verify(&r)?;
@@ -594,6 +611,9 @@ fn run(opt: Run) -> Result<(), String> {
     }
     if let Some(policy) = &raid {
         policy.report()?;
+    }
+    if let Some(trace) = &audit {
+        trace.summary();
     }
     let end = r.tick;
     let hash = r.state_hash();
@@ -834,6 +854,12 @@ mod tests {
             assert_eq!(run.expected, Some(0xabc));
             assert!(run.require_end);
         }
+    }
+
+    #[test]
+    fn root_audit_is_opt_in() {
+        assert!(!parse(&["--stop", "10"]).unwrap().root_audit);
+        assert!(parse(&["--stop", "10", "--root-audit"]).unwrap().root_audit);
     }
 
     #[test]
