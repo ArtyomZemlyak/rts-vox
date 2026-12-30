@@ -873,6 +873,12 @@ pub(super) struct Plant {
     wind_tick: i32,
 }
 
+impl Plant {
+    pub(super) fn needle_lod(&self) -> Option<usize> {
+        self.pine.then_some(self.lod)
+    }
+}
+
 // Keep wind, branch selection and detail budgets on the original dimensions.
 fn pine_crown_scale(base: Vec3, lod: usize, gain: f32) -> Vec3 {
     let xz = pine_lod_xz_boost(lod) * gain;
@@ -1833,7 +1839,7 @@ fn spawn_with_segments(
         }
         if bark.is_some() {
             entity.insert(bevy::mesh::MeshTag(CROWN_TAG));
-            if reflectors::collect_trees() {
+            if reflectors::tag_trees() {
                 entity.insert(if is_pine {
                     reflectors::TreePart::Needles
                 } else {
@@ -1841,7 +1847,7 @@ fn spawn_with_segments(
                 });
             }
         } else if matches!(i.kind.as_str(), "pine_stump" | "pine_trunk")
-            && reflectors::collect_trees()
+            && reflectors::tag_trees()
         {
             // The short standalone trunk is the fallback stump in smaller kits.
             entity.insert(reflectors::TreePart::Stump);
@@ -1924,7 +1930,7 @@ fn spawn_with_segments(
                         wind_tick: i32::MIN,
                     },
                 ));
-                if reflectors::collect_trees() {
+                if reflectors::tag_trees() {
                     // Keep the role when a cut removes Plant and starts FallingPine.
                     trunk_entity.insert(reflectors::TreePart::Timber);
                 }
@@ -1950,7 +1956,7 @@ fn spawn_with_segments(
                 rigid: is_boulder,
                 wind_tick: i32::MIN,
             });
-            PLANT_SPAWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            refresh_plant_budget();
         }
     }
 }
@@ -4491,7 +4497,13 @@ fn choose_pine_detail(pixels: f32, previous: usize, cut: bool) -> usize {
     else { 2 }
 }
 
-static PLANT_SPAWN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static PLANT_BUDGET_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// Card handovers can change the number of active crowns while the camera,
+// total entity count, world revision and simulation clock all stay fixed.
+pub(super) fn refresh_plant_budget() {
+    PLANT_BUDGET_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 
 #[derive(Default)]
 pub(super) struct PlantAnimCache {
@@ -4614,7 +4626,7 @@ pub(super) fn animate(
         is_persp,
         survey,
         gas.prop_revision,
-        PLANT_SPAWN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+        PLANT_BUDGET_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
         batch.pine_tris,
         plants_len,
     );
@@ -4629,7 +4641,7 @@ pub(super) fn animate(
     if lod_unchanged {
         anim_cache.last_wind_tick = Some(wind_tick);
         for (_, mut plant, mut pose, _, _, visibility) in &mut plants {
-            if plant.rigid || (!plant.pine && !plant.trunk && *visibility == Visibility::Hidden) {
+            if plant.rigid || *visibility == Visibility::Hidden {
                 continue;
             }
             let pixels = pixels_at(pose.translation, plant.base_scale.x);
@@ -4656,8 +4668,9 @@ pub(super) fn animate(
     let mut bucket_near = 0usize;
     let mut bucket_mid = 0usize;
     let mut pine_count = 0usize;
-    for (_, plant, pose, _, _, _) in &plants {
-        if !plant.pine {
+    for (_, plant, pose, _, _, visibility) in &plants {
+        // A hidden pair is held warm behind a card. Charge exactly one owner.
+        if !plant.pine || *visibility == Visibility::Hidden {
             continue;
         }
         let px = pixels_at(pose.translation, plant.base_scale.x);
@@ -4691,6 +4704,10 @@ pub(super) fn animate(
     let mut stem_changes = Vec::new();
 
     for (entity, mut plant, mut pose, mut mesh, mat_opt, mut visibility) in &mut plants {
+        // Small props below still need their own visibility hysteresis.
+        if (plant.pine || plant.trunk) && *visibility == Visibility::Hidden {
+            continue;
+        }
         let pixels = pixels_at(pose.translation, plant.base_scale.x);
 
         if plant.pine {
@@ -6665,6 +6682,63 @@ mod tests {
                 assert_eq!(at(hi).0, mid - 1);
                 assert_eq!(at(stop), before);
             }
+        }
+    }
+
+    #[test]
+    fn canopy_handoff_releases_detail_and_wind_even_on_the_same_camera() {
+        let mut app = App::new();
+        app.insert_resource(GasInput::default());
+        let mut batch = Batch::default();
+        batch.scattered_forest = true;
+        // Exactly one near fits. Two visible owners must share the mid tier.
+        batch.pine_tris = [700_000, 290_000, 150_000];
+        app.insert_resource(batch).add_systems(Update, animate);
+        app.world_mut().spawn((
+            GasCamera, Transform::IDENTITY,
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: 108. },
+                ..OrthographicProjection::default_3d()
+            }),
+        ));
+        let mut spawn = |x: f32, trunk: bool| {
+            app.world_mut().spawn((
+                Mesh3d::default(), Transform::from_xyz(x, 0., 0.), Visibility::Inherited,
+                Plant {
+                    pine: !trunk, trunk, lod: 2, rigid: false, stem: None, fixed_form: None,
+                    rest: Quat::from_rotation_y(1.), wind_tick: i32::MIN,
+                    base_scale: Vec3::new(12., 28., 12.), crown_gain: 1.,
+                },
+            )).id()
+        };
+        let active = spawn(1., false);
+        let held = spawn(11., false);
+        let trunk = spawn(11., true);
+        app.update();
+        let level = |app: &App, id| app.world().get::<Plant>(id).unwrap().lod;
+        assert_eq!(level(&app, active), 1);
+        assert_eq!(level(&app, held), 1);
+        for e in [held, trunk] {
+            *app.world_mut().get_mut::<Visibility>(e).unwrap() = Visibility::Hidden;
+            app.world_mut().get_mut::<Transform>(e).unwrap().rotation = Quat::IDENTITY;
+            app.world_mut().get_mut::<Plant>(e).unwrap().wind_tick = i32::MIN;
+        }
+        refresh_plant_budget();
+        app.update();
+        assert_eq!(level(&app, active), 0);
+        assert_eq!(level(&app, held), 1);
+        app.world_mut().resource_mut::<GasInput>().params.world_quality.y = 2.;
+        app.update();
+        for e in [held, trunk] {
+            assert_eq!(app.world().get::<Plant>(e).unwrap().wind_tick, i32::MIN);
+            assert_eq!(app.world().get::<Transform>(e).unwrap().rotation, Quat::IDENTITY);
+            *app.world_mut().get_mut::<Visibility>(e).unwrap() = Visibility::Inherited;
+        }
+        refresh_plant_budget();
+        app.update();
+        assert_eq!(level(&app, active), 1);
+        for e in [held, trunk] {
+            assert_ne!(app.world().get::<Transform>(e).unwrap().rotation, Quat::IDENTITY);
         }
     }
 

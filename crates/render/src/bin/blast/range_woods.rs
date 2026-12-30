@@ -838,6 +838,7 @@ pub(super) fn publish(
     }
     let full_damage_scan = (damaged || paused_edit) && (missed || dirty.is_empty());
     let full_sweep = !woods.built_initial || full_damage_scan;
+    let mut owner_changed = false;
     let near = (changed || full_sweep).then(|| {
         if !bindings_active {
             return HashSet::new();
@@ -856,12 +857,16 @@ pub(super) fn publish(
                 if let Ok(mut visibility) = plant_visibility.get_mut(entity) {
                     if *visibility != next {
                         *visibility = next;
+                        owner_changed = true;
                     }
                 }
             }
             (!card).then_some(key)
         }).collect()
     });
+    if owner_changed {
+        world_bindings::refresh_plant_budget();
+    }
     woods.canopy_steps = steps;
     let mut budget = if bindings_active && steps < streaming::CANOPY_STEPS {
         batch.elevated_budget()
@@ -943,20 +948,19 @@ pub(super) fn publish(
             commands.entity(old).despawn();
         }
         if !geo.indices.is_empty() {
+            let proof = reflectors::forest_proof::CrownSet::capture(&geo.positions, false);
             let mut cards = crown_page(geo);
             if render::gas::water_rays::requested() {
                 cards.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
             }
-            t.entity = Some(
-                commands
-                    .spawn((
-                        CrownPage,
-                        Mesh3d(meshes.add(cards)),
-                        MeshMaterial3d(canopy.clone()),
-                        Transform::IDENTITY,
-                    ))
-                    .id(),
-            );
+            let mut entity = commands.spawn((
+                CrownPage,
+                Mesh3d(meshes.add(cards)),
+                MeshMaterial3d(canopy.clone()),
+                Transform::IDENTITY,
+            ));
+            if let Some(proof) = proof { entity.insert(proof); }
+            t.entity = Some(entity.id());
         }
     }
 }
@@ -1216,6 +1220,8 @@ mod tests {
                     let mut geo = grass::TileGeometry::default();
                     t.emit(&mut geo, scattered, false);
                     assert_eq!(geo.triangle_count(), 10);
+                    let measured = reflectors::forest_proof::CrownSet::measure(&geo.positions, false);
+                    assert_eq!(measured.unwrap().len(), 1);
                     for j in [0, 4, 8] {
                         let a = Vec3::from_array(geo.positions[j]);
                         let b = Vec3::from_array(geo.positions[j + 1]);

@@ -2375,6 +2375,7 @@ fn main() {
                 .after(bevy::asset::AssetEventSystems),
         );
     }
+    reflectors::forest_proof::install(&mut app);
     mycelium::install(&mut app);
     symbiosis::install(&mut app);
     boot.observe(&mut app);

@@ -35,6 +35,11 @@ pub(super) fn collect_trees() -> bool {
     rays::requested()
 }
 
+// Proof-only raster runs need roles but never need CPU ray buffers.
+pub(super) fn tag_trees() -> bool {
+    collect_trees() || forest_proof::enabled()
+}
+
 fn water_wood(part: Option<&TreePart>) -> bool {
     matches!(part, Some(TreePart::Timber | TreePart::Stump))
 }
@@ -104,7 +109,7 @@ impl Patch {
 #[path = "reflectors/paint.rs"]
 mod paint;
 #[path = "reflectors/forest_proof.rs"]
-mod forest_proof;
+pub(super) mod forest_proof;
 
 type ShapeKey = (AssetId<Mesh>, paint::Recipe);
 
@@ -414,6 +419,7 @@ pub(super) fn publish(
                 Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
                 Option<&MeshMaterial3d<super::mycelium::tissue::Living>>,
                 Option<&Plan>,
+                Option<&forest_proof::CrownSet>,
             ),
             Option<&Secondary>,
             Has<super::fragments::Surface>,
@@ -494,7 +500,7 @@ pub(super) fn publish(
         rock,
         structure,
         (tag, tree),
-        (page, tissue, plan),
+        (page, tissue, plan, trees),
         secondary,
         fragment,
     ) in &query
@@ -562,7 +568,8 @@ pub(super) fn publish(
             tint,
         );
         if let Some(frame) = &mut proof {
-            frame.candidate(candidate.2, tree, page.is_some(), secondary.copied(), eye, centre, radius);
+            frame.candidate(candidate.2, tree, page.is_some(), secondary.copied(), eye, centre, radius,
+                trees.map_or(0, forest_proof::CrownSet::len));
         }
         if let Some(&priority) = secondary.filter(|_| witness.is_none() && !fragment) {
             let mut candidate = candidate;

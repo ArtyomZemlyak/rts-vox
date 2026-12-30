@@ -280,11 +280,17 @@ impl Patches {
                 if let Some(light) = &self.light {
                     crown::illuminate(light, &mut geometry);
                 }
+                let proof = if layer == Layer::Trees {
+                    reflectors::forest_proof::CrownSet::capture(&geometry.positions, true)
+                } else {
+                    None
+                };
                 let mut entity = commands.spawn((
                     Mesh3d(meshes.add(fringe_mesh(geometry, retain))),
                     MeshMaterial3d(material.clone()),
                     Transform::IDENTITY,
                 ));
+                if let Some(proof) = proof { entity.insert(proof); }
                 if retain {
                     entity.insert(reflectors::Secondary::Fringe);
                 }
