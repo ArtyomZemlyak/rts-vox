@@ -86,9 +86,11 @@ impl Tissue {
         };
         Self {
             dry: add(0.68, 0.125, 0.37, LinearRgba::BLACK),
-            fibre: add(0.54, 0.21, 0.43, LinearRgba::BLACK),
-            cuticle: add(0.31, 0.27, 0.48, LinearRgba::rgb(0.09, 0.036, 0.005)),
-            nectar: add(0.24, 0.13, 0.51, LinearRgba::rgb(1.7, 0.53, 0.055)),
+            fibre: add(0.48, 0.10, 0.43, LinearRgba::BLACK),
+            cuticle: add(0.39, 0.17, 0.44, LinearRgba::rgb(0.115, 0.073, 0.004)),
+            // Sap remains inside the lit tissue. A tiny moving load should
+            // retain its material colour instead of blooming into a spark.
+            nectar: add(0.38, 0.12, 0.45, LinearRgba::rgb(0.31, 0.154, 0.014)),
         }
     }
 
@@ -134,7 +136,7 @@ impl Colony {
         self.tissue.clear(materials);
     }
 
-    fn snapshot(&mut self, view: &ColonyView, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+    fn snapshot(&mut self, view: &ColonyView, world: &voxel::World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         let rooted = view.nodes.first().is_some_and(|n| n.live && n.at == view.root);
         if rooted && self.fruit.live.is_none() {
             let (dry, wet) = form::fruit(veins::pos(view.root));
@@ -159,7 +161,10 @@ impl Colony {
 
         let key = veins::active_signature(view);
         if self.active.key != Some(key) {
-            let (wet, light) = veins::active(view);
+            let (wet, light) = veins::active(view, |[x, y, z]| {
+                use sim_core::blast::material;
+                material(world, [x, y-1, z]) != 0 && material(world, [x, y, z]) == 0
+            });
             self.contacts.publish(wet, &self.tissue.cuticle, Some(Secondary::Contact), commands, meshes);
             self.active.publish(light, &self.tissue.nectar, None, commands, meshes);
             self.active.key = Some(key);
@@ -195,7 +200,7 @@ fn sync(
     let fraction = if scene.paused { 1. } else { scene.visual_fraction() };
     let colony = state.0.get_or_insert_with(|| Colony::new(scene.generation, view.root, &mut materials));
     if colony.tick != Some(view.tick) {
-        colony.snapshot(view, &mut commands, &mut meshes);
+        colony.snapshot(view, &scene.sim.world, &mut commands, &mut meshes);
     }
     if colony.fraction != fraction {
         colony.stream.display(view.tick, fraction, &mut commands, &mut meshes, &colony.tissue);

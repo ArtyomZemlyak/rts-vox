@@ -113,10 +113,10 @@ impl Skin {
         // vertical component, proportion of the living colour)
         const HALF: [(f32, f32, f32, f32, f32); 7] = [
             (0.,    0.68,  0.,  1.,   1.),
-            (0.43,  0.59,  0.4, 0.92, 0.96),
-            (0.77,  0.26,  0.8, 0.6,  0.77),
-            (0.96, -0.11,  0.6, 0.8,  0.34),
-            (1.43, -0.29,  0.5, 0.86, 0.07),
+            (0.50,  0.59,  0.35, 0.94, 1.),
+            (0.81,  0.34,  0.76, 0.65, 0.94),
+            (1.03, -0.05,  0.66, 0.75, 0.64),
+            (1.39, -0.29,  0.55, 0.84, 0.21),
             (1.50, -0.46,  1., -0.15, 0.),
             (0.,   -0.65,  0., -1.,   0.),
         ];
@@ -140,6 +140,60 @@ impl Skin {
             self.quad(base+j, base+k, end+k, end+j);
             if let Some(i) = start_cap { self.indices.extend_from_slice(&[i, base+k, base+j]); }
             if let Some(i) = end_cap { self.indices.extend_from_slice(&[i, end+j, end+k]); }
+        }
+    }
+
+    /// Closed, fluted fold of the leading membrane. One continuous surface
+    /// carries the ribs, the scalloped margin and its rolled underside.
+    /// Forward and lateral lie in the support plane. No floating tip beads.
+    pub(super) fn margin(&mut self, p: Vec3, forward: Vec3, spread: f32, angle: f32, wave: f32) {
+        const N: usize = 30;
+        // Radial station, height above the strand centre, rib height, colour.
+        const SECTION: [(f32, f32, f32, Vec3); 5] = [
+            (0.32,  0.43, 0.065, GOLD),
+            (0.66,  0.31, 0.128, Vec3::new(1., 0.73, 0.046)),
+            (0.91,  0.21, 0.092, Vec3::new(1., 0.94, 0.28)),
+            (1.00,  0.03, 0.049, Vec3::new(1., 0.78, 0.07)),
+            (0.91, -0.15, 0.023, HONEY),
+        ];
+        let side = forward.cross(Vec3::Y);
+        let base = self.xyz.len() as u32;
+        let top = p + Vec3::Y*0.51;
+        let bottom = p - Vec3::Y*0.21;
+        for j in 0..N {
+            let a = TAU*j as f32/N as f32;
+            let (s, c) = a.sin_cos();
+            let radial = forward*c + side*s;
+            let fold = (6.*a + angle + 0.74*(3.*a-angle).sin()).cos();
+            let rib = (12.*a + 2.*angle + 1.48*(3.*a-angle).sin()).cos();
+            let curl = (wave + 2.*a).sin();
+            let width = 1.04 + 0.62*c + 0.63*s.abs();
+            let scallop = 0.115*fold + 0.037*rib + 0.061*curl + 0.072*(3.*a+angle).sin();
+            for (r, y, depth, tint) in SECTION {
+                let reach = (width*(1.+r*scallop)).min(2.06)*spread;
+                let lift = y + depth*(0.69*fold + 0.31*rib + 0.31*curl);
+                let tint = tint*(0.89 + 0.085*fold + 0.025*rib);
+                self.vertex(p+radial*(r*reach)+Vec3::Y*lift, Vec3::Y, tint);
+            }
+        }
+        let crown = self.vertex(top, Vec3::Y, LIGHT);
+        let foot = self.vertex(bottom, Vec3::NEG_Y, BARK);
+        let row = SECTION.len() as u32;
+        for j in 0..N as u32 {
+            let i = base+j*row;
+            let prev = base+(j+N as u32-1)%N as u32*row;
+            let next = base+(j+1)%N as u32*row;
+            self.indices.extend_from_slice(&[crown, next, i, foot, i+row-1, next+row-1]);
+            for k in 0..row {
+                let at = |id: u32| Vec3::from(self.xyz[id as usize]);
+                let along = at(next+k)-at(prev+k);
+                let inner = if k == 0 { top } else { at(i+k-1) };
+                let outer = if k+1 == row { bottom } else { at(i+k+1) };
+                self.normals[(i+k) as usize] = along.cross(outer-inner).normalize().to_array();
+                if k+1 < row {
+                    self.quad(i+k, next+k, next+k+1, i+k+1);
+                }
+            }
         }
     }
 
@@ -296,6 +350,25 @@ mod tests {
             assert!((Vec3::from(normal).length_squared()-1.).abs() < 0.001);
         }
         assert!(skin.colors.iter().flatten().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn mycelium_folds_close_both_sides_and_face_outward() {
+        for (dir, spread, angle) in [(Vec3::X, 1., 0.), (-Vec3::Z, 0.38, 3.7)] {
+            let mut skin = Skin::default();
+            let p = Vec3::new(320.5, 48.34, 216.5);
+            skin.margin(p, dir, spread, angle, 0.47);
+            check_closed(&skin);
+            assert_eq!(skin.xyz.len(), 152);
+            assert_eq!(skin.indices.len()/3, 300);
+            let at = |i: u32| Vec3::from(skin.xyz[i as usize]);
+            for face in skin.indices.chunks_exact(3) {
+                let [a,b,c] = [at(face[0]), at(face[1]), at(face[2])];
+                let normal = (b-a).cross(c-a);
+                if face[0] == 150 { assert!(normal.y > 0.); }
+                if face[0] == 151 { assert!(normal.y < 0.); }
+            }
+        }
     }
 
     #[test]
