@@ -31,7 +31,7 @@ type Id = u32;
 // Structural bounds also apply to untrusted save data. Rates come from the host.
 const MAX_TARGETS: usize = 256;
 const FRONTS: usize = 3;
-const MAX_NODES: u32 = 8192;
+const MAX_NODES: u32 = modding::range_colony::MAX_NODES;
 const NEIGHBOURS: [[i32; 2]; 8] = [
     [1, 0],
     [-1, 0],

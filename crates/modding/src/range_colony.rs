@@ -3,6 +3,10 @@
 use crate::range::RangeLayout;
 use serde::{Deserialize, Serialize};
 
+/// Structural bound shared by authored seeds and the network and assault codecs.
+/// Existing scenarios keep their own smaller growth and capacity budgets.
+pub const MAX_NODES: u32 = 16_384;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Attack {
     #[default]
@@ -135,7 +139,7 @@ impl Seed {
             .any(|(&p, side)| p <= 0 || p as u32 >= side.saturating_sub(1))
             || self.root[1] < 2
             || !(4..=1024).contains(&self.reach)
-            || !(1..=8192).contains(&self.max_nodes)
+            || !(1..=MAX_NODES).contains(&self.max_nodes)
             || !(1..=4096).contains(&self.search_budget)
             || !(1..=512).contains(&self.growth_budget)
             || !(1..=1024).contains(&self.packet_limit)

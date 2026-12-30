@@ -1,6 +1,11 @@
 //! The enclosing colony restores the two timing values from its own seed.
 use super::*;
 use modding::range::MAX_RANGE_UNITS;
+use modding::range_colony::MAX_NODES;
+
+#[cfg(test)]
+#[path = "range_symbiosis_capacity_tests.rs"]
+mod capacity_tests;
 
 fn local(s: &mut Scan<'_>) -> Local {
     [s.u8(), s.u8(), s.u8()]
@@ -82,7 +87,7 @@ impl Assaults {
             || recent > ACTIVE
             || blocked > ACTIVE
             || result.unit_cursor >= MAX_RANGE_UNITS
-            || result.node_cursor > 8192
+            || result.node_cursor > MAX_NODES as usize
         {
             return None;
         }
@@ -110,7 +115,7 @@ impl Assaults {
             let deferred = s.u8();
             let anchor_node = match s.u32() {
                 u32::MAX => None,
-                v if v < 8192 => Some(v as usize),
+                v if v < MAX_NODES => Some(v as usize),
                 _ => return None,
             };
             if (i >= count) != (ttl > 0)
@@ -231,6 +236,10 @@ impl Assaults {
                 || std::mem::discriminant(&mode) != std::mem::discriminant(&seed.attack)
                 || self.step_ticks != seed.step_ticks
                 || self.seize_ticks != seed.seize_ticks
+                || self.node_cursor > seed.max_nodes as usize
+                || self.active.iter().chain(&self.recent).any(|a| {
+                    a.anchor_node.is_some_and(|i| i >= seed.max_nodes as usize)
+                })
             {
                 return false;
             }
