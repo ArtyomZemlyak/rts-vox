@@ -24,6 +24,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
     Mycelium uses Living Veins. All other pairs use Proving Ground v2.
   --mode idle|player|auto   no local orders / tactical orders / CPU vs CPU
   --mode captured|suppress  raid with confirmed captures, others idle / player
+  --scene FIELD.ron         load an authored colony layout with the same opening as the game
   --pace RULES.ron          use Frontier rules with the selected CLI seats
   --every N                 progress interval in ticks
   --out DIR                 write native tNNNNNN.bin at start, checkpoint and finish
@@ -50,6 +51,7 @@ struct Run {
     player: Faction,
     rival: Faction,
     mode: Mode,
+    scene: Option<PathBuf>,
     pace: Option<PathBuf>,
     start: u32,
     stop: u32,
@@ -81,6 +83,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut player = Contest::stock().player;
     let mut rival = None;
     let mut mode = Mode::Idle;
+    let mut scene = None;
     let mut pace = None;
     let mut start = 0;
     let mut stop = None;
@@ -102,6 +105,11 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         match flag.as_str() {
             "--player" => player = faction(&value()?)?,
             "--rival" => rival = Some(faction(&value()?)?),
+            "--scene" => {
+                if scene.replace(PathBuf::from(value()?)).is_some() {
+                    return Err("provide at most one --scene".into());
+                }
+            }
             "--pace" => {
                 if pace.replace(PathBuf::from(value()?)).is_some() {
                     return Err("provide at most one --pace".into());
@@ -199,6 +207,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         player,
         rival,
         mode,
+        scene,
         pace,
         start,
         stop,
@@ -441,7 +450,18 @@ fn pace_rules(deployed: Contest, text: &str) -> Result<Contest, String> {
 }
 
 fn run(opt: Run) -> Result<(), String> {
-    let (field, mut map) = battle_maps::mineral_field(opt.player, opt.rival)?;
+    let (field, mut map) = if let Some(path) = &opt.scene {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let raw = modding::range::RangeLayout::from_ron(&text)?;
+        let rules = Contest {
+            player: opt.player,
+            rival: opt.rival,
+            ..raw.frontier.unwrap_or_else(Contest::stock)
+        };
+        ("authored-colony", rules.colony_field(raw)?)
+    } else {
+        battle_maps::mineral_field(opt.player, opt.rival)?
+    };
     if let Some(path) = &opt.pace {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let adjusted = pace_rules(map.frontier.ok_or("missing mineral contest")?, &text)?;
@@ -653,6 +673,21 @@ mod tests {
 
     fn parse(words: &[&str]) -> Result<Run, String> {
         options(words.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn frontier_pace_authored_scene_matches_the_client_in_both_directions() {
+        assert!(parse(&["--scene", "one", "--scene", "two"]).is_err());
+        let opt = parse(&["--scene", "field.ron", "--pace", "ab.ron"]).unwrap();
+        assert_eq!(opt.scene, Some(PathBuf::from("field.ron")));
+        let raw = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../data/range-living-veins.ron"
+        )).unwrap();
+        for (player, rival) in [(Faction::Mycelium, Faction::Cybers), (Faction::Cybers, Faction::Mycelium)] {
+            let rules = Contest { player, rival, ..Contest::stock() };
+            let (_, client) = battle_maps::mineral_field(player, rival).unwrap();
+            assert_eq!(rules.colony_field(raw.clone()).unwrap(), client);
+        }
     }
 
     #[test]

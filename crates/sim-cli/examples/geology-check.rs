@@ -269,17 +269,7 @@ fn seats(map: &RangeLayout, living: bool) -> Check<RangeLayout> {
                 rival,
                 ..Contest::stock()
             };
-            let mut field = rules.deploy(map.clone())?;
-            let stock = field
-                .economy
-                .as_ref()
-                .and_then(|e| e.balance.as_ref())
-                .ok_or("missing balance")?
-                .initial_matter;
-            field
-                .ready
-                .get_or_insert_with(Default::default)
-                .commander_stock = stock;
+            let field = rules.colony_field(map.clone())?;
             let side = player == Mycelium;
             if field.colony.is_none_or(|s| s.allied != side)
                 || field.units.len() != map.units.len()

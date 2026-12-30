@@ -203,6 +203,26 @@ impl Contest {
         map.validate()?;
         Ok(map)
     }
+
+    /// The client, geological audit and saved-match runner must activate the
+    /// same seats and opening stock on authored colony maps.
+    pub fn colony_field(self, raw: RangeLayout) -> Result<RangeLayout, String> {
+        if raw.colony.is_none() {
+            return Err("a colony encounter needs a root".into());
+        }
+        let mut map = self.deploy(raw)?;
+        let stock = map
+            .economy
+            .as_ref()
+            .and_then(|e| e.balance.as_ref())
+            .ok_or("missing starting balance")?
+            .initial_matter;
+        map.ready
+            .get_or_insert_with(Default::default)
+            .commander_stock = stock;
+        map.validate()?;
+        Ok(map)
+    }
 }
 
 /// Bundled encounter. The geological and mechanical layout is shared by
@@ -214,18 +234,7 @@ pub fn living_veins(player: Faction, rival: Faction) -> Result<RangeLayout, Stri
         rival,
         ..Contest::stock()
     };
-    let mut map = rules.deploy(raw)?;
-    let stock = map
-        .economy
-        .as_ref()
-        .and_then(|e| e.balance.as_ref())
-        .ok_or("missing starting balance")?
-        .initial_matter;
-    map.ready
-        .get_or_insert_with(Default::default)
-        .commander_stock = stock;
-    map.validate()?;
-    Ok(map)
+    rules.colony_field(raw)
 }
 
 #[cfg(test)]
