@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {spawnSync} = require('node:child_process');
 
-function packageTrial(t, badParent=false, core=null) {
+function packageTrial(t, badParent=false, core=null, graph=null) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'colony-report-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const write=(name,text)=>fs.writeFileSync(path.join(dir,name),text);
@@ -56,9 +56,25 @@ function packageTrial(t, badParent=false, core=null) {
     if(core==='fire')write('fire.csv',['tick,allied_shots,enemy_shots,impacts,active_rounds,live_friends,live_enemies',
       ...[0,1,2,3,4].map(i=>[i,0,0,0,0,0,2].join(','))].join('\n'));
   }
+  if(graph){
+    write('strands.csv',['tick,id,mask,band','0,0,0,0',
+      ...Array.from({length:65},(_,i)=>'0,'+(i+1)+',8,0'),
+      '1,1,0,0','2,1,9,0','3,1,4,2','4,1,0,1'].join('\n'));
+    write('crosslinks.csv','tick,a,b,present\n3,1,'+(graph==='stale'?2:64)+',1');
+    write('sensed.csv','tick,x,y,z,material,present\n');
+    if(graph!=='partial')write('canopy.csv',['tick,scouts,bridges,flow,reinforced,fronts',
+      '0,65,0,0,0,0','1,64,0,0,0,0','2,65,0,0,0,1',
+      '3,64,1,1,1,0','4,64,1,0,0,0'].join('\n'));
+  }
   const out=path.join(dir,'report.html');
   const result=spawnSync(process.execPath,[path.join(__dirname,'mycelium-report.cjs'),dir,out],
     {encoding:'utf8',windowsHide:true});
+  if(['stale','partial'].includes(graph)){
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/invalid crossing|incomplete graph channels/);
+    assert.ok(!fs.existsSync(out));
+    return;
+  }
   if(['partial','conflict','fire'].includes(core)){
     assert.notEqual(result.status,0);
     assert.match(result.stderr,/missing final vehicle state|vehicle\/contact mismatch|live roster/);
@@ -95,7 +111,8 @@ function viewer(js) {
     getElementById('seek').oninput({target:{value:tick}});
     const state=vm.runInContext('JSON.stringify([positions[1],net[1][0],data.points[1],data.box,positions.length])',sandbox);
     const rows=getElementById('targets').children;
-    return {counts:getElementById('counts').textContent,detail:getElementById('detail').textContent,
+    const graph=vm.runInContext('JSON.stringify([bits[1]??null,bridges.size])',sandbox);
+    return {graph:JSON.parse(graph),counts:getElementById('counts').textContent,detail:getElementById('detail').textContent,
       event:getElementById('state').textContent,core:rows[0]?.children[4].textContent,
       state:JSON.parse(state),markers:labels.filter(s=>s.startsWith('Танк ')),
       x:arcs.find(a=>a[2]===14)?.[0],status:getElementById('units').children[0].children[1].textContent};
@@ -152,3 +169,12 @@ test('old recordings never infer death from a missing contact or duplicate a cap
 for(const kind of ['partial','conflict','fire']){
   test('reject inconsistent vehicle observations: '+kind,t=>packageTrial(t,false,kind));
 }
+
+test('physical crosslinks, scout flags and traffic bands rewind across reused slots',t=>{
+  const seek=viewer(packageTrial(t,false,null,'complete'));
+  for(const [tick,bits,links] of [[0,8,0],[1,0,0],[2,9,0],[3,36,1],[4,16,1],[1,0,0],[4,16,1],[0,8,0]]){
+    assert.deepEqual(seek(tick).graph,[bits,links]);
+  }
+});
+test('a graph refuses stale long crossings',t=>packageTrial(t,false,null,'stale'));
+test('a graph refuses incomplete census files',t=>packageTrial(t,false,null,'partial'));

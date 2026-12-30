@@ -3,6 +3,8 @@
 //! The optional N is a prefix of mineral blocks, not a limit on discovered ore.
 #[path = "../src/fixture.rs"]
 mod fixture;
+#[path = "mycelium/graph.rs"]
+mod graph;
 
 use modding::range::{RangeBlock, RangeEditor, RangeLayout};
 use sim_core::blast::{BlastRange, FLOOR};
@@ -129,6 +131,7 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
     fs::create_dir(dir).expect("fresh recording folder");
     fs::write(dir.join("source.ron"), raw).unwrap();
     terrain(dir,&r,level);
+    let mut graph = graph::Graph::new(dir,seed);
     let mut areas = basins(&r);
     let mut ticks_out = log(dir,"ticks.csv","tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes");
     let mut nodes = log(dir,"nodes.csv","tick,id,x,y,z,live,connected,parent,strength");
@@ -175,7 +178,8 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
             writeln!(proof,"{t},{final_hash:016x},{},{}",checkpoint_tick as u8,continuation as u8).unwrap();
         }
         let v = r.colony_view().expect("missing projection");
-        assert_eq!(v.tick,t);
+        assert_eq!(v.tick, t);
+        graph.publish(v);
         children.clear();
         children.resize(v.nodes.len(),0usize);
         for n in v.nodes.iter().filter(|n| n.live && n.connected) {
@@ -291,6 +295,7 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
         writeln!(deposits,"{i},{x},{y},{z},{u},{b},{w},{},{initial},{first},{},{},{remaining}",
             a.block.material,a.cells,a.mass).unwrap();
     }
+    graph.finish();
     for f in [&mut ticks_out,&mut nodes,&mut cargo,&mut contacts,&mut births,&mut forks,
         &mut harvest,&mut stats,&mut proof,&mut costs,&mut deposits,&mut roles] {
         f.flush().expect("write recording");

@@ -107,6 +107,9 @@ function record(dir) {
     frames[t].contacts.push(c);
     include(c[2],c[4]);
   }
+  const graph=require('./mycelium-graph.cjs')(dir,frames,(base,name,header,visit)=>{
+    for(const row of rows(base,name,header))visit(row);
+  });
   const network = [], positions=points.slice();
   for(const f of frames) {
     for (const [id,x,y,z] of f.moves??[]) positions[id]=[x,y,z];
@@ -123,6 +126,7 @@ function record(dir) {
       if (!network[parent]?.[0] || Math.max(Math.abs(p[0]-x),Math.abs(p[2]-z))!==1 || Math.abs(p[1]-y)>1)
         throw Error('Invalid edge '+i+' -> '+parent+' at tick '+f.tick[0]);
     }
+    graph?.(f,positions,network);
     assert.equal(live, f.tick[2]);
     assert.equal(connected, f.tick[3]);
     assert.equal(f.cargo.reduce((v,row)=>v+row[4],0), f.tick[6]);

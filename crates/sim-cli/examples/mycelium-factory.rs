@@ -23,6 +23,7 @@ fn main() {
     sim_core::blast::placement::Validator::default()
         .validate(&map)
         .expect("spawn and support");
+    assert!(map.colony.expect("factory survey").surveyed);
     let ore_y = u32::try_from(map.colony.unwrap().root[1] - 1).unwrap();
     let mut r = BlastRange::with_layout(fixture::config(), map).unwrap();
     assert!(r.set_physics_workers(1) && r.set_navigation_workers(1));
@@ -53,6 +54,7 @@ fn main() {
             assert_eq!(mat, 17);
             amount
         }).sum();
+        assert!(v.nodes.iter().all(|n| !n.scout));
         assert!(v.mined == 0 || v.mined == FERRITE);
         assert_eq!(v.mined, cargo + v.delivered, "tick {tick}");
         let stock = r.side_store(true).unwrap().0;

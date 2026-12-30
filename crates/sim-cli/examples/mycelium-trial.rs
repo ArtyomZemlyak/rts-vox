@@ -2,6 +2,8 @@
 //! with --load <out>/t0000.bin --weapon shell. No scripted growth or hits.
 #[path = "../src/fixture.rs"]
 mod fixture;
+#[path = "mycelium/graph.rs"]
+mod graph;
 
 use modding::range::{RangeEditor, RangeLayout};
 use sim_core::blast::{colony::AttackKind, BlastRange, FLOOR};
@@ -55,10 +57,12 @@ fn main() {
         .expect("client ground level");
     let gate = sim_core::blast::placement::Validator::default();
     gate.validate(&map).expect("spawn and support");
+    let seed = map.colony.expect("colony seed");
     let mut r = BlastRange::with_layout(fixture::config(), map).unwrap();
     serial(&mut r);
     r.start_battle().unwrap();
     fs::create_dir(&out).expect("a fresh output directory");
+    let mut graph = graph::Graph::new(&out, seed);
     let mut replay = save(&out, &r);
     let log = |name: &str| BufWriter::new(fs::File::create_new(out.join(name)).unwrap());
     fs::write(out.join("source.ron"), src).unwrap();
@@ -105,6 +109,7 @@ fn main() {
         assert!(fixture::balanced(&r) && fixture::balanced(&replay));
         let v = r.colony_view().expect("colony missing");
         assert_eq!(v.tick, t);
+        graph.publish(v);
         if t % 40 == 0 || t == ticks {
             final_hash = r.state_hash();
             assert_eq!(
@@ -247,6 +252,7 @@ fn main() {
             .unwrap();
         }
     }
+    graph.finish();
     for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops, &mut states] {
         f.flush().unwrap();
     }
@@ -259,6 +265,7 @@ fn main() {
         println!("COLONY_COMBAT impacts={engagements}");
         assert!(engagements > 0, "no recorded impacts");
     } else if probe {
+        assert!(seed.surveyed && v.nodes.iter().all(|n| !n.scout));
         assert_eq!(v.nodes.len(), 112);
         assert!(v.nodes.iter().all(|n| n.at[1] == level && n.at[2] == 60));
         assert_eq!(v.mined, r.matter.economy.per_voxel(17));

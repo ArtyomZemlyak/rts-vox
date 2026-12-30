@@ -96,6 +96,7 @@ function record(root) {
     }
     f[t].h.push(id,x,y,z,q);
   });
+  const graph=require("./mycelium-graph.cjs")(root,f,csv);
   const current=[],children=new Uint8Array(count),roles=new Uint8Array(count);
   const removed=regions.map(()=>[0,0,-1]);
   let mass=0,unknown=0;
@@ -149,10 +150,11 @@ function record(root) {
     }
     assert.deepEqual([live,connected,fronts,tips,splits,splits-Number(children[0]>1)],
       [a[2],a[3],b[1],b[2],b[3],b[4]],"branch census at "+a[0]);
+    graph?.(f[a[0]],current,null,roles);
     g.length=0; // Births have been checked. The sparse node deltas carry them.
   }
   for(const b of regions) assert.deepEqual(removed[b[0]],[b[10],b[11],b[9]]);
-  return {f,regions,info,ground,hash:done[5]};
+  return {f,regions,info,ground,hash:done[5],detailed:!!graph};
 }
 
 function main(args){
@@ -315,9 +317,9 @@ dialog .row{justify-content:space-between}
 </section>
 <div class="foot"><span>Пробел · воспроизведение　 ← → · такт　 1 / 2 / 3 · развернуть　 Esc · сравнение</span><span>Колесо · масштаб　 Перетаскивание · сдвиг</span></div></main>
 <dialog id="about"><div class="row"><h2>Как читать карту</h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
-<p>Общий такт показывает три независимых прогона. Ствол идёт от корня к самому далёкому по длине пути подключённому узлу. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
+<p>Общий такт показывает три независимых прогона. Толщина канала зависит от накопленного потока. Светлые тонкие побеги ещё ищут руду. Перемычки образуют петли. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
 <p>Цвет возраста отмечает такт первого появления в этой точке. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
-<p>Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Глубина указана по вертикали блока залежи. Горизонтали интерполированы между измеренными высотами при старте.</p>
+<p>Пунктир показывает геологию, ещё скрытую от колонии. Цвет появляется после обнаружения. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Глубина указана по вертикали блока залежи. Горизонтали интерполированы между измеренными высотами при старте.</p>
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
@@ -379,8 +381,11 @@ async function browser(payload) {
       }
       mark("Корень","circle","width:13px;height:13px;box-shadow:inset 0 0 0 2px white;background:#075c51");
       if(mode==="tree"){
-        mark("Ствол","line","");
-        mark("Боковая ветвь","line","background:#2b9681;height:2px");
+        if(cases.some(c=>c.detailed)){
+          mark("Канал","line","");
+          mark("Разведка","line","background:#4d9e80;height:1.5px");
+          mark("Перемычка","line","background:#86a38d;height:1px");
+        } else mark("Связь с корнем","line","background:#2b9681;height:2px");
       } else if(mode==="time") {
         mark("Раньше → позже","line","width:63px;background:linear-gradient(90deg,#41e1cc,#ffaf45);box-shadow:0 0 0 1px #426958");
       } else {
@@ -450,12 +455,12 @@ async function browser(payload) {
     function seek(c,t) {
       if(t===c.last)return;
       if(t<c.last || c.last<0){
-        c.nodes=[];
+        c.nodes=[];c.bridges=new Set();
         c.last=-1;
-        c.sites=c.regions.map(()=>({n:0,mass:0,holes:new Map()}));
+        c.sites=c.regions.map(()=>({n:0,mass:0,found:null,holes:new Map()}));
       }
       for(let j=c.last+1;j<=t;j++){
-        const {n,r,h,rgb}=c.f[j];
+        const {n,r,h,rgb,bits,links,sense}=c.f[j];
         for(let i=0;i<n.length;i+=6){
           const id=n[i], x=n[i+1], y=n[i+2], z=n[i+3], prev=c.nodes[id];
           const state=n[i+5], born=(state&1) && (!prev || !(prev.state&1) || prev.x!==x || prev.y!==y || prev.z!==z);
@@ -465,9 +470,24 @@ async function browser(payload) {
           c.nodes[id]=p;
         }
         for(const code of r)c.nodes[code>>3].role=code&7;
+        for(const code of bits||[]){
+          const p=c.nodes[code>>9];
+          p.scout=!!(code&8);
+          p.band=(code>>4)&31;
+        }
+        for(const code of links||[]){
+          if(code>0)c.bridges.add(code);else c.bridges.delete(-code);
+        }
+        for(let i=0;i<(sense?.length||0);i+=4){
+          const x=sense[i],y=sense[i+1],z=sense[i+2],m=sense[i+3];
+          if(m<0)continue;
+          for(const b of c.regions)if(b[7]===m && x>=b[1] && x<b[4] && y>=b[2] && y<b[5] && z>=b[3] && z<b[6])
+            c.sites[b[0]].found??=j;
+        }
         for(let i=0;i<h.length;i+=5){
           const v=c.sites[h[i]];
           if(!v)continue;
+          v.found??=j;
           v.n++;
           v.mass+=h[i+4];
           const q=h[i+1]+w*h[i+3];
@@ -475,10 +495,9 @@ async function browser(payload) {
         }
       }
       c.last=t;
-      // Compute the trunk from true parent chains. Parent IDs need not be lower.
+      // Verify parent chains independently of traffic.
       const nodes=c.nodes;
-      for(const p of nodes){p.kids=0;p.main=false;p.dist=p.parent<0?0:-1;}
-      let far=0;
+      for(const p of nodes){p.kids=0;p.dist=p.parent<0?0:-1;}
       const stack=[];
       for(let id=1;id<nodes.length;id++){
         const p=nodes[id];
@@ -494,12 +513,11 @@ async function browser(payload) {
           const a=stack.pop(), b=nodes[a.parent];
           a.dist=b.dist+Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
         }
-        if(p.dist>nodes[far].dist)far=id;
       }
-      for(let i=far;i>=0;i=nodes[i].parent)nodes[i].main=true;
       const {a,b}=c.f[t];
       [a[3],b[4],a[6],a[7]].forEach((v,i)=>put(c.metrics[i],number(v)));
-      put(c.tag,c.regions.length?"Освоено "+b[6]+" / "+c.regions.length:"Геология");
+      const found=c.sites.filter(s=>s.found!==null).length;
+      put(c.tag,c.regions.length?(c.detailed?"Найдено "+found+" · ":"")+"Добыча "+b[6]+" / "+c.regions.length:"Геология");
       const units=c.sites.reduce((s,v)=>s+v.n,0);
       const measured=c.known && c.total>0 && !b[7];
       const percent=measured ? units/c.total*100 : 0;
@@ -543,6 +561,12 @@ async function browser(payload) {
         const l=x+b[1]*s,r=x+b[4]*s,u=z+b[3]*s,bottom=z+b[6]*s;
         const area=(b[4]-b[1])*(b[6]-b[3])*depth;
         const certain=b[8]===area && b[8]===b[10]+b[12] && !c.f[tick].b[7];
+        if(c.detailed && site.found===null){
+          ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle="#9b917f";ctx.lineWidth=1;
+          ctx.strokeRect(l,u,r-l,bottom-u);ctx.restore();
+          c.hits.push({cx:(l+r)/2,cz:(u+bottom)/2,l,r,u,bottom,j,hidden:true});
+          return;
+        }
         ctx.globalAlpha=.75;
         ctx.fillStyle=color;
         ctx.fillRect(l,u,r-l,bottom-u);
@@ -589,10 +613,17 @@ async function browser(payload) {
       ctx.setTransform(dpi,0,0,dpi,0,0);
       world(c,ctx,v);
       const fat=open>=0?1.24:1;
-      const thin=clamp(1.45+.26*s,1.6,3.9)*fat;
-      const thick=thin+1.25*fat;
+      const thin=clamp(.7+.22*s,.82,2.3)*fat;
       ctx.lineCap=ctx.lineJoin="round";
-      const trunk=new Path2D(), twigs=new Path2D(), ages=new Map();
+      const layers=new Map(), ages=new Map(), seams=new Path2D(), dormant=new Path2D();
+      for(const code of c.bridges){
+        const a=nodes[code>>13],b=nodes[code&8191];
+        if(!(a.state&1) || !(b.state&1))continue;
+        const path=a.state===3?seams:dormant;
+        path.moveTo(X(a.x),Z(a.z));path.lineTo(X(b.x),Z(b.z));
+      }
+      pen(ctx,dormant,"#978c78",thin*.85);
+      pen(ctx,seams,mode==="flow"?"#b7bdb3":"#86a38d",thin*.85);
       const extentCut=20;
       for(let id=1;id<nodes.length;id++){
         const p=nodes[id];
@@ -601,8 +632,10 @@ async function browser(payload) {
         if(x < -extentCut || z < -extentCut || x > width+extentCut || z > height+extentCut)continue;
         if(p.state!==3){dot(ctx,x,z,1,"#978c78");continue;}
         const prev=nodes[p.parent];
-        const main=mode==="flow" ? p.role&4 : p.main;
-        let path=main ? trunk : twigs;
+        const main=!!(p.role&4);
+        const layer=(mode==="flow" && main?32:0)+(p.scout?-1:(p.band||0));
+        if(!layers.has(layer))layers.set(layer,new Path2D());
+        let path=layers.get(layer);
         if(mode==="time"){
           const color="rgb("+p.rgb.join(",")+")";
           if(!ages.has(color))ages.set(color,new Path2D());
@@ -614,10 +647,13 @@ async function browser(payload) {
         for(const path of ages.values())pen(ctx,path,"#425d52",thin+2.2);
         for(const [color,path] of ages)pen(ctx,path,color,thin+.55);
       } else {
-        pen(ctx,twigs,"#fffcf2",thin+1.9);
-        pen(ctx,trunk,"#fffcf2",thick+1.9);
-        pen(ctx,twigs,mode==="flow"?"#9fb7ab":"#288675",thin);
-        pen(ctx,trunk,mode==="flow"?"#067b6b":"#075c51",thick);
+        for(const layer of [...layers.keys()].sort((a,b)=>a-b)){
+          const active=layer>=32, tier=active?layer-32:layer;
+          const size=thin+(tier<0?0:.4+Math.sqrt(tier)*1.05)*fat;
+          const color=mode==="flow"?(active?"#006657":"#adbcb2")
+            :tier<0?"#4d9e80":tier<2?"#278573":"#075c51";
+          pen(ctx,layers.get(layer),color,active?size+.95*fat:size);
+        }
       }
       // Thin overlapping symbols at overview scale. Counters always use the
       // complete projection; the geometry beneath the symbols stays intact.
@@ -627,14 +663,14 @@ async function browser(payload) {
         if(p.state!==3)continue;
         const x=X(p.x),z=Z(p.z);
         if(x<0 || z<0 || x>width || z>height)continue;
-        if(p.kids>1){
+        if(p.kids>1 && (s>=1 || !c.detailed)){
           const key=(Math.floor(x/10)<<16)+Math.floor(z/10);
           if(!marked.has(key)){
             marked.add(key);
             dot(ctx,x,z,2.5*fat,"#fffef7","#0e675a",1.25);
           }
         }
-        if(p.role&1)dot(ctx,x,z,3.7*fat,"#2b9883","white",1.45);
+        if(p.role&1)dot(ctx,x,z,clamp(1.35+s,1.8,3.7)*fat,"#2b9883","white",.85);
         if((p.role&2) && mode==="flow")dot(ctx,x,z,2.2*fat,"#c47732","white",1);
       }
       if(showCargo && c.f[tick].c.length){
@@ -669,7 +705,7 @@ async function browser(payload) {
         for(const hit of c.hits){
           const px=hit.cx,py=hit.u-14;
           if(px<9 || py<9 || px>width-9 || py>height-9)continue;
-          dot(ctx,px,py,9.5,dye(c.regions[hit.j][7]),"#fffef9",1.5);
+          dot(ctx,px,py,9.5,hit.hidden?"#8b897e":dye(c.regions[hit.j][7]),"#fffef9",1.5);
           ctx.fillStyle="white";
           ctx.fillText(String(hit.j+1),px,py);
           hit.label=[px,py];
@@ -743,10 +779,11 @@ async function browser(payload) {
         put(el.querySelector("output"),confident ? fraction.format(pct)+"%" : number(site.n)+" шт.");
         el.querySelector(".bar").hidden=!confident;
         el.querySelector("i").style.width=pct+"%";
-        const suffix=site.n ? " · с "+time(b[9]) : " · без выемки";
+        const suffix=site.n ? " · с "+time(b[9]) : !c.detailed?" · без выемки":site.found===null?" · поиск":" · найдена в "+time(site.found);
         put(el.querySelector(".subtle"),"Глубина "+metre(b[5]-b[2])+suffix);
       }
-      put($("sideNote"),"Фронты "+current.b[1]+"   ·   Концы ветвей "+current.b[2]+"\n"+
+      const extra=current.canopy;
+      put($("sideNote"),(extra?"Петли "+extra[1]+"   ·   Активные рёбра "+extra[2]+"   ·   Усиленные "+extra[3]+"\n":"")+"Фронты "+current.b[1]+"   ·   Концы ветвей "+current.b[2]+"\n"+
         "Дальняя развилка "+metre(current.b[5])+"   ·   Потери "+number(current.a[8])+
         (current.b[7] ? "   ·   Вне разметки "+number(current.b[7]) : ""));
     }
@@ -804,7 +841,7 @@ async function browser(payload) {
         if(!h){c.hint.hidden=true;return;}
         const b=c.regions[h.j], s=c.sites[h.j];
         const left=b[8]>=0 && b[8]-b[10]===b[12] && !c.f[tick].b[7] ? "   Осталось "+number(b[8]-s.n) : "";
-        put(c.hint,ore(b[7])+" · "+(h.j+1)+"\nГлубина "+metre(b[5]-b[2])+"\nСнято "+number(s.n)+left+"\nМасса "+number(s.mass)+" ед.");
+        put(c.hint,(h.hidden?"Ещё не обнаружена":ore(b[7]))+" · "+(h.j+1)+"\nГлубина "+metre(b[5]-b[2])+"\nСнято "+number(s.n)+left+"\nМасса "+number(s.mass)+" ед.");
         c.hint.hidden=false;
         c.hint.style.left=clamp(x+14,5,v.width-c.hint.offsetWidth-5)+"px";
         c.hint.style.top=clamp(z+10,5,v.height-c.hint.offsetHeight-5)+"px";

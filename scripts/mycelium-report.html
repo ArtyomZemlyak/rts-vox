@@ -39,6 +39,7 @@ td:last-child,th:last-child{text-align:left;width:25%}
 <div class="row"><span class="transit"><i class="dot"></i>На ветвях</span><b id="pipe"></b></div>
 <div class="row"><span>Потеряно</span><b id="lost"></b></div></div>
 <div class="statsrow"><div><p class="muted">Живых узлов</p><strong id="live"></strong></div><div><p class="muted">Связано с корнем</p><strong id="linked"></strong></div></div>
+<p class="muted" id="canopy" hidden></p>
 <div id="units"></div>
 </aside>
 </div>
@@ -58,7 +59,7 @@ const run=/*MYCELIUM_RECORDING*/null;
 const $=id=>document.getElementById(id), fmt=n=>n.toLocaleString('ru'), stamp=t=>(t/20).toFixed(2).replace('.',',')+' с';
 const map=$('map'), ctx=map.getContext('2d');
 const modes={Bind:'Оплетение',Bore:'Бурение',Seize:'Перехват'};
-let data,frame=-1,net,positions,markers,events,changes,time=0,playing=false,probe=false,box,startOver=false;
+let data,frame=-1,net,bits,bridges,faces,positions,markers,events,changes,time=0,playing=false,probe=false,box,startOver=false;
 function put(id,str){$(id).textContent=str}
 function eventAt(t,name,line) {if(t>=0)events.push({t,name,line})}
 function chronology(a){
@@ -154,8 +155,12 @@ function load(simple) {
   $('mainRun').setAttribute('aria-selected',!simple);$('probe').setAttribute('aria-selected',simple);
   $('attackLegend').hidden=simple;
   $('seek').max=a.length-1;
-  eventAt(0,'Корень',simple?'Впереди единственная доступная ячейка руды. Сеть ищет путь по поверхности.':'Сеть начинает поиск руды. Отметки машин появятся при контакте с бронёй.');
+  eventAt(0,'Корень',simple?'Участок заранее разведан. Сеть прокладывает путь к единственной ячейке руды.':'Сеть начинает поиск руды. Отметки машин появятся при контакте с бронёй.');
   eventAt(a.findIndex(f=>f.tick[1]>1),'Рост','Первые отростки прокладывают маршрут над опорными ячейками.');
+  if(!simple && a[0].canopy){
+    eventAt(a.findIndex(f=>f.tick[4]>0),'Обнаружение','Край сети обнаружил доступную поверхность руды.');
+    eventAt(a.findIndex(f=>f.canopy[3]>0),'Каналы','Повторные перевозки усилили первые участки сети.');
+  }
   for (const [kind,name] of Object.entries(modes)) {
     const t=a.findIndex(f=>f.contacts.some(c=>c[1]===kind));
     if(t===-1)continue;
@@ -196,15 +201,41 @@ function draw() {
   const label=(text,u,v,c='#b1c6c8')=>{ctx.font='600 '+(W<530?'11px':'13px')+' Segoe UI, sans-serif';ctx.textBaseline='middle';ctx.textAlign='center';const w=ctx.measureText(text).width/2+6;u=Math.max(w+4,Math.min(W-w-4,u));ctx.fillStyle='#101d20e8';ctx.fillRect(u-w,v-11,w*2,22);ctx.fillStyle=c;ctx.fillText(text,u,v)};
   if(probe){const [u,v]=xy(data.points.at(-1));circle(u,v,13,'#dba96844');circle(u,v,9,'#ffca75',false);label('Жила',u,v-27,'#ffca75')}
   ctx.lineCap='round';
+  if(f.canopy){
+    ctx.strokeStyle='#507b68';ctx.lineWidth=.85;
+    ctx.beginPath();
+    for(const code of bridges){
+      const i=code>>13,j=code&8191;
+      if(!net[i][0] || !net[j][0])continue;
+      const [u,v]=xy(positions[i]),[a,b]=xy(positions[j]);
+      ctx.moveTo(u,v);ctx.lineTo(a,b);
+    }
+    ctx.stroke();
+    if(!probe)for(const face of faces.values()){
+      const [u,v]=xy(face);
+      circle(u,v,2.2,'#d7955b');
+    }
+  }
   for(let i=1;i<net.length;i++){
     const [alive,linked,parent,s]=net[i];if(!alive||parent<0||!net[parent]?.[0])continue;
     const [u,v]=xy(positions[i]),[a,b]=xy(positions[parent]);
-    ctx.strokeStyle=linked?'#78d6b2':'#5d777a';ctx.lineWidth=linked?Math.min(5,1.6+.38*Math.sqrt(s)):1.6;
+    if(f.canopy){
+      const role=bits[i], band=role>>4;
+      ctx.strokeStyle=!linked?'#5d777a':role&4?'#e3ffe6':role&8?'#528d77':'#78d6b2';
+      ctx.lineWidth=role&8?Math.max(.8,Math.min(1.35,unit*.45)):1.3+1.28*Math.sqrt(band);
+    }else{
+      ctx.strokeStyle=linked?'#78d6b2':'#5d777a';ctx.lineWidth=linked?Math.min(5,1.6+.38*Math.sqrt(s)):1.6;
+    }
     ctx.beginPath();ctx.moveTo(u,v);ctx.lineTo(a,b);ctx.stroke();
   }
   for(let i=1;i<net.length;i++){
     const [alive,linked,parent,s]=net[i];if(!alive)continue;
-    const [u,v]=xy(positions[i]);circle(u,v,probe?2.1:1.05,linked?(s>6?'#b4f1cb':'#91d3b9'):'#94a4ac');
+    const [u,v]=xy(positions[i]);
+    if(f.canopy && !probe){
+      if(!linked)circle(u,v,.85,'#75857e');
+      else if(bits[i]&1)circle(u,v,2.45,'#a1e6a9');
+      else if(bits[i]&2)circle(u,v,2.2,'#ffbd71');
+    } else circle(u,v,probe?2.1:1.05,linked?(s>6?'#b4f1cb':'#91d3b9'):'#94a4ac');
   }
   for(const p of f.cargo){let [u,v]=xy(p);circle(u,v,7,'#ffc15f24');circle(u,v,p[4]>500?3.1:2.5,'#ffca75')}
   if(net[0]?.[0]){
@@ -223,11 +254,19 @@ function draw() {
 function set(t,selected=null){
   t=Math.max(0,Math.min(data.frames.length-1,t));
   if(t<frame){net=[];frame=-1}
-  if(frame<0)positions=data.points.slice();
+  if(frame<0){positions=data.points.slice();bits=[];bridges=new Set();faces=new Map()}
   while(frame<t){
     const next=data.frames[++frame];
     for(const [id,x,y,z] of next.moves??[])positions[id]=[x,y,z];
     for(const [id,...s] of next.edits)net[id]=s;
+    for(const code of next.bits||[])bits[code>>9]=code&511;
+    for(const code of next.links||[]){
+      if(code>0)bridges.add(code);else bridges.delete(-code);
+    }
+    for(let i=0;i<(next.sense?.length||0);i+=4){
+      const p=next.sense.slice(i,i+3),key=p.join('/');
+      if(next.sense[i+3]>0)faces.set(key,p);else faces.delete(key);
+    }
   }
   const f=data.frames[t],r=f.tick,ev=selected??events.filter(e=>t>=e.t).at(-1);
   for(const e of events)e.el.setAttribute('aria-current',String(e===ev));
@@ -238,6 +277,9 @@ function set(t,selected=null){
   $('seek').value=t;put('stats',t+' / '+(data.frames.length-1)+' тиков');put('time',stamp(t));
   for(const [name,i] of Object.entries({bank:7,pipe:6,lost:8,total:5,live:2,linked:3}))put(name,fmt(r[i]));
   $('del').style.width=100*r[7]/(r[5]||1)+'%';$('carry').style.width=100*r[6]/(r[5]||1)+'%';
+  $('canopy').hidden=probe||!f.canopy;
+  if(f.canopy)put('canopy','Фронты '+fmt(f.canopy[4])+' · Петли '+fmt(f.canopy[1])+
+    ' · Перенос за такт '+fmt(f.canopy[2])+' рёбер · Усилено '+fmt(f.canopy[3]));
   const units=$('units');units.replaceChildren();
   if(probe){
     units.className='hint';units.textContent='На ровном участке между корнем и точкой сбора '+(data.points.length-1)+' шагов. Это кратчайший путь по прямой.';
