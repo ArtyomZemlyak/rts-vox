@@ -5,7 +5,8 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::ui::FocusPolicy;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use panel::theme;
-use modding::range_frontier::{Contest, Faction};
+use modding::range_frontier::Faction;
+pub(super) use super::battle_maps::faction_arg;
 #[path = "frontend_skin.rs"]
 mod skin;
 pub use skin::sync as skin_sync;
@@ -66,7 +67,10 @@ impl Trial {
     pub(super) fn layout(self) -> Result<(&'static str, RangeLayout), String> {
         // These are complete authored worlds, not sectors of the current range.
         let (title, source) = match self {
-            Trial::Frontier(player, rival) => return mineral_field(player, rival),
+            Trial::Frontier(player, rival) => {
+                let (_, map) = battle_maps::mineral_field(player, rival)?;
+                return Ok((mineral_title(player), map));
+            }
             Trial::Contacts => ("Колония · 3 контакта", include_str!("../../../../../data/range-mycelium.ron")),
             Trial::Skirmish => ("Колония · бой 3 × 3", include_str!("../../../../../data/range-mycelium-skirmish.ron")),
             Trial::Growth(_) => ("Рост колонии · Alt+2 ветвь · Alt+3 руда", include_str!("../../../../../data/range-mycelium-branches.ron")),
@@ -80,16 +84,6 @@ impl Trial {
     }
 }
 
-pub(super) fn faction_arg(word: &str) -> Option<Faction> {
-    match word {
-        "terrans" => Some(Faction::Terrans),
-        "cybers" => Some(Faction::Cybers),
-        "aliens" => Some(Faction::Aliens),
-        "mycelium" => Some(Faction::Mycelium),
-        _ => None,
-    }
-}
-
 pub(super) fn mineral_title(player: Faction) -> &'static str {
     match player {
         Faction::Terrans => "Борьба за жилы · Земляне",
@@ -97,19 +91,6 @@ pub(super) fn mineral_title(player: Faction) -> &'static str {
         Faction::Aliens => "Борьба за жилы · Пришельцы",
         Faction::Mycelium => "Борьба за жилы · Грибница",
     }
-}
-
-fn mineral_field(player: Faction, rival: Faction) -> Result<(&'static str, RangeLayout), String> {
-    let map = if [player, rival].contains(&Faction::Mycelium) {
-        modding::range_frontier::living_veins(player, rival)?
-    } else {
-        let field = battle_maps::FIELDS.iter().find(|f| f.preserve_terrain)
-            .ok_or("Нет доступной карты с месторождениями")?;
-        let stock = modding::range_economy::Balance::stock().initial_matter;
-        let map = battle_maps::prepare(field.layout()?, Some(field), false, [stock; 2])?;
-        Contest { player, rival, ..Contest::stock() }.deploy(map)?
-    };
-    Ok((mineral_title(player), map))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

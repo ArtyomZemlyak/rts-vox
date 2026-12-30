@@ -1,5 +1,6 @@
-//! The menu and the offline preview baker share the exact same start layout.
+//! Shared battle layouts for the client, the preview atlas and headless replay.
 use modding::range::{RangeBlock, RangeLayout, RangeReady, RangeUnitDef, RangeUnitKind};
+use modding::range_frontier::{Contest, Faction};
 
 pub const SIDE: usize = 220;
 
@@ -26,6 +27,16 @@ macro_rules! field {
     };
 }
 
+const PROVING_GROUND_V2: Field = Field {
+    name: "Полигон v2",
+    starts: [[1200, 1500], [8800, 8500]],
+    preserve_terrain: true,
+    source: include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/range-proving-ground-v2.ron"
+    )),
+};
+
 // Positions match the authored bases. The imported city uses the two valley entrances.
 pub const FIELDS: &[Field] = &[
     field!("km", "Лесной полигон", [1666, 1666], [8333, 8333]),
@@ -41,16 +52,57 @@ pub const FIELDS: &[Field] = &[
         [8730, 4960]
     ),
     field!("caldera", "Кальдера", [1050, 5000], [8950, 5000]),
-    Field {
-        name: "Полигон v2",
-        starts: [[1200, 1500], [8800, 8500]],
-        preserve_terrain: true,
-        source: include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../data/range-proving-ground-v2.ron"
-        )),
-    },
+    PROVING_GROUND_V2,
 ];
+
+// The atlas only needs the ordinary commander catalogue.
+#[allow(dead_code)]
+pub fn faction_arg(word: &str) -> Option<Faction> {
+    match word {
+        "terrans" => Some(Faction::Terrans),
+        "cybers" => Some(Faction::Cybers),
+        "aliens" => Some(Faction::Aliens),
+        "mycelium" => Some(Faction::Mycelium),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
+pub fn default_rival(player: Faction) -> Faction {
+    if player == Faction::Mycelium {
+        Faction::Terrans
+    } else {
+        Faction::Mycelium
+    }
+}
+
+/// Return the scenario identifier and its fully deployed, validated layout.
+/// Keep the authored colony seats. Commander contests always use v2, even
+/// if another map starts preserving its own terrain in the catalogue.
+#[allow(dead_code)]
+pub fn mineral_field(
+    player: Faction,
+    rival: Faction,
+) -> Result<(&'static str, RangeLayout), String> {
+    if player == rival {
+        return Err("choose two distinct factions".into());
+    }
+    if [player, rival].contains(&Faction::Mycelium) {
+        return Ok((
+            "living-veins",
+            modding::range_frontier::living_veins(player, rival)?,
+        ));
+    }
+    let field = &PROVING_GROUND_V2;
+    let stock = modding::range_economy::Balance::stock().initial_matter;
+    let map = prepare(field.layout()?, Some(field), false, [stock; 2])?;
+    let rules = Contest {
+        player,
+        rival,
+        ..Contest::stock()
+    };
+    Ok(("proving-ground-v2", rules.deploy(map)?))
+}
 
 impl Field {
     pub fn direction(&self, second: bool) -> &'static str {

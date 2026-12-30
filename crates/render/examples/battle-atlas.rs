@@ -1,6 +1,6 @@
 //! Bake the menu previews from the same world columns as the in-game minimap.
 //! cargo run --offline --profile sim-test -p render --example battle-atlas
-#[path = "../src/bin/blast/battle_maps.rs"]
+#[path = "../../battle_maps.rs"]
 mod maps;
 use maps::{FIELDS, SIDE};
 use sim_core::blast::{material, BlastRange};

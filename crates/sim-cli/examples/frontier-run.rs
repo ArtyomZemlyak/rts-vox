@@ -1,28 +1,34 @@
-//! Replayable, serial Living Veins encounter. No rendering or world edits.
+//! Serial mineral contest with the same starts as the client. No rendering.
+#[path = "../../battle_maps.rs"]
+#[allow(dead_code)] // Catalogue preview size and compass labels belong to the client.
+mod battle_maps;
 #[path = "../src/fixture.rs"]
 mod fixture;
 
 use modding::{
     clock::HZ,
-    range::RangeUnitKind as Kind,
-    range_frontier::{Contest, Faction, living_veins},
     range::strata::{MAT_ORE_ENERGY, MAT_ORE_FERRITE, MAT_ORE_RICH},
+    range::RangeUnitKind as Kind,
+    range_frontier::{Contest, Faction},
 };
 use sim_core::blast::{
-    BlastRange,
     battle::{Order, Phase},
+    BlastRange,
 };
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode};
 
 const HELP: &str = "\
 frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --player terrans|cybers|aliens|mycelium [--rival FACTION]
+    Choose distinct factions. The default rival is Mycelium, or Terrans for Mycelium.
+    Mycelium uses Living Veins. All other pairs use Proving Ground v2.
   --mode idle|player|auto   no local orders / tactical orders / CPU vs CPU
   --every N                 progress interval in ticks
   --out DIR                 write native tNNNNNN.bin at start, checkpoint and finish
   --allow-long              required above ten seconds of simulated time
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
+Ore percentages use confirmed ore only. Active hubs worked within the last 8 ticks.
 All ticks are absolute. The opening always runs, even when --start hides it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,17 +52,10 @@ struct Run {
 }
 
 fn faction(s: &str) -> Result<Faction, String> {
-    match s {
-        "terrans" => Ok(Faction::Terrans),
-        "cybers" => Ok(Faction::Cybers),
-        "aliens" => Ok(Faction::Aliens),
-        "mycelium" => Ok(Faction::Mycelium),
-        _ => Err(format!("unknown faction {s}")),
-    }
+    battle_maps::faction_arg(s).ok_or_else(|| format!("unknown faction {s}"))
 }
 
-fn options() -> Result<Run, String> {
-    let mut args = env::args().skip(1);
+fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut player = Contest::stock().player;
     let mut rival = None;
     let mut mode = Mode::Idle;
@@ -111,14 +110,9 @@ fn options() -> Result<Run, String> {
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
-    let fungus = Faction::Mycelium;
-    let rival = rival.unwrap_or(if player == fungus {
-        Faction::Terrans
-    } else {
-        fungus
-    });
-    if (player == fungus) == (rival == fungus) {
-        return Err("one seat must be mycelium and the other an expedition".into());
+    let rival = rival.unwrap_or_else(|| battle_maps::default_rival(player));
+    if player == rival {
+        return Err("choose two distinct factions".into());
     }
     let stop = stop.unwrap_or(HZ * 3);
     if start >= stop || every == 0 {
@@ -152,8 +146,13 @@ fn serial(r: &mut BlastRange) -> Result<(), String> {
     Ok(())
 }
 
-fn verify(r: &BlastRange, tick: u32) -> Result<(), String> {
+fn verify(r: &BlastRange, tick: u32, expected: Contest) -> Result<(), String> {
     let (rules, p) = r.frontier().ok_or("missing contest")?;
+    if rules != expected {
+        return Err(format!(
+            "tick={tick} contest rules or faction seats changed"
+        ));
+    }
     let ledger = &r.matter.economy.ledger;
     if !ledger.balanced() {
         return Err(format!(
@@ -171,9 +170,13 @@ fn verify(r: &BlastRange, tick: u32) -> Result<(), String> {
             r.worker_counts()
         ));
     }
-    let view = r.colony_view().ok_or("missing living network")?;
-    if p.account(rules.player == Faction::Mycelium).ore != view.delivered {
-        return Err(format!("tick={tick} colony delivery mismatch"));
+    if [rules.player, rules.rival].contains(&Faction::Mycelium) {
+        let view = r.colony_view().ok_or("missing living network")?;
+        if p.account(rules.player == Faction::Mycelium).ore != view.delivered {
+            return Err(format!("tick={tick} colony delivery mismatch"));
+        }
+    } else if r.colony_view().is_some() {
+        return Err(format!("tick={tick} unexpected living network"));
     }
     for side in [true, false] {
         if rules.faction(side) != Faction::Aliens && p.account(side).fabricated != 0 {
@@ -183,7 +186,7 @@ fn verify(r: &BlastRange, tick: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn orders(r: &BlastRange, faction: Faction) -> Vec<(usize, Order)> {
+fn orders(r: &BlastRange, rules: Contest) -> Vec<(usize, Order)> {
     let mut result = Vec::new();
     let Some(view) = r.enemy_ai_observation() else {
         return result;
@@ -191,10 +194,10 @@ fn orders(r: &BlastRange, faction: Faction) -> Vec<(usize, Order)> {
     for unit in view.units.iter().filter(|u| u.alive && u.allied) {
         let id = unit.id;
         if unit.kind == Kind::Tank && unit.armed {
-            let priority = if faction == Faction::Mycelium {
+            let priority = if rules.player == Faction::Mycelium {
                 Kind::Crawler
             } else {
-                Kind::Base
+                rules.rival.objective_unit()
             };
             let target = view
                 .units
@@ -217,7 +220,7 @@ fn orders(r: &BlastRange, faction: Faction) -> Vec<(usize, Order)> {
             }
         }
         // Visitors without replicators give an ordinary dig order at an exposed face.
-        if faction == Faction::Aliens
+        if rules.player == Faction::Aliens
             && unit.kind == Kind::Crawler
             && !r.hauling(id)
             && matches!(r.battle.actors[id].order, Order::Auto | Order::Hold)
@@ -256,21 +259,73 @@ fn orders(r: &BlastRange, faction: Faction) -> Vec<(usize, Order)> {
     result
 }
 
+// Match the client display: truncate at tenths and never round up to a win.
+fn percent(ore: u64, quota: u64) -> String {
+    let tenths = u128::from(ore.min(quota)) * 1000 / u128::from(quota);
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+#[derive(Default)]
+struct Hubs {
+    built: usize,
+    fabricators: usize,
+    mining: usize,
+    fabricating: usize,
+    sites: usize,
+    delivered: u128,
+    required: u128,
+}
+
+impl Hubs {
+    fn summary(&self, side: &str) -> String {
+        format!(
+            "{side}_hubs={} {side}_fabricators={} {side}_active_miners={} {side}_active_fabricators={} {side}_hub_sites={} {side}_hub_build_iu={}/{}",
+            self.built, self.fabricators, self.mining, self.fabricating,
+            self.sites, self.delivered, self.required
+        )
+    }
+}
+
+// A finished chassis alone is not evidence of extraction. Count each living
+// station once in the bounded history of confirmed cuts or converter output.
+fn industry(r: &BlastRange) -> [Hubs; 2] {
+    let mut sides = [Hubs::default(), Hubs::default()];
+    for (id, unit) in r.units.iter().enumerate() {
+        if !unit.status.alive || unit.kind != Kind::GrebenStorage || r.unit_under_construction(id) {
+            continue;
+        }
+        let hubs = &mut sides[usize::from(!r.allied(id))];
+        hubs.built += 1;
+        hubs.fabricators += usize::from(r.mass_fabricator(id));
+        if let Some(work) = r.industry_work().iter().find(|w| w.station == id) {
+            if work.edge.is_some() {
+                hubs.mining += 1;
+            } else {
+                hubs.fabricating += 1;
+            }
+        }
+    }
+    for site in r
+        .construction_progress_views()
+        .filter(|s| s.kind == Kind::GrebenStorage)
+    {
+        let hubs = &mut sides[usize::from(!site.allied)];
+        hubs.sites += 1;
+        hubs.delivered += u128::from(site.delivered);
+        hubs.required += u128::from(site.required);
+    }
+    sides
+}
+
 fn report(r: &BlastRange) {
-    let (_, p) = r.frontier().unwrap();
-    let c = r.colony_view().unwrap();
+    let (rules, p) = r.frontier().unwrap();
+    let c = r.colony_view();
     let l = &r.matter.economy.ledger;
-    let hubs = r
-        .units
-        .iter()
-        .enumerate()
-        .filter(|(i, u)| {
-            u.status.alive && u.kind == Kind::GrebenStorage && !r.unit_under_construction(*i)
-        })
-        .count();
+    let [player, rival] = industry(r);
+    let hubs = player.built + rival.built;
     let [a, b] = r.battle_counts();
     println!(
-        "FRONTIER_PROGRESS tick={} phase={:?} player_ore_iu={} rival_ore_iu={} player_fabricated_iu={} rival_fabricated_iu={} player_store_iu={} rival_store_iu={} live_player={a} live_rival={b} hubs={hubs} colony_mined_iu={} colony_delivered_iu={} connected={} held_iu={} sunk_iu={} ledger_delta_iu={}",
+        "FRONTIER_PROGRESS tick={} phase={:?} player_ore_iu={} rival_ore_iu={} player_fabricated_iu={} rival_fabricated_iu={} player_store_iu={} rival_store_iu={} live_player={a} live_rival={b} hubs={hubs} colony_mined_iu={} colony_delivered_iu={} connected={} held_iu={} sunk_iu={} ledger_delta_iu={} player_ore_pct={} rival_ore_pct={} colony={} {} {}",
         r.tick,
         r.battle.phase,
         p.player.ore,
@@ -279,18 +334,26 @@ fn report(r: &BlastRange) {
         p.rival.fabricated,
         r.side_store(true).unwrap().0,
         r.side_store(false).unwrap().0,
-        c.mined,
-        c.delivered,
-        c.nodes.iter().filter(|n| n.connected).count(),
+        c.map_or(0, |v| v.mined),
+        c.map_or(0, |v| v.delivered),
+        c.map_or(0, |v| v.nodes.iter().filter(|n| n.connected).count()),
         l.in_containers(),
         l.sunk_total(),
-        l.imbalance()
+        l.imbalance(),
+        percent(p.player.ore, rules.quota(true)),
+        percent(p.rival.ore, rules.quota(false)),
+        c.is_some(),
+        player.summary("player"),
+        rival.summary("rival"),
     );
 }
 
 fn run(opt: Run) -> Result<(), String> {
-    let map = living_veins(opt.player, opt.rival)?;
-    let rules = map.frontier.unwrap();
+    let (field, map) = battle_maps::mineral_field(opt.player, opt.rival)?;
+    let rules = map.frontier.ok_or("missing mineral contest")?;
+    if (rules.player, rules.rival) != (opt.player, opt.rival) {
+        return Err("deployed faction mismatch".into());
+    }
     let mut r = BlastRange::with_layout(fixture::config(), map)?;
     serial(&mut r)?;
     if opt.mode == Mode::Auto && !r.set_ai_vs_ai(true) {
@@ -301,7 +364,7 @@ fn run(opt: Run) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     println!(
-        "FRONTIER_BEGIN player={:?} rival={:?} mode={:?} hz={HZ} stop={} checkpoint={} player_goal_iu={} rival_goal_iu={}",
+        "FRONTIER_BEGIN player={:?} rival={:?} mode={:?} hz={HZ} stop={} checkpoint={} player_goal_iu={} rival_goal_iu={} field={field}",
         opt.player,
         opt.rival,
         opt.mode,
@@ -314,7 +377,7 @@ fn run(opt: Run) -> Result<(), String> {
     let mut log = Vec::new();
     let mut count = 0;
     for t in 0..=opt.stop {
-        verify(&r, t)?;
+        verify(&r, t, rules)?;
         let done = t == opt.stop || r.battle.phase != Phase::Fighting;
         let mark = t == opt.start || t == opt.checkpoint || done;
         if mark || (t >= opt.start && (t - opt.start) % opt.every == 0) {
@@ -337,7 +400,7 @@ fn run(opt: Run) -> Result<(), String> {
             break;
         }
         if opt.mode == Mode::Player && t % HZ == 0 {
-            for (id, order) in orders(&r, opt.player) {
+            for (id, order) in orders(&r, rules) {
                 if !r.battle_order(id, order, None) {
                     return Err(format!("tick={t} rejected={order:?}"));
                 }
@@ -364,7 +427,7 @@ fn run(opt: Run) -> Result<(), String> {
     }
     let mut commands = log.into_iter().peekable();
     for t in start..=end {
-        verify(&replay, t)?;
+        verify(&replay, t, rules)?;
         if t == end {
             break;
         }
@@ -375,6 +438,9 @@ fn run(opt: Run) -> Result<(), String> {
             }
         }
         replay.step();
+    }
+    if commands.next().is_some() {
+        return Err("unconsumed replay orders".into());
     }
     if replay.state_hash() != hash || opt.expected.is_some_and(|e| e != hash) {
         return Err(format!(
@@ -398,11 +464,130 @@ fn main() -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    match options().and_then(run) {
+    match options(env::args().skip(1)).and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("FRONTIER_FAIL fail=1 {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(words: &[&str]) -> Result<Run, String> {
+        options(words.iter().map(|s| (*s).to_owned()))
+    }
+
+    // Parse and deploy the actual RON layouts, without building a voxel world.
+    #[test]
+    fn all_ordered_pairs_use_the_client_starts() {
+        use Faction::*;
+        let seats = [
+            ("terrans", Terrans),
+            ("cybers", Cybers),
+            ("aliens", Aliens),
+            ("mycelium", Mycelium),
+        ];
+        let field = battle_maps::FIELDS
+            .iter()
+            .find(|f| f.name == "Полигон v2")
+            .unwrap();
+        let stock = modding::range_economy::Balance::stock().initial_matter;
+        let plain =
+            battle_maps::prepare(field.layout().unwrap(), Some(field), false, [stock; 2]).unwrap();
+        let mut counts = [0, 0];
+        for (a, player) in seats {
+            for (b, rival) in seats {
+                let parsed = parse(&["--player", a, "--rival", b]);
+                if player == rival {
+                    assert!(parsed.is_err());
+                    assert!(battle_maps::mineral_field(player, rival).is_err());
+                    continue;
+                }
+                let run = parsed.unwrap();
+                assert_eq!((run.player, run.rival), (player, rival));
+                let (name, mut map) = battle_maps::mineral_field(run.player, run.rival).unwrap();
+                let rules = Contest {
+                    player,
+                    rival,
+                    ..Contest::stock()
+                };
+                assert_eq!(map.frontier, Some(rules));
+                if [player, rival].contains(&Mycelium) {
+                    counts[0] += 1;
+                    assert_eq!(name, "living-veins");
+                    assert_eq!(map.colony.map(|c| c.allied), Some(player == Mycelium));
+                    assert!(map == modding::range_frontier::living_veins(player, rival).unwrap());
+                } else {
+                    counts[1] += 1;
+                    assert_eq!(name, "proving-ground-v2");
+                    assert!(map.colony.is_none());
+                    // Everything but the contest must match the normal v2 deployment.
+                    map.frontier = None;
+                    assert!(map == plain);
+                }
+            }
+        }
+        assert_eq!(counts, [6, 6]);
+    }
+
+    #[test]
+    fn modes_defaults_and_absolute_tick_guards() {
+        assert_eq!(
+            parse(&["--player", "mycelium"]).unwrap().rival,
+            Faction::Terrans
+        );
+        assert_eq!(
+            parse(&["--player", "cybers"]).unwrap().rival,
+            Faction::Mycelium
+        );
+        assert!(parse(&["--rival", "unknown"]).is_err());
+        assert!(parse(&["--mode", "unknown"]).is_err());
+        assert!(parse(&["--stop", "2", "--checkpoint", "2"]).is_err());
+        assert!(parse(&["--stop", "3", "--start", "2", "--checkpoint", "1"]).is_err());
+        assert!(parse(&["--every", "0"]).is_err());
+        let long = (10 * HZ + 1).to_string();
+        assert!(parse(&["--ticks", &long]).is_err());
+        for (word, mode) in [
+            ("idle", Mode::Idle),
+            ("player", Mode::Player),
+            ("auto", Mode::Auto),
+        ] {
+            let run = parse(&[
+                "--player",
+                "cybers",
+                "--rival",
+                "aliens",
+                "--mode",
+                word,
+                "--allow-long",
+                "--stop",
+                &long,
+                "--start",
+                "1",
+                "--checkpoint",
+                "2",
+                "--expect-hash",
+                "0xabc",
+                "--require-end",
+            ])
+            .unwrap();
+            assert_eq!(run.mode, mode);
+            assert_eq!((run.start, run.checkpoint, run.stop), (1, 2, 10 * HZ + 1));
+            assert_eq!(run.expected, Some(0xabc));
+            assert!(run.require_end);
+        }
+    }
+
+    #[test]
+    fn ore_display_does_not_claim_a_win_before_the_quota() {
+        assert_eq!(percent(0, 3), "0.0");
+        assert_eq!(percent(1, 3), "33.3");
+        assert_eq!(percent(u64::MAX - 1, u64::MAX), "99.9");
+        assert_eq!(percent(3, 3), "100.0");
+        assert_eq!(percent(4, 3), "100.0");
     }
 }

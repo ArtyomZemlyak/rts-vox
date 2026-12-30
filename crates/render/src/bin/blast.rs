@@ -101,7 +101,7 @@ mod camera_impulse;
 mod combat_lights;
 #[path = "blast/fragments.rs"]
 mod fragments;
-#[path = "blast/battle_maps.rs"]
+#[path = "../../../battle_maps.rs"]
 mod battle_maps;
 #[path = "blast/expedition.rs"]
 mod expedition;
@@ -1506,7 +1506,7 @@ fn main() {
             && !edit && !battle_preset && !world_battle && !commander_battle && skirmish.is_none()
             && play_recording.is_none() && !start_laboratory && gun_kind.is_none(),
             "--frontier is a separate mineral contest");
-        let rival = frontier_rival.unwrap_or(if player == Faction::Mycelium { Faction::Terrans } else { Faction::Mycelium });
+        let rival = frontier_rival.unwrap_or_else(|| battle_maps::default_rival(player));
         assert_ne!(player, rival, "choose two distinct factions");
         assert!(zone.is_none() || [player, rival].contains(&Faction::Mycelium),
             "automatic commander starts have no colony camera");
