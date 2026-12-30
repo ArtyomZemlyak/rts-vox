@@ -5,6 +5,8 @@ use bevy::{mesh::VertexAttributeValues, prelude::*, render::render_resource::Pri
 use bevy::{platform::collections::HashMap, render::render_resource::IndexFormat};
 use std::sync::Arc;
 
+mod cutout;
+
 // Shared by the water and opaque transport passes. A bounded envelope keeps
 // BLAS construction predictable, including during simultaneous disassembly.
 pub const MAX_FACES: usize = 1_048_576; // per BLAS
@@ -122,6 +124,24 @@ impl Coating {
     }
 }
 
+fn visit_triangles(
+    n: usize,
+    indices: Option<&bevy::mesh::Indices>,
+    mut visit: impl FnMut([usize; 3]) -> Option<()>,
+) -> Option<()> {
+    if let Some(ix) = indices {
+        let mut ids = ix.iter();
+        while let Some(a) = ids.next() {
+            visit([a, ids.next()?, ids.next()?])?;
+        }
+    } else {
+        for a in (0..n).step_by(3) {
+            visit([a, a + 1, a + 2])?;
+        }
+    }
+    Some(())
+}
+
 impl Surface {
     pub fn len(&self) -> usize {
         self.faces.len()
@@ -233,13 +253,35 @@ impl Surface {
             return None;
         }
         let indices = mesh.try_indices_option().ok()?;
+        let chart = |uv: &[[f32; 2]], [a, b, c]: [usize; 3]| {
+            cutout::Chart::new(
+                [
+                    Vec2::from(*uv.get(a)?),
+                    Vec2::from(*uv.get(b)?),
+                    Vec2::from(*uv.get(c)?),
+                ],
+                Vec3::new(opacity(a)?, opacity(b)?, opacity(c)?),
+            )
+        };
+        // Count before sampling, so all occurrences including the first
+        // use a single coverage estimate. No page or asset survives the call.
+        let mut patterns = cutout::Patterns::default();
+        if let (Some(uv), Some(_)) = (uv, cut) {
+            if n >= 3 * cutout::MIN_REPEATS {
+                visit_triangles(n, indices, |ids| {
+                    patterns.count(chart(uv, ids)?);
+                    Some(())
+                })?;
+                patterns.allocate();
+            }
+        }
         let mut vertices = Vec::with_capacity(v.len().min(n / 3));
         let mut corners = Vec::with_capacity(n);
         let mut weld = HashMap::<[u32; 3], u32>::with_capacity(v.len().min(n / 3));
         let mut faces = Vec::with_capacity(n / 3);
         let mut masks = Vec::new();
         let mut sampled_cutout = false;
-        let mut triangle = |a, b, c| -> Option<()> {
+        visit_triangles(n, indices, |[a, b, c]| {
             let p = Vec3::from(*v.get(a)?);
             let q = Vec3::from(*v.get(b)?);
             let r = Vec3::from(*v.get(c)?);
@@ -256,59 +298,25 @@ impl Surface {
             let mut rgb = (color(a)? + color(b)? + color(c)?) / 3.;
             let mut coat = constant;
             if let Some(uv) = uv {
-                let ua = Vec2::from(*uv.get(a)?);
-                let ub = Vec2::from(*uv.get(b)?);
-                let uc = Vec2::from(*uv.get(c)?);
-                let mid = (ua + ub + uc) / 3.;
-                if !mid.is_finite() {
-                    return None;
-                }
                 if let Some((threshold, alpha)) = cut {
-                    let va = Vec3::new(opacity(a)?, opacity(b)?, opacity(c)?);
-                    if !va.is_finite() {
-                        return None;
-                    }
-                    let (ca, cb, cc) = (color(a)?, color(b)?, color(c)?);
-                    let mut mask = [0u32; 2];
-                    let mut lit = Vec3::ZERO;
-                    let mut hits = 0u32;
-                    // Rows hold 15,13,11,...,1 triangles. Interleave upright
-                    // and inverted centroids exactly as in ray_surface.wgsl.
-                    for y in 0..8 {
-                        for i in 0..(15 - 2 * y) {
-                            // Keep exact integer weights out of 24 until the last
-                            // divide. Rounded thirds can lose an opaque sample
-                            // exactly on the threshold, even with unit vertex alpha.
-                            let d = 1 + (i & 1);
-                            let u = (3 * (i / 2) + d) as f32;
-                            let v = (3 * y + d) as f32;
-                            let w = 24. - u - v;
-                            let p = (ua * w + ub * u + uc * v) / 24.;
-                            if !p.is_finite() {
-                                return None;
-                            }
-                            let a = alpha(p) * (va.dot(Vec3::new(w, u, v)) / 24.);
-                            if !a.is_finite() {
-                                return None;
-                            }
-                            if a < threshold {
-                                continue;
-                            }
-                            let bit = y * (16 - y) + i;
-                            mask[bit >> 5] |= 1u32 << (bit & 31);
-                            hits += 1;
-                            lit += sample(p).rgb * ((ca * w + cb * u + cc * v) / 24.);
-                        }
-                    }
+                    let key = chart(uv, [a, b, c])?;
+                    let pattern = patterns.resolve(key, threshold, alpha, &sample)?;
                     sampled_cutout = true;
-                    if hits == 0 {
+                    let mask = pattern.mask([p, q, r]);
+                    if mask == [0; 2] {
                         return Some(());
                     }
                     masks.push(mask);
-                    rgb = lit / hits as f32;
-                    coat = sample(mid);
-                    coat.rgb = Vec3::ONE;
+                    rgb = pattern.tint([color(a)?, color(b)?, color(c)?]);
+                    coat = pattern.coat;
                 } else {
+                    let ua = Vec2::from(*uv.get(a)?);
+                    let ub = Vec2::from(*uv.get(b)?);
+                    let uc = Vec2::from(*uv.get(c)?);
+                    let mid = (ua + ub + uc) / 3.;
+                    if !mid.is_finite() {
+                        return None;
+                    }
                     let [r, s, t] = [ua, ub, uc].map(|p| sample(p.lerp(mid, 0.5)));
                     let roughness2 = r.roughness * r.roughness
                         + s.roughness * s.roughness
@@ -336,17 +344,7 @@ impl Surface {
             }
             faces.push(coat.encode(norm, rgb)?);
             Some(())
-        };
-        if let Some(ix) = indices {
-            let mut ids = ix.iter();
-            while let Some(a) = ids.next() {
-                triangle(a, ids.next()?, ids.next()?)?;
-            }
-        } else {
-            for a in (0..n).step_by(3) {
-                triangle(a, a + 1, a + 2)?;
-            }
-        }
+        })?;
         // A fully transparent, valid image has no geometry. Keep it
         // distinct from a missing texture or malformed triangle stream.
         (sampled_cutout || !faces.is_empty()).then(|| {
