@@ -311,6 +311,19 @@ impl Skin {
         }
     }
 
+    /// A knot embedded in two adjacent triangles of scouting film.
+    /// Keep the six-sided foot, equator and vertex order for the ray proxy.
+    /// Let the upper shoulder merge below the film's passing crest.
+    pub(super) fn sheet_knot(&mut self, p: Vec3, r: f32, tint: Vec3) {
+        let foot = Vec3::Y*r*0.74;
+        let fold = (p.x*0.43+p.z*0.27).sin();
+        self.strand(&[
+            (p-foot, r*0.22), (p-foot*0.63, r*0.78), (p, r),
+            (p+Vec3::Y*(0.41*r), r*0.88),
+            (p+Vec3::Y*((0.515+0.025*fold)*r), r*0.19),
+        ], 6, tint*0.65, tint);
+    }
+
     /// Capsule-like living knots with a round shoulder and tapered tips.
     pub(super) fn bud(&mut self, center: Vec3, axis: Vec3, r: f32, tint: Vec3, sides: u32) {
         self.strand(&[
@@ -539,6 +552,30 @@ mod tests {
                 if face[0] == 150 { assert!(normal.y > 0.); }
                 if face[0] == 151 { assert!(normal.y < 0.); }
             }
+        }
+    }
+
+    #[test]
+    fn mycelium_sheet_knot_keeps_the_support_and_ray_layout() {
+        for r in [0.48, 0.61, 0.75] {
+            let p = Vec3::new(73.5, 4.3, 12.5);
+            let mut old = Skin::default();
+            old.bud(p, Vec3::Y*r*0.74, r, GOLD, 6);
+            let mut skin = Skin::default();
+            skin.sheet_knot(p, r, GOLD);
+            check_closed(&skin);
+            assert_eq!(skin.indices, old.indices);
+            assert_eq!(skin.xyz[..18], old.xyz[..18]);
+            assert_eq!(skin.xyz[30], old.xyz[30]);
+            let tip = Vec3::from(skin.xyz[31]);
+            assert_eq!((tip.x, tip.z), (p.x, p.z));
+            assert!((tip.y-p.y) < 0.55*r && (tip.y-p.y) > 0.48*r);
+            let mut plan = ray_proxy::Plan::default();
+            plan.record(ray_proxy::Piece::Bud, skin.xyz.len());
+            assert_eq!(plan.faces(), 8);
+            let proxy = plan.build(&skin.finish().0).unwrap();
+            assert_eq!(proxy.count_vertices(), 6);
+            assert_eq!(proxy.indices().unwrap().len(), 24);
         }
     }
 

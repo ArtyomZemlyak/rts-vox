@@ -105,6 +105,7 @@ pub(super) fn signature(view: &ColonyView, page: usize) -> u64 {
         let n = &view.nodes[i];
         if !n.live { continue; }
         (i, n.at, tier(n.strength), n.scout, n.source, n.connected, n.parent, n.neighbours().len()).hash(&mut h);
+        if n.neighbours().len() > 2 { sheet_knot(view, i).hash(&mut h); }
         for &next in n.neighbours() {
             let j = next as usize;
             if let Some(t) = view.nodes.get(j) {
@@ -155,6 +156,36 @@ pub(super) fn patch(view: &ColonyView, page: usize, plan: Option<&mut ray_proxy:
     skin
 }
 
+// A folded junction needs both real triangles of a filled square.
+// Only look up direct neighbours of the owner: a cut, recycled slot
+// or newly paid route is already covered by canopy's one-hop dirty set.
+fn filled_corner<'a>(i: u32, scout: impl Fn(u32) -> Option<(Cell, &'a [u32])>) -> bool {
+    let Some(([x, y, z], links)) = scout(i) else { return false };
+    if links.len() < 3 { return false; }
+    for &d in links {
+        let Some(([u, h, v], across)) = scout(d) else { continue };
+        if h != y || u.abs_diff(x) != 1 || v.abs_diff(z) != 1 || !across.contains(&i) { continue; }
+        let mut arms = 0;
+        for &k in links {
+            let Some((p, back)) = scout(k) else { continue };
+            let arm = if p == [x, y, v] { 1 } else if p == [u, y, z] { 2 } else { continue };
+            if back.contains(&i) && back.contains(&d) && across.contains(&k) {
+                arms |= arm;
+                if arms == 3 { return true; }
+            }
+        }
+    }
+    false
+}
+
+fn sheet_knot(view: &ColonyView, i: usize) -> bool {
+    filled_corner(i as u32, |id| {
+        let n = view.nodes.get(id as usize)?;
+        (id != 0 && n.live && n.connected && n.scout && !n.source)
+            .then(|| (n.at, n.neighbours()))
+    })
+}
+
 // A slot owns its own bud and only edges whose other ID is greater.
 // Each primitive closes over its own vertex range and local indices.
 pub(super) fn emit(
@@ -174,7 +205,11 @@ pub(super) fn emit(
         if degree != 2 {
             let w = if degree > 2 { 1.04*r } else { r.min(0.54) };
             let base = skin.xyz.len();
-            skin.bud(p, Vec3::Y*w*0.74, w, color, 6);
+            if degree > 2 && sheet_knot(view, i) {
+                skin.sheet_knot(p, w, color);
+            } else {
+                skin.bud(p, Vec3::Y*w*0.74, w, color, 6);
+            }
             if let Some(plan) = plan.as_deref_mut() {
                 plan.record(Piece::Bud, skin.xyz.len() - base);
             }
@@ -480,6 +515,29 @@ pub(super) fn active(view: &ColonyView, supported: impl Fn(Cell) -> bool) -> (Sk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mycelium_sheet_knot_needs_both_live_triangles_on_one_level() {
+        let cells = [[8,4,5], [7,4,5], [8,4,6], [7,4,6]];
+        let links: [&[u32]; 4] = [&[3,1,2], &[0,3], &[3,0], &[2,0,1]];
+        let check = |p: &[Cell], edges: &[&[u32]], skip| {
+            filled_corner(0, |i| (i != skip).then(|| (p[i as usize], edges[i as usize])))
+        };
+        assert!(check(&cells, &links, u32::MAX));
+        for i in 0..4 {
+            // Unavailable includes a live anchor or a non-scout.
+            assert!(!check(&cells, &links, i));
+            let mut step = cells;
+            step[i as usize][1] += 1;
+            assert!(!check(&step, &links, u32::MAX));
+            for &j in links[i as usize] {
+                let mut broken = links;
+                let keep: Vec<_> = links[i as usize].iter().copied().filter(|&k| k != j).collect();
+                broken[i as usize] = &keep;
+                assert!(!check(&cells, &broken, u32::MAX));
+            }
+        }
+    }
 
     #[test]
     fn mycelium_strength_widens_a_live_path_and_dries_detached_links() {
