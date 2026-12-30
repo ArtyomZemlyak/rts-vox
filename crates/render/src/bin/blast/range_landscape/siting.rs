@@ -1,5 +1,5 @@
 //! Horizontal clearance for the two LODs of a fitted survey rock.
-//! Built only on installation of an independent, detailed landscape.
+//! Built once on installation of an independent landscape, including auto surveys.
 //! Rows store half-open XZ rectangles in dm, including all water owners.
 use super::{BlastRange, RangeLayout, Transform, Vec2, Vec3};
 
@@ -69,7 +69,13 @@ impl Clearance {
         }
     }
 
-    pub(super) fn clear(&self, pose: &Transform, extent: Vec3) -> bool {
+    pub(super) fn clear(
+        &self,
+        map: &RangeLayout,
+        pose: &Transform,
+        extent: Vec3,
+        stems: bool,
+    ) -> bool {
         let h = pose.scale * extent;
         let r = pose.rotation;
         let reach = (r * Vec3::X).abs() * h.x
@@ -80,11 +86,33 @@ impl Clearance {
         if lo.x < 0 || lo.z < 0 || hi.x > self.width || hi.z > self.depth {
             return false;
         }
-        (lo.z / ROW..=(hi.z - 1) / ROW).all(|row| {
+        let clear = (lo.z / ROW..=(hi.z - 1) / ROW).all(|row| {
             self.rows[row as usize].iter().all(|&[x, z, u, w]| {
                 lo.x >= u || hi.x <= x || lo.z >= w || hi.z <= z
             })
-        })
+        });
+        if !clear || !super::cutbanks::clear_of_roads(map, pose.translation, r, h) {
+            return false;
+        }
+        if stems && map.forest_regions.as_ref().is_none_or(|regions| !regions.is_empty()) {
+            // Check the final projected box against only the habitat cells
+            // it touches. Protect the trunk plus the same 2 dm allowance
+            // as beds::clear_stems, even at the corner of a rotated slab.
+            let x = (lo.x - 2).max(0) as u32;
+            let z = (lo.z - 2).max(0) as u32;
+            let u = (hi.x + 2).min(self.width) as u32;
+            let w = (hi.z + 2).min(self.depth) as u32;
+            for j in z / 28..w.div_ceil(28) {
+                for i in x / 28..u.div_ceil(28) {
+                    if let Some(tree) = modding::range::TreeSite::in_cell(Some(map), i, j) {
+                        if (x..u).contains(&tree.x) && (z..w).contains(&tree.z) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 }
 
@@ -116,6 +144,53 @@ mod tests {
     }
 
     #[test]
+    fn survey_siting_checks_rotated_lips_against_roads_ore_and_stems() {
+        use modding::range::{RangeForest, RangeRoad, TreeSite};
+        let mut map = RangeLayout::from_ron(include_str!(
+            "../../../../../../data/range-cover.ron"
+        )).unwrap();
+        map.size = [320, 256, 192];
+        map.clear_min = [0, 0];
+        map.clear_max = [12, 12];
+        map.zones.clear();
+        map.blocks.clear();
+        map.initial_debris.clear();
+        map.roads.clear();
+        map.forest_regions = Some(vec![RangeForest {
+            min: [112, 112],
+            max: [140, 140],
+            density: 100,
+            fade_at_edge: false,
+            habitat: String::new(),
+            tree_height: None,
+        }]);
+        let site = TreeSite::in_cell(Some(&map), 4, 4).unwrap();
+        let (x, z) = (site.x as i32, site.z as i32);
+        let mut pose = Transform::from_xyz(x as f32, 96., (z - 22) as f32)
+            .with_scale(Vec3::new(48., 15., 8.));
+        let extent = Vec3::splat(0.5);
+        let sites = Clearance::land(&map);
+        assert!(sites.clear(&map, &pose, extent, true));
+        pose.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        assert!(sites.clear(&map, &pose, extent, false));
+        assert!(!sites.clear(&map, &pose, extent, true));
+        map.forest_regions = Some(Vec::new());
+        assert!(sites.clear(&map, &pose, extent, true));
+        map.roads.push(RangeRoad { width: 16, points: vec![[32, z], [208, z]] });
+        assert!(!sites.clear(&map, &pose, extent, true));
+        map.roads.clear();
+        map.blocks.push(RangeBlock {
+            min: [x, 71, z],
+            max: [x + 2, 82, z + 2],
+            material: 17,
+        });
+        let sites = Clearance::land(&map);
+        assert!(!sites.clear(&map, &pose, extent, true));
+        pose.rotation = Quat::IDENTITY;
+        assert!(sites.clear(&map, &pose, extent, true));
+    }
+
+    #[test]
     fn survey_siting_respects_water_owners_and_track_edges_across_rows() {
         let mut map = RangeLayout::from_ron(include_str!(
             "../../../../../../data/range-cover.ron"
@@ -141,15 +216,15 @@ mod tests {
         for x in [114., 214., 314.] {
             pose.translation.x = x;
             pose.rotation = Quat::IDENTITY;
-            assert!(sites.clear(&pose, extent));
+            assert!(sites.clear(&map, &pose, extent, false));
             pose.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-            assert!(!sites.clear(&pose, extent));
+            assert!(!sites.clear(&map, &pose, extent, false));
         }
         pose.translation.x = 32.;
-        assert!(!sites.clear(&pose, extent));
+        assert!(!sites.clear(&map, &pose, extent, false));
         pose.translation = Vec3::new(430., 80., 260.);
-        assert!(sites.clear(&pose, extent));
+        assert!(sites.clear(&map, &pose, extent, false));
         pose.translation.z += 10.;
-        assert!(!sites.clear(&pose, extent));
+        assert!(!sites.clear(&map, &pose, extent, false));
     }
 }

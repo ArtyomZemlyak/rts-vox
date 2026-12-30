@@ -504,6 +504,13 @@ fn transported_stone(sample: Option<[u8; 4]>) -> (f32, f32) {
     (fresh * (0.6 + 0.4 * face), blocks * (1. - 0.52 * silt))
 }
 
+// Auto surveys carry the fitted mound surface and the ordinary rock mask.
+// Channel 23 can strengthen that mask, but is not a placement prerequisite.
+fn linked_outcrops(layers: u32, layout: Option<&RangeLayout>) -> bool {
+    layers >= render::ground_survey::SCREE_LAYERS
+        || layout.is_some_and(|map| map.rockbed.is_some())
+}
+
 /// Survey-driven cliff outcrop, talus skirt, and scree-fan rock placement for all non-PG maps.
 /// Uses map-relative elevation (`sim.ground_level()`), separate cliff vs scree budgets, per-tile
 /// quotas, and 2D coprime grid permutations so 1 km² rocky maps receive uniform coverage across
@@ -521,7 +528,7 @@ fn place_survey_rocks(
         return;
     }
     let layout = sim.layout.as_ref();
-    let linked = fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let linked = linked_outcrops(fields.layers(), layout);
     let base_y = sim.ground_level();
     let volcanic_low = base_y <= 96
         && matches!(
@@ -785,6 +792,7 @@ fn mound_pose(
     size: Vec3,
     seed: u32,
     short_side: u32,
+    structural: bool,
     elevation: impl FnMut(i32, i32) -> i32,
 ) -> Option<Transform> {
     let yaw = (roll(seed, 1) - 0.5) * 1.33
@@ -804,7 +812,7 @@ fn mound_pose(
         rotation: Quat::from_euler(EulerRot::YXZ, yaw, roll_x * fraction, roll_z * fraction),
         scale: crest * Vec3::new(0.97, 1.08, 0.88),
     };
-    if fraction < 1. && (crest.y < 1. || !seat_boulder(&mut pose, elevation)) {
+    if (fraction < 1. || structural) && (crest.y < 1. || !seat_boulder(&mut pose, elevation)) {
         return None;
     }
     Some(pose)
@@ -820,6 +828,17 @@ fn place(
     if pg_authored {
         road_cut(sim, fields, &mut emit);
     }
+    let independent = sim.layout.as_ref().filter(|_| !pg_authored);
+    let weathering = fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let linked = linked_outcrops(fields.layers(), independent);
+    let clearance = independent.map(|map| (map, siting::Clearance::new(sim, map)));
+    let clear = |pose: &Transform, extent: Vec3| {
+        clearance.as_ref().is_none_or(|(map, sites)| {
+            // Leave the implicit woodland of legacy sandboxes unchanged.
+            let stems = linked || map.scattered_forest || map.forest_regions.is_some();
+            sites.clear(map, pose, extent, stems)
+        })
+    };
     // The small elliptical rock mounds around the eastern pool (PG) or quarry
     // outcrops (`range-quarries.ron`) have real collision. Fit a closed scan
     // to each one, keyed to its own destructible crest.
@@ -839,9 +858,16 @@ fn place(
                 (mound.max[i] - mound.min[i]) as f32
             }));
             let short_side = layout.size[0].min(layout.size[2]);
-            let Some(pose) = mound_pose(anchor, size, seed, short_side, |u, v| ground(sim, u, v)) else {
+            let Some(pose) = mound_pose(anchor, size, seed, short_side, layout.rockbed.is_some(), |u, v| {
+                ground(sim, u, v)
+            }) else {
                 continue;
             };
+            if !clear(&pose, Vec3::splat(0.5))
+                || (independent.is_some() && grass::is_water_submerged(sim, x, top, z))
+            {
+                continue;
+            }
             emit(Placement {
                 anchor,
                 pose,
@@ -857,10 +883,7 @@ fn place(
         Headland,
         Weathered,
     }
-    let weathering = fields.layers() >= render::ground_survey::SCREE_LAYERS;
     let area_tone = rim_tone_enabled() && fields.layers() > 8;
-    let independent = sim.layout.as_ref().filter(|_| weathering && !pg_authored);
-    let clearance = independent.map(|map| siting::Clearance::new(sim, map));
     let mut cover = weathered::Cover::default();
     let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> bool {
         if site == Site::Weathered && !cover.clear(x, z, length) {
@@ -871,12 +894,8 @@ fn place(
         if y < 1 || !natural(sim, anchor) {
             return false;
         }
-        if let Some(map) = independent {
-            if grass::is_water_submerged(sim, x, y, z)
-                || (face && !beds::clear_stems(map, x, z, length))
-            {
-                return false;
-            }
+        if independent.is_some() && grass::is_water_submerged(sim, x, y, z) {
+            return false;
         }
         let r = |i| roll(seed, i);
         let slope = downhill(sim, x, z, (length * 0.26).clamp(3., 25.) as i32);
@@ -933,9 +952,9 @@ fn place(
                 return false;
             }
             if !profile.exposed(pose.translation, rotation, scale, floor)
-                || sim.layout.as_ref().is_some_and(|map| {
+                || (pg_authored && sim.layout.as_ref().is_some_and(|map| {
                     !cutbanks::clear_of_roads(map, pose.translation, rotation, scale * profile.extent)
-                })
+                }))
             {
                 return false;
             }
@@ -943,17 +962,13 @@ fn place(
         if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
             return false;
         }
-        if let (Some(map), Some(sites)) = (independent, &clearance) {
-            // The two closed stones are centred unit scans. Open scans
-            // keep their measured asymmetric lips at both mesh LODs.
-            let extent = profiles.get(kind).map_or(Vec3::splat(0.5), |p| p.extent);
-            if !sites.clear(&pose, extent)
-                || (!face && !cutbanks::clear_of_roads(map, pose.translation, rotation, scale * extent))
-            {
-                return false;
-            }
+        // Fit first. Both open LODs share a conservative extent, while
+        // the closed boulders and crest stones use a centred unit box.
+        let extent = profiles.get(kind).map_or(Vec3::splat(0.5), |p| p.extent);
+        if !clear(&pose, extent) {
+            return false;
         }
-        if weathering {
+        if linked {
             cover.mark(x, z, length);
         }
         // Open faces all share the same scan basis, including hand-placed
@@ -997,7 +1012,7 @@ fn place(
     }
     if !pg_authored {
         place_survey_rocks(sim, fields, &mut |x, z, length, seed, face| {
-            let site = if face && weathering { Site::Weathered } else { Site::Loose };
+            let site = if face && linked { Site::Weathered } else { Site::Loose };
             fit(x, z, length, seed, face, site)
         });
         return;
@@ -1496,6 +1511,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rockbed_links_auto_survey_faces_without_an_extra_layer() {
+        use render::ground_survey::{LAYERS, SCREE_LAYERS};
+        let mut map = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        assert!(!linked_outcrops(LAYERS, Some(&map)));
+        assert!(linked_outcrops(SCREE_LAYERS, Some(&map)));
+        map.rockbed = Some(modding::range::Rockbed { seed: 7 });
+        assert!(linked_outcrops(LAYERS, Some(&map)));
+        assert_eq!(transported_stone(None), (0., 0.));
+        let size = Vec3::new(28., 12., 28.);
+        let place = |structural, floor| {
+            mound_pose([80, 112, 80], size, 73, 320, structural, |_, _| floor)
+        };
+        assert!(place(false, 78).is_some());
+        assert!(place(true, 78).is_none());
+        assert!(place(true, 112).is_some());
+    }
+
+    #[test]
     fn mound_outcrop_preserves_small_rocks_and_sits_on_large_crests() {
         let small = Vec3::new(36., 10., 36.);
         assert_eq!(mound_outcrop(small, 640), (small, 1.));
@@ -1510,7 +1543,7 @@ mod tests {
             max: [640, 127, 272],
         };
         let seed = hash(534 ^ 136_u32.rotate_left(16));
-        let pose = mound_pose([534, 127, 136], size, seed, 640, |x, z| {
+        let pose = mound_pose([534, 127, 136], size, seed, 640, false, |x, z| {
             mound.height(x, z).unwrap_or(48)
         }).unwrap();
         for (u, v) in FOOTPRINT {
