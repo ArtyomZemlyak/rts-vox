@@ -8,6 +8,9 @@ pub(super) use sim_core::blast::read_model::geometry::Revision;
 #[cfg(test)]
 use sim_core::blast::read_model::geometry::View;
 use sim_core::blast::read_model::geometry::{Cursor, Mesh as Snapshot, Sampling};
+#[path = "witness/holdfast.rs"]
+pub(super) mod holdfast;
+
 pub(super) struct Pending {
     revision: Revision,
     publish: Option<(ModelKey, GroupMask, u64)>,
@@ -2771,6 +2774,8 @@ pub(super) fn update(
     debris_art: Res<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: Local<PristineTemplateCache>,
+    mut tissue: Local<holdfast::Materials>,
+    mut anatomy: Local<holdfast::Cache>,
     geometry: Option<Res<PolygonModels>>,
     lab: Option<Res<laboratory::Laboratory>>,
     atlas: Option<Res<model_atlas::Atlas>>,
@@ -2824,8 +2829,14 @@ pub(super) fn update(
         art.emitted.clear();
         art.cuts.clear();
         cache.seg_emitted.clear();
+        anatomy.clear();
         art.generation = scene.generation;
     }
+    // Replacing an authored body need not change the damage counter.
+    anatomy.invalidate(&scene.sim, |id| {
+        if let Some(slot) = art.pending.get_mut(id) { *slot = None; }
+        if let Some(slot) = art.seen.get_mut(id) { *slot = None; }
+    });
     art.geometry.update(
         &scene.sim,
         scene.generation,
@@ -2871,7 +2882,7 @@ pub(super) fn update(
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
                 // Darken immediately while the bounded mesh worker bakes soot.
-                if let Some(burned) = pbr.burned_for(&mat.0) {
+                if let Some(burned) = tissue.burned_for(&mat.0).or_else(|| pbr.burned_for(&mat.0)) {
                     mat.0 = burned;
                 } else if let Some(model) = atlas.as_ref().filter(|a| a.clean == mat.0) {
                     mat.0 = model.burned.clone();
@@ -2886,13 +2897,18 @@ pub(super) fn update(
             commands.entity(entity).despawn();
         }
     }
-    let mut material = |art: &WitnessArt, finish: Surface, dead: bool, heat| {
+    let mut material = |art: &WitnessArt, finish: Surface, dead: bool, heat, organic: bool| {
         let Surface::Finish(finish) = finish else {
             return pbr.surface(finish, model_atlas::PbrState::attached(dead), heat).unwrap_or_else(|| {
                 let bank = if dead { &art.burned_materials } else { &art.materials };
                 bank[look::Finish::Plate as usize].clone()
             });
         };
+        if organic {
+            if let Some(materials) = pbr.materials.as_deref_mut() {
+                return tissue.get(finish, dead, materials, pbr.images.as_deref_mut());
+            }
+        }
         if finish == model_atlas::CHANNEL {
             let atlas = atlas.as_deref().expect("static model materials");
             if dead { atlas.burned.clone() } else { atlas.clean.clone() }
@@ -3021,7 +3037,7 @@ pub(super) fn update(
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(part.handle.clone()),
-                    MeshMaterial3d(material(art,part.finish,false,None)),
+                    MeshMaterial3d(material(art,part.finish,false,None,false)),
                     transform,
                     Witness(id, part.local, part.segment, part.turret),
                 ));
@@ -3109,7 +3125,7 @@ pub(super) fn update(
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(part.handle),
-                    MeshMaterial3d(material(art,part.finish,unit.revision.dead,heat)),
+                    MeshMaterial3d(material(art,part.finish,unit.revision.dead,heat,false)),
                     transform,
                     Witness(id, part.local, part.segment, part.turret),
                 ));
@@ -3153,7 +3169,9 @@ pub(super) fn update(
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(handle),
-                    MeshMaterial3d(material(art,b.finish,unit.revision.dead,heat)),
+                    MeshMaterial3d(material(
+                        art, b.finish, unit.revision.dead, heat, polygonal && anatomy.active(id),
+                    )),
                     transform,
                     Witness(id, b.local, b.segment, b.turret),
                 ));
@@ -3206,11 +3224,19 @@ pub(super) fn update(
             publish = groups;
             ModelDraw { pack, polygonal, shared, atlas:batched }
         });
+        let growth = if model.is_none() && revision.kind == RangeUnitKind::Base {
+            anatomy.register(&scene.sim, id).filter(|_| polygonal)
+        } else {
+            None
+        };
         art.pending[id] = Some(Pending {
             revision,
             publish,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 if let Some(authored) = authored {
+                    if let Some(growth) = growth {
+                        return growth.build(&snapshot, &authored);
+                    }
                     build_body(
                         &snapshot,
                         &authored,

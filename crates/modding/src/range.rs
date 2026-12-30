@@ -395,6 +395,16 @@ pub struct RangeBody {
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuel: Option<[u8; 3]>,
+    /// Optional body-wide presentation. Omitted on legacy bodies because the
+    /// canonical RON is embedded verbatim in snapshots and checksums.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<StudioSurface>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum StudioSurface {
+    /// Rigid fruiting body with a fluted stem, shelf flesh and pore margins.
+    Polypore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -487,6 +497,34 @@ impl RangeBody {
         })
     }
 
+    fn valid_surface(&self, kind: RangeUnitKind) -> bool {
+        let Some(StudioSurface::Polypore) = self.surface else { return true };
+        if kind != RangeUnitKind::Base || self.assembly.is_some() || self.mobility.is_some()
+            || self.rotating_at.is_some() || self.voxels.is_none()
+            || !self.micro.is_empty() || !self.cuts.is_empty()
+        {
+            return false;
+        }
+        // Studio Polypore v1. These are authored role/finish pairs, not
+        // material IDs. A matching palette alone never opts a body in.
+        let mut mask = 0u8;
+        let mut solid = 0usize;
+        for code in self.voxel_codes() {
+            mask |= match code {
+                Some(0) => continue,
+                Some(0xf1) => 1, // iris flesh
+                Some(0xb1) => 2, // recessed folds
+                Some(0x81) => 4, // ivory edge
+                Some(0x71) => 8, // honey veins
+                Some(0x52) => 16, // core
+                _ => return false,
+            };
+            solid += 1;
+            if solid > 65_536 { return false; }
+        }
+        mask == 31
+    }
+
     fn valid(&self, kind: RangeUnitKind) -> bool {
         if self.assembly.as_ref().is_some_and(|a| !a.valid()) { return false; }
         // Locomotion and the head split are part of the rules, never inferred
@@ -533,6 +571,7 @@ impl RangeBody {
                     && (1..=48).contains(&self.parts.len())
                     && self.parts.iter().all(|p| inside(&p.min, &p.max)),
             }
+            && self.valid_surface(kind)
             && match self.fuel {
                 Some(at) => matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Strider) && (0..3).all(|a| at[a] < self.size[a]),
                 None => kind == RangeUnitKind::Base,
@@ -2051,6 +2090,62 @@ mod tests {
     }
 
     #[test]
+    fn polypore_absence_keeps_legacy_ron_bytes() {
+        // This mirrors the exact subset emitted by an unmarked raster body
+        // before the optional field existed. Compare the same CRLF printer
+        // used for RangeLayout in snapshots, including order and commas.
+        #[derive(serde::Serialize)]
+        #[serde(rename = "RangeBody")]
+        struct Legacy {
+            size: [u8; 3],
+            core_size: u8,
+            cell_mm: Option<u16>,
+            voxels: Option<String>,
+        }
+        let config = || ron::ser::PrettyConfig::default().new_line("\r\n");
+        let legacy = Legacy {
+            size: [5, 1, 1], core_size: 1, cell_mm: Some(200),
+            voxels: Some("f1b1817152".into()),
+        };
+        let text = ron::ser::to_string_pretty(&legacy, config()).unwrap();
+        let mut body: RangeBody = ron::from_str(&text).unwrap();
+        assert_eq!(body.surface, None);
+        assert!(body.valid(RangeUnitKind::Base));
+        assert_eq!(ron::ser::to_string_pretty(&body, config()).unwrap().as_bytes(), text.as_bytes());
+        body.surface = Some(StudioSurface::Polypore);
+        assert!(body.valid(RangeUnitKind::Base));
+        let marked = ron::ser::to_string_pretty(&body, config()).unwrap();
+        assert!(marked.contains("surface: Some(Polypore)"));
+        assert_eq!(ron::from_str::<RangeBody>(&marked).unwrap(), body);
+        assert!(!body.valid_surface(RangeUnitKind::Tank));
+        body.micro = "0000001111".into();
+        assert!(!body.valid(RangeUnitKind::Base));
+        body.micro.clear();
+        body.voxels = Some("f1b1811152".into());
+        assert!(!body.valid(RangeUnitKind::Base));
+        body.surface = None;
+        assert!(body.valid(RangeUnitKind::Base));
+    }
+
+    #[test]
+    fn polypore_map_selection_survives_both_seats_and_legacy_round_trip() {
+        use crate::range_frontier::{living_veins, Faction::{Mycelium, Terrans}};
+        for (player, rival) in [(Mycelium, Terrans), (Terrans, Mycelium)] {
+            let mut layout = living_veins(player, rival).unwrap();
+            assert_eq!(layout.unit_body(0).unwrap().surface, Some(StudioSurface::Polypore));
+            let marked = layout.to_ron().unwrap();
+            assert_eq!(RangeLayout::from_ron(&marked).unwrap(), layout);
+            layout.unit_bodies.get_mut(&0).unwrap().surface = None;
+            let legacy = layout.to_ron().unwrap();
+            let stripped: String = marked.split_inclusive('\n')
+                .filter(|line| line.trim() != "surface: Some(Polypore),")
+                .collect();
+            assert_eq!(stripped.as_bytes(), legacy.as_bytes());
+            assert_eq!(RangeLayout::from_ron(&legacy).unwrap().to_ron().unwrap(), legacy);
+        }
+    }
+
+    #[test]
     fn raster_body_validates_volume_size_and_codes() {
         let mut body = RangeBody {
             assembly: None,
@@ -2065,6 +2160,7 @@ mod tests {
             rotating_at: None,
             barrel: None,
             fuel: None,
+            surface: None,
         };
         assert!(body.valid(RangeUnitKind::Base));
         assert_eq!(body.voxel_codes().next(), Some(Some(0x82)));

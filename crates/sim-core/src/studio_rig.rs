@@ -395,6 +395,7 @@ mod tests {
                 rotating_at: Some(1),
                 barrel: Some(([0, 1, 0], [1, 2, 1], 0)),
                 fuel: Some(fuel),
+                surface: None,
             };
             RangeUnit::authored_body(RangeUnitKind::Tank, &def)
                 .map(|_| ())

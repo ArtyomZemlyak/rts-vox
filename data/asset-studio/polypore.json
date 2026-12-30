@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "focus": [256, 256],
+  "assets": [
+    {"type": "building", "id": "shelf", "at": [256, 256], "surface": "Polypore"}
+  ]
+}

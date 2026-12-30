@@ -456,7 +456,32 @@ def bearing_volume(asset, size, split):
     return cuboids.encode(body, size, {})[0]
 
 
+def polypore_ron(asset, inspection):
+    # A surface preset is an alternative to cuboids or raster inputs. Keep
+    # instance orientation/team at placement level, outside the physical grid.
+    if asset["type"] != "building" or asset["surface"] != "Polypore":
+        raise ValueError("only a building can use the Polypore surface")
+    try:
+        import studio_polypore as shape
+    except ModuleNotFoundError:
+        from scripts import studio_polypore as shape
+    mm = asset.get("cell_mm", shape.CELL_MM)
+    if type(mm) is not int or mm not in (100, 200):
+        raise ValueError("body cell must be 100 or 200 mm")
+    size = [shape.NX, shape.NY, shape.NZ]
+    volume = shape.holdfast()
+    if inspection is not None:
+        body = inspection_body(dict(asset, size=size, cell_mm=mm), volume)
+        inspection.append(dict(body, comparisons=[], micro=0, surface="Polypore"))
+    return (f'(size:{ron_tuple(size)},core_size:{shape.CORE_SIZE},cell_mm:Some({mm}),'
+            f'voxels:Some("{volume.hex()}"),surface:Some(Polypore))')
+
+
 def body_ron(asset, kind, directory, inspection=None):
+    if "surface" in asset:
+        if kind != "Base":
+            raise ValueError("the Polypore surface requires Base")
+        return polypore_ron(asset, inspection)
     from_raster = "raster" in asset
     size = point(asset["size"], 3, 1, 128 if from_raster else 64)
     if from_raster and math.prod(size) > 64 ** 3:
@@ -591,7 +616,9 @@ def place_assets(spec, side, ceiling, elevation, directory, inspection):
             optional += ("barrel", "paint")
         if kind == "unit" and not from_raster:
             optional += ("loadout", "rotating_at")
-        if kind == "stock":
+        if kind == "building" and "surface" in asset:
+            fields(asset, ("type", "id", "at", "surface"), ("allied", "yaw", "cell_mm"))
+        elif kind == "stock":
             fields(asset, ("type", "id", "at", "kind"), ("allied", "yaw"))
         else:
             fields(asset, required + (("size", "core_size") if is_body else ()), optional)

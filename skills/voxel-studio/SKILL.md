@@ -16,6 +16,7 @@ art sources and rights, pitch, target views and one pass/fail case for damage.
 | Design playable routes or tune survey fields | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey version, rock faces and deposition below them, trees, water, moving shadows and skyline |
 | Existing map blocks and destructible props | [World kits](references/world-kits.md) | WKM3 owners, air cuts, same scene and tree LOD |
 | Depth, normals and layout | [Terrain V6](references/terrain-v6.md) | Protect roads and pads, then sample the graded RON |
+| Living fungal base, shelf fungus or organic Studio body | [Трутовик](references/polypore.md) | `building` preset, explicit `surface:Some(Polypore)`, shared physical volume, F3 and cuts |
 | Existing physics, new 3D shell | [Model production](../../docs/voxel-studio/production-models.md) | Lock the grid and mounts, test each moving frame, LOD and failure state |
 | Working locomotive, wagon, deck or borer | [Rolling stock](references/rail-stock.md) | RSH1 shells, bogies, couplers, cargo space, wheel pivots and cut ownership |
 | Parametric fleet solids and articulated segments | [Foundry](../foundry-3d/SKILL.md) | Physical body, carrier, joints, catalog and published VXM2 v3 |

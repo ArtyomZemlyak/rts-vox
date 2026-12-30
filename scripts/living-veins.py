@@ -3,73 +3,21 @@ import argparse
 import json
 import re
 from collections import Counter
-from math import atan2, cos, hypot, isqrt, sin, sqrt
+from math import isqrt, sqrt
 from pathlib import Path
+
+try:
+    from studio_polypore import CELL_MM, CORE, CORE_SIZE, NX, NY, NZ, holdfast
+except ModuleNotFoundError:
+    from scripts.studio_polypore import CELL_MM, CORE, CORE_SIZE, NX, NY, NZ, holdfast
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELD = ROOT / "data/range-living-veins.ron"
-NX, NY, NZ = 58, 54, 52
-IRIS, TEAL, IVORY, GLOW, CORE = 0xF1, 0xB1, 0x81, 0x71, 0x52
-
-
-def holdfast():
-    """A fluted skirt with tapering buttresses, a bent stem and three shelves."""
-    grid = bytearray(NX * NY * NZ)
-
-    def put(x, y, z, code):
-        assert 0 <= x < NX and 0 <= y < NY and 0 <= z < NZ, (x, y, z)
-        grid[(z * NY + y) * NX + x] = code
-
-    for y in range(42):
-        t = y / 41
-        cx, cz = 28 + 4 * sin(5 * t), 25 - 4 * t * t
-        r = 6 + 6 * (1 - t) ** 3 + 3 * t ** 5
-        for x in range(NX):
-            for z in range(NZ):
-                a = atan2(z - cz, x - cx)
-                d = hypot(x - cx, z - cz)
-                flute = cos(7 * a + t * 3)
-                foot = max(0, 1 - y / 17) ** 2 * (3 + 7 * max(0, flute))
-                if d <= r + flute + foot:
-                    put(x, y, z, GLOW if flute > .92 else IVORY if flute > -.3 else TEAL)
-
-    def shelf(cx, cz, level, radius, phase, height):
-        for x in range(NX):
-            for z in range(NZ):
-                a = atan2(z - cz, x - cx)
-                scallop = 1 + .075 * cos(5 * a + phase) + .035 * sin(9 * a)
-                d = hypot(x - cx, (z - cz) * 1.12) / (radius * scallop)
-                if d > 1:
-                    continue
-                wave = d * (1.4 * sin(3 * a + phase) + 2 * cos(a - phase))
-                gill = cos(18 * a + phase + d * 3)
-                base = level + wave
-                bottom = round(base - height * (.55 * (1 - d) + .12 * max(0, gill)))
-                top = round(base + height * (1 - d ** 2) ** .65)
-                for y in range(bottom, top + 1):
-                    if d > .91:
-                        colour = IVORY if d > .96 else GLOW
-                    elif y <= bottom + 1:
-                        colour = GLOW if gill > .65 else TEAL
-                    elif y >= top - 1 and (d < .16 or .47 < d < .55 or gill > .94):
-                        colour = GLOW if d < .55 else IVORY
-                    else:
-                        colour = IRIS
-                    put(x, y, z, colour)
-
-    shelf(15, 29, 18, 13, 2, 7)
-    shelf(43, 31, 25, 13, 4, 7)
-    shelf(25, 21, 40, 21, 1, 12)
-    for z in range(21, 28):
-        for y in range(6, 13):
-            for x in range(28, 35):
-                put(x, y, z, CORE)
-    return grid
 
 
 def audit_body(grid):
     assert len(grid) == NX * NY * NZ
-    assert grid.count(CORE) == 7 ** 3
+    assert grid.count(CORE) == CORE_SIZE ** 3
     assert all(code == 0 or code == CORE or code & 15 == 1 for code in grid)
     # Validate against the same six face neighbours accepted by the unit volume.
     remaining = bytearray(grid)
@@ -89,23 +37,37 @@ def audit_body(grid):
     print(f"Holdfast: {sum(map(bool, grid))} connected voxels, core {grid.count(CORE)}")
 
 
+def checked_body(scene, grid, bake=False):
+    """Replace only body 0's hex payload. Keep the material mode and every other byte."""
+    # Ignore comments without shifting any byte range in the source text.
+    clean = re.sub(r'//[^\r\n]*', lambda m: ' ' * len(m[0]), scene)
+    body = re.search(r'\bunit_bodies\s*:\s*\{\s*0\s*:\s*\(([^{}]*?)\)\s*,?\s*(?=\d+\s*:|\})', clean)
+    if not body:
+        raise ValueError("expected the holdfast at unit_bodies[0]")
+    match = re.search(r'\bvoxels\s*:\s*Some\(\s*"([0-9a-fA-F]*)"\s*\)', body[1])
+    fields = re.sub(r'\s+', '', body[1])
+    required = (f"size:({NX},{NY},{NZ})", f"core_size:{CORE_SIZE}",
+                f"cell_mm:Some({CELL_MM})", "surface:Some(Polypore)")
+    if not match or any(tag not in fields for tag in required):
+        raise ValueError("expected a marked Studio Polypore with the original grid and pitch")
+    if not bake and grid.hex() != match[1]:
+        raise ValueError("Studio body differs; inspect or re-bake")
+    begin = body.start(1) + match.start(1)
+    return scene[:begin] + grid.hex() + scene[begin + len(match[1]):]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bake", action="store_true", help="replace only the Studio voxel string")
     parser.add_argument("--stock", type=Path, default=ROOT / "data", help="path to stock data/")
     args = parser.parse_args()
-    scene = FIELD.read_text(encoding="utf-8")
+    scene = FIELD.read_bytes().decode("utf-8")
     grid = holdfast()
     audit_body(grid)
-    match = re.search(r'voxels:Some\("([0-9a-f]*)"\)', scene)
-    assert match and f"size:({NX},{NY},{NZ}), core_size:7, cell_mm:Some(200)" in scene
-    if args.bake:
-        scene = scene[:match.start(1)] + grid.hex() + scene[match.end(1):]
-        FIELD.write_text(scene, encoding="utf-8", newline="\n")
-    else:
-        assert grid.hex() == match[1], "Studio body differs; inspect or re-bake"
+    scene = checked_body(scene, grid, args.bake)
     audit_field(scene, args.stock)
-
+    if args.bake:
+        FIELD.write_bytes(scene.encode("utf-8"))
 
 
 def audit_field(scene, stock):

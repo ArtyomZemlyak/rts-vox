@@ -52,7 +52,7 @@ pub fn custom_picture(
 pub fn supports_models(sim: &sim_core::blast::BlastRange, id: usize) -> bool {
     sim.units.get(id).is_some_and(|u| {
         if u.authored_template().is_some() {
-            picture(sim, id).is_some()
+            picture(sim, id).is_some() || super::witness::holdfast::supports(sim, id)
         } else {
             render::model::polygon::series::available(u.kind)
         }
