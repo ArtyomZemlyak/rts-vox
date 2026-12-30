@@ -34,7 +34,7 @@
 // - slot 1 (`NO_GROUND_MUD_TAG`): `vec4(0, 0, -64, -1)` for generic elevated parts
 // - slots `2..642`: 128 instanced holographic shields, stride 5 (`color_charge` + 4 hit waves)
 // - slots `642..`: strided per-unit records, stride 6:
-//     +0: `(track_scroll, vent_heat, hull_base_y, kin_active)`
+//     +0: `(track_scroll, vent_heat, hull_base_y, signed_kinematics_and_livery)`
 //     +1: `(barrel_heat, shots_carbon, muzzle_x, muzzle_y)`
 //     +2..=+5: up to 4 local-space impact decals `(local_pos.xyz, radius_and_kind)`
 @group(#{MATERIAL_BIND_GROUP}) @binding(109) var<storage, read> kinematics: array<vec4<f32>>;
@@ -74,6 +74,58 @@ fn resolve_unit_base(tag: u32) -> u32 {
         return slot;
     }
     return 0u;
+}
+
+// Material-only faction livery, evaluated on surviving hull and turret faces.
+// Magnitude of the unit's signed suspension flag is packed by seizure.rs.
+// No clock or cached previous side: paused, replayed and late-joined views agree.
+fn colony_finish(
+    rgb: vec3<f32>, tag: u32, base: u32, kin_w: f32,
+    lp: vec3<f32>, ln: vec3<f32>, grain: f32, px: f32, cover: f32,
+) -> vec3<f32> {
+    if base == 0u || (tag & TAG_FLAG_NO_DECALS) != 0u || cover <= 0.001 {
+        return rgb;
+    }
+    var code = abs(kin_w);
+    // Elevated meshes deliberately get no track scroll or hull mud. A rotating
+    // turret still belongs to the unit identified by its own instance tag.
+    if (tag & TAG_FLAG_ELEVATED) != 0u {
+        code = abs(kinematics[base].w);
+    }
+    if code < 768.0 { return rgb; }
+    let word = u32(code);
+    let width = f32(word >> 7u);
+    let phase_id = word & 63u;
+    let allied = (word & 64u) != 0u;
+    let held = phase_id == 33u;
+    let confirmed = phase_id == 32u;
+    let pressure = min(1.0, f32(phase_id) / 31.0);
+    // Two branching cambium seams follow the armour in its own frame.
+    // Keep the outer track, lower rim, forward barrel and hot muzzle bare.
+    let q = lp / width;
+    let flank = smoothstep(0.28, 0.66, q.y) * (1.0 - smoothstep(0.40, 0.49, abs(q.z)));
+    let receiver = max(smoothstep(0.20, 0.68, ln.y), 0.60 * flank)
+        * (1.0 - smoothstep(0.395, 0.49, abs(q.z)))
+        * (1.0 - smoothstep(0.26, 0.41, q.x));
+    let x = q.x + 0.05 * q.z;
+    let z = abs(q.z + 0.034 * sin(x * 6.1 + q.y * 1.8) + 0.021 * (grain - 0.5));
+    let stalk = 0.205 + 0.084 * sin(3.9 * x + 0.7);
+    let fork = abs(z - stalk - 0.62 * (x + 0.44));
+    let edge_dist = min(abs(z - stalk), fork + max(0.0, -0.44 - x));
+    let growth = smoothstep(-0.95, -0.70, x)
+        * (1.0 - smoothstep(-0.31, -0.14, x - 0.57 * pressure));
+    let radius = select(0.052, 0.041, held) + select(0.0, 0.026, confirmed);
+    let aa = clamp(px * 0.66 / width, 0.009, 0.085);
+    let outer = 1.0 - smoothstep(radius - aa, radius + aa, edge_dist);
+    let inner = 1.0 - smoothstep(radius * 0.44 - aa, radius * 0.44 + aa, edge_dist);
+    let honey = vec3<f32>(0.88, 0.395, 0.052);
+    let ivory = vec3<f32>(0.98, 0.825, 0.505);
+    let team = select(vec3<f32>(0.82, 0.109, 0.054), vec3<f32>(0.043, 0.63, 0.71), allied);
+    let dye = select(honey, team, confirmed || held);
+    let rib = mix(dye, ivory, inner * select(0.25, 0.79, confirmed));
+    let light = 0.78 + 0.28 * grain + 0.18 * rgb.g;
+    let weight = outer * growth * receiver * cover * select(0.93, 0.76, held);
+    return mix(rgb, rib * light, saturate(weight));
 }
 
 fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -865,6 +917,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y))
             * coat * (1.0 - burned) * glass_guard_v1 * iff_mud_guard;
 
+        let colony_plate = select(0.0, 1.0, !is_livery && (layer == 0 || layer == 2 || layer == 5));
+        rgb = colony_finish(
+            rgb, inst_tag, unit_base, kin_impact.w, lp, ln, grime_tri.b, px_world,
+            colony_plate * coat * (1.0 - burned),
+        );
+
         var barrel_fx = BarrelThermalDelta(0.0, vec3<f32>(0.0));
         if unit_base > 0u && (inst_tag & TAG_FLAG_BARREL) != 0u {
             let barrel_data = kinematics[unit_base + 1u];
@@ -1086,6 +1144,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             );
             rgb = apply_mud_albedo(rgb, mud2, iff_guard) * track2.albedo_mul;
             hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y2)) * macro_mask * iff_guard;
+
+            rgb = colony_finish(
+                rgb, inst_tag2, unit_base2, kin_impact2.w, lp, ln, grime_tri.b, px_world2,
+                macro_mask * iff_guard * (1.0 - 0.85 * dark_outer2),
+            );
 
             var barrel_fx2 = BarrelThermalDelta(0.0, vec3<f32>(0.0));
             if unit_base2 > 0u && (inst_tag2 & TAG_FLAG_BARREL) != 0u {

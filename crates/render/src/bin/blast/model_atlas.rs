@@ -2,6 +2,9 @@
 //! Reuse the game's actual texture mips, without extra work in ordinary maps.
 use super::*;
 
+#[path = "model_atlas/seizure.rs"]
+mod seizure;
+
 pub const CHANNEL: usize = look::FINISHES;
 use render::model::pbr_cut::Surface;
 use render::model::vpak::{self, HeroFxSet};
@@ -759,7 +762,9 @@ fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
     (prev.x - next.x).abs() > 0.02
         || (prev.y - next.y).abs() > 0.01
         || (prev.z - next.z).abs() > 1e-4
-        || (prev.w < 0.0) != (next.w < 0.0)
+        // The sign enables track motion. The magnitude is an exact per-unit
+        // colony finish code, independent of motion and the scene generation.
+        || prev.w != next.w
 }
 
 fn barrel_state_changed(prev: Vec4, next: Vec4) -> bool {
@@ -1280,6 +1285,7 @@ pub(super) fn sync_armor(
             }
         }
 
+        let colony = scene.as_deref().and_then(|s| seizure::Finish::read(&s.sim));
         for uid in 0..locals.max_seen_unit_id {
             let Some(base) = unit_slot_base(uid) else {
                 break;
@@ -1308,6 +1314,10 @@ pub(super) fn sync_armor(
                 }
             } else {
                 SHIELD_IMPACT_IDLE
+            };
+            let next_kin = match &colony {
+                Some(finish) if alive => finish.apply(uid, next_kin),
+                _ => next_kin,
             };
             let kin_changed = vehicle_impact_changed(kinematics_slots[base], next_kin);
             stage_slot(kinematics_slots, dirty_slots, base, next_kin, kin_changed);
