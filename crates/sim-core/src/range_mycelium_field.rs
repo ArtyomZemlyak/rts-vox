@@ -9,6 +9,10 @@ use modding::range_colony::Growth;
 #[path = "range_mycelium_lace.rs"]
 mod lace;
 
+#[path = "range_mycelium_renewal.rs"]
+mod renewal;
+use renewal::Gap;
+
 // Only the spatial representation is fixed. Work rates are in the layout.
 // Signed integer samples on a 24-sector compass, scaled by 64.
 const COMPASS: [[i32; 2]; 24] = [
@@ -891,7 +895,16 @@ impl Network {
         // before the pool fills. Once leaders start returning, let a
         // working colony reseed the quiet inner half of its own reach.
         let inner = focus.is_none() && self.inner_lull(limit);
-        let mature = mature || inner || self.quiet_interior();
+        // A player marker keeps every scheduled opportunity. On the
+        // remaining beats a spent wave may branch back into a quiet belt
+        // before its primary tips have reached the boundary and restarted.
+        let gap = if !inner && focus.is_none() {
+            self.renewal_gap(limit)
+        } else {
+            None
+        };
+        let renewing = inner || gap.is_some();
+        let mature = mature || renewing || self.quiet_interior();
         // A mature, fully subscribed fan queue can otherwise leave paid
         // stems bare indefinitely. Only an established shoot can yield its
         // turn and only to an actual open site on a fed trunk.
@@ -906,7 +919,11 @@ impl Network {
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| u32::from(t.age) * 3 >= u32::from(t.span) * 2)
-                .max_by_key(|(_, t)| (u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id)))
+                .max_by_key(|(_, t)| {
+                    let outside = gap.is_some() &&
+                        distance(root, self.nodes[t.id as usize].at) > 5 * f.reach;
+                    (outside, u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id))
+                })
             else {
                 return;
             };
@@ -923,9 +940,9 @@ impl Network {
         // One ordinary bud per cycle can try a lateral crossing. Keep
         // renewal and player guidance on their own earlier opportunity.
         let spreading = mature && f.returning(self.cfg.growth_budget);
-        if spreading && !inner
+        if (spreading || gap.is_some()) && !inner
             && (self.turn / u32::from(g.bud_ticks)) % u32::from(g.side_stride) == 1
-            && self.cross_bud(release)
+            && self.cross_bud(release, gap)
         {
             return;
         }
@@ -946,11 +963,12 @@ impl Network {
                 || n.links.len() > 3
                 || distance(n.at, root) <= 10 * u32::from(g.smell)
                 || (inner && distance(n.at, root) > inner_radius)
+                || gap.is_some_and(|zone| !zone.contains(root, n.at))
             {
                 continue;
             }
             let fed = !n.scout && n.strength >= self.cfg.reinforcement;
-            if crowded_queue && !inner && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
+            if crowded_queue && !renewing && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
                 continue;
             }
             let Some(parent) = n.parent else {
@@ -988,7 +1006,7 @@ impl Network {
                 .map(|t| distance(self.nodes[t.id as usize].at, at))
                 .min()
                 .unwrap_or(u32::MAX);
-            let near = gap < 10 * u32::from(if inner { g.fork_interval } else { g.frond });
+            let near = gap < 10 * u32::from(if renewing { g.fork_interval } else { g.frond });
             if crowded_queue && (crowded || near) {
                 continue;
             }
@@ -1007,7 +1025,7 @@ impl Network {
             if best.is_none_or(|old| rank < old) {
                 best = Some(rank);
             }
-            if !inner && !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
+            if !renewing && !crowded && !near && fed && (!reuse || fading) && n.links.len() <= 2 {
                 // Spread renewed fans across open stretches of the same
                 // supplied tissue, within the existing bounded sample.
                 choices -= 1;
@@ -1021,7 +1039,7 @@ impl Network {
                 f.laterals.remove(i);
             }
             f.lateral(id, bearing, 1);
-            if inner || (mature
+            if renewing || (mature
                 && !self.nodes[id as usize].scout
                 && self.nodes[id as usize].strength >= self.cfg.reinforcement)
             {

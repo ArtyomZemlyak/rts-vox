@@ -126,14 +126,24 @@ impl Network {
         Some((id, bearing))
     }
 
-    pub(super) fn cross_bud(&mut self, release: Option<usize>) -> bool {
+    pub(super) fn cross_bud(&mut self, release: Option<usize>, gap: Option<Gap>) -> bool {
         // Preserve the ordinary draw sequence if no crossing was found.
         let Some(field) = self.field.as_ref() else {
             return false;
         };
         let mut rng = field.rng;
-        let sample: [Id; LATERALS] = std::array::from_fn(|_| rng.below(self.nodes.len() as u32));
-        let Some((id, bearing)) = self.crossing_site(&sample) else {
+        // Both shoulders must be in the under-served area. Keep the
+        // original draw count and order. Never seek a new remote pair.
+        let mut sample = [0; LATERALS];
+        let mut used = 0;
+        for _ in 0..LATERALS {
+            let id = rng.below(self.nodes.len() as u32);
+            if gap.is_none_or(|zone| zone.contains(self.root(), self.nodes[id as usize].at)) {
+                sample[used] = id;
+                used += 1;
+            }
+        }
+        let Some((id, bearing)) = self.crossing_site(&sample[..used]) else {
             return false;
         };
         let f = self.field.as_mut().unwrap();
@@ -291,7 +301,7 @@ mod tests {
         let w = World::new(256, 32, 256, 256, Box::new(Terrace(false)));
         let (mut n, _) = two_arms(&w);
         let before = n.nodes.clone();
-        assert!(n.cross_bud(None));
+        assert!(n.cross_bud(None, None));
         assert_eq!(n.nodes, before);
         assert_eq!(n.field.as_ref().unwrap().laterals.len(), 1);
         n.restore_tips();
