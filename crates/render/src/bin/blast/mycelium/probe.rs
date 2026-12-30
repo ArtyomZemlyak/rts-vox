@@ -50,11 +50,28 @@ fn verify(view: &ColonyView, colony: &Colony, ecs: &bevy::prelude::World, meshes
         colony.patches.len(),
         view.nodes.len().div_ceil(veins::PATCH)
     );
+    colony.canopy.verify_owners(view);
+    // An independent ID-ordered rebuild also checks that a different
+    // spatial split did not hide or duplicate an owner or add a draw.
+    let mut old = [0usize; 4];
+    let mut local = [0usize; 4];
+    for page in 0..colony.patches.len() {
+        let mut plan = ray_proxy::Plan::default();
+        let skin = veins::patch(view, page, Some(&mut plan));
+        old[0] += usize::from(!skin.xyz.is_empty());
+        old[1] += skin.xyz.len();
+        old[2] += skin.indices.len();
+        old[3] += plan.faces();
+    }
     for (page, batch) in colony.patches.iter().enumerate() {
         let mut expected = ray_proxy::Plan::default();
-        let skin = veins::patch(view, page, Some(&mut expected));
+        let skin = colony.canopy.reference(view, page, &mut expected);
         assert_eq!(skin.xyz.is_empty(), batch.live.is_none(), "page {page}");
         if let Some((entity, handle)) = &batch.live {
+            local[0] += 1;
+            local[1] += skin.xyz.len();
+            local[2] += skin.indices.len();
+            local[3] += expected.faces();
             let (fresh, bounds) = skin.finish();
             let actual = meshes.get(handle).unwrap();
             exact(actual, &fresh, false);
@@ -73,6 +90,8 @@ fn verify(view: &ColonyView, colony: &Colony, ecs: &bevy::prelude::World, meshes
             }
         }
     }
+    assert!(local[0] <= old[0], "extra network asset");
+    assert_eq!(local[1..], old[1..], "missing or duplicated geometry");
 }
 
 #[test]

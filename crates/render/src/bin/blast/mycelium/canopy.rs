@@ -1,10 +1,12 @@
 //! CPU reuse of existing network mesh fragments. No new renderer assets.
 //! Cache the exact dependency graph of the current draw, not the simulation
-//! or the time of a save. Pages stay in slot order for both draws and rays.
+//! or the time of a save. Local pages share ownership for both draws and rays.
 use super::*;
 use bevy::mesh::VertexAttributeValues;
 use ray_proxy::Plan;
 use veins::PATCH;
+#[path = "cells.rs"]
+mod cells;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct Mark {
@@ -110,20 +112,12 @@ impl<'a> Source<'a> {
     }
 }
 
+#[derive(Default)]
 struct Page {
-    end: [End; PATCH],
-    count: usize,
+    ids: Vec<u32>,
+    next: Vec<u32>,
+    end: Vec<End>,
     plan: Option<Plan>,
-}
-
-impl Default for Page {
-    fn default() -> Self {
-        Self {
-            end: [End::default(); PATCH],
-            count: 0,
-            plan: None,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -134,6 +128,8 @@ pub(super) struct Cache {
     changed: Vec<bool>,
     dirty: Vec<bool>,
     pages: Vec<Page>,
+    cells: cells::Layout,
+    scratch: Vec<End>,
     // Replay the same scene with the former, whole-page builder to
     // measure geometry work separately from simulation and rasterization.
     #[cfg(test)]
@@ -151,6 +147,7 @@ impl Cache {
         let old_count = self.slots.len();
         self.pages.resize_with(count.div_ceil(PATCH), Page::default);
         self.slots.resize(count, Slot::default());
+        self.cells.begin(count);
         self.changed.clear();
         self.next.clear();
         for (i, n) in view.nodes.iter().enumerate() {
@@ -172,6 +169,7 @@ impl Cache {
                 (Mark::default(), &[][..])
             };
             let old = self.slots[i];
+            self.cells.observe(i, old.mark, mark);
             let first = old.first as usize;
             self.changed.push(
                 i >= old_count
@@ -188,6 +186,27 @@ impl Cache {
             self.next.extend_from_slice(links);
         }
         std::mem::swap(&mut self.next, &mut self.links);
+
+        // Match the actual old allocation, not just its upper bound.
+        // A block of dead IDs or degree-two ends owned by lower IDs
+        // publishes no mesh at all. Probe only up to the first owner.
+        let limit = view
+            .nodes
+            .chunks(PATCH)
+            .enumerate()
+            .filter(|(page, nodes)| {
+                nodes.iter().enumerate().any(|(offset, n)| {
+                    n.live
+                        && (n.neighbours().len() != 2
+                            || n.neighbours().iter().any(|&other| {
+                                let other = other as usize;
+                                other > *page * PATCH + offset
+                                    && view.nodes.get(other).is_some_and(|end| end.live)
+                            }))
+                })
+            })
+            .count();
+        self.cells.finish(&mut self.pages, limit);
 
         // An item's edge depends on both endpoints. Only a degree-two
         // endpoint can pull an additional sample into center() or joint().
@@ -229,14 +248,12 @@ impl Cache {
             return Some((skin, plan));
         }
         let state = &mut self.pages[page];
-        let base = page * PATCH;
-        let count = (view.nodes.len() - base).min(PATCH);
-        let dirty = &self.dirty[base..base + count];
-        let last = state.end[state.count.saturating_sub(1)];
+        let last = state.end.last().copied().unwrap_or_default();
         let compatible = state.plan.is_some() == rays;
+        let same = state.ids == state.next;
         if compatible
-            && state.count == count
-            && !dirty.contains(&true)
+            && same
+            && !state.next.iter().any(|&i| self.dirty[i as usize])
             && (last.vertices == 0 || previous.is_some())
         {
             return None;
@@ -256,37 +273,94 @@ impl Cache {
             skin.indices.reserve_exact(last.indices as usize + 512);
         }
         let mut plan = rays.then(Plan::default);
-        let mut prior = End::default();
+        let starts = |j: usize| {
+            if j == 0 {
+                End::default()
+            } else {
+                state.end[j - 1]
+            }
+        };
+        let mut old = 0;
         let mut i = 0;
-        while i < count {
-            if let Some(src) = source.as_ref().filter(|_| !dirty[i] && i < state.count) {
-                // Consecutive unchanged slots form one contiguous read.
-                let start = i;
-                while i < count.min(state.count) && !dirty[i] {
+        self.scratch.clear();
+        self.scratch.reserve(state.next.len());
+        while i < state.next.len() {
+            let id = state.next[i];
+            while old < state.ids.len() && state.ids[old] < id {
+                old += 1;
+            }
+            if let Some(src) = source
+                .as_ref()
+                .filter(|_| state.ids.get(old) == Some(&id) && !self.dirty[id as usize])
+            {
+                // Reuse contiguous owner runs from this very same mesh.
+                // A moved owner on a different mesh is emitted afresh.
+                let start = old;
+                let from = starts(start);
+                let to = End::at(&skin, plan.as_ref());
+                while i < state.next.len()
+                    && state.ids.get(old) == Some(&state.next[i])
+                    && !self.dirty[state.next[i] as usize]
+                {
+                    old += 1;
                     i += 1;
                 }
-                let stop = state.end[i - 1];
-                let next = End::at(&skin, plan.as_ref());
-                src.append(&mut skin, prior, stop);
-                if let (Some(plan), Some(old)) = (plan.as_mut(), state.plan.as_ref()) {
-                    plan.append_pieces(old, prior.pieces as usize..stop.pieces as usize);
+                let stop = starts(old);
+                src.append(&mut skin, from, stop);
+                if let (Some(plan), Some(prior)) = (plan.as_mut(), state.plan.as_ref()) {
+                    plan.append_pieces(prior, from.pieces as usize..stop.pieces as usize);
                 }
-                if next != prior {
-                    for mark in &mut state.end[start..i] {
-                        *mark = mark.rebased(prior, next);
-                    }
+                if to == from {
+                    self.scratch.extend_from_slice(&state.end[start..old]);
+                } else {
+                    self.scratch
+                        .extend(state.end[start..old].iter().map(|e| e.rebased(from, to)));
                 }
-                prior = stop;
             } else {
-                prior = state.end[i];
-                veins::emit(view, base + i..base + i + 1, &mut skin, plan.as_mut());
-                state.end[i] = End::at(&skin, plan.as_ref());
+                let id = id as usize;
+                veins::emit(view, id..id + 1, &mut skin, plan.as_mut());
+                self.scratch.push(End::at(&skin, plan.as_ref()));
                 i += 1;
             }
         }
-        state.count = count;
+        std::mem::swap(&mut self.scratch, &mut state.end);
+        if !same {
+            state.ids.clone_from(&state.next);
+        }
         state.plan.clone_from(&plan);
         Some((skin, plan))
+    }
+
+    #[cfg(test)]
+    pub(super) fn reference(&self, view: &ColonyView, page: usize, plan: &mut Plan) -> Skin {
+        if self.whole_pages.is_some() {
+            return veins::patch(view, page, Some(plan));
+        }
+        let mut skin = Skin::default();
+        for &id in &self.pages[page].next {
+            let id = id as usize;
+            veins::emit(view, id..id + 1, &mut skin, Some(plan));
+        }
+        skin
+    }
+
+    #[cfg(test)]
+    pub(super) fn verify_owners(&self, view: &ColonyView) {
+        if self.whole_pages.is_some() {
+            return;
+        }
+        let mut owners = vec![false; view.nodes.len()];
+        assert_eq!(self.pages.len(), view.nodes.len().div_ceil(PATCH));
+        for page in &self.pages {
+            assert_eq!(page.ids, page.next);
+            assert!(page.ids.windows(2).all(|pair| pair[0] < pair[1]));
+            for &id in &page.ids {
+                assert!(!std::mem::replace(&mut owners[id as usize], true));
+            }
+        }
+        assert!(owners
+            .into_iter()
+            .eq(view.nodes.iter().map(|node| node.live)));
     }
 }
 
@@ -362,7 +436,7 @@ mod tests {
                     changed += 1;
                 }
                 let mut expected = Plan::default();
-                let fresh = veins::patch(view, page, Some(&mut expected));
+                let fresh = self.cache.reference(view, page, &mut expected);
                 assert_eq!(fresh.xyz.is_empty(), slot.is_none());
                 if let Some((mesh, plan)) = slot.as_ref() {
                     let reference = fresh.finish().0;
@@ -378,6 +452,7 @@ mod tests {
                     }
                 }
             }
+            self.cache.verify_owners(view);
             changed
         }
     }
@@ -391,14 +466,19 @@ mod tests {
         view.nodes[30].front = !view.nodes[30].front;
         view.nodes[31].flow = !view.nodes[31].flow;
         assert_eq!(draw.check(&view, true), 0);
-        // The other page owns the segment whose endpoint at 96
-        // is smoothed with 97. Its positions and normals can both change.
-        assert_eq!(view.nodes[PATCH].neighbours().len(), 2);
-        view.nodes[PATCH + 1].at[2] += 1;
+        // Pick the actual physical boundary, independent of grid origin.
+        // The first page owns the segment ending at j. Its position
+        // and normal depend on a node two slots away in the next page.
+        let x = &draw.cache.pages[0].ids;
+        let j = (1..view.nodes.len() - 1)
+            .find(|&i| x.contains(&((i - 1) as u32)) != x.contains(&(i as u32)))
+            .unwrap();
+        assert_eq!(view.nodes[j].neighbours().len(), 2);
+        view.nodes[j + 1].at[2] += 1;
         assert_eq!(draw.check(&view, true), 2);
-        view.nodes[PATCH + 1].strength = u16::MAX;
+        view.nodes[j + 1].strength = u16::MAX;
         assert_eq!(draw.check(&view, true), 2);
-        view.nodes[PATCH + 1].strength -= 1;
+        view.nodes[j + 1].strength -= 1;
         assert_eq!(draw.check(&view, true), 0);
         view.nodes[19].source = true;
         draw.check(&view, true);
@@ -437,5 +517,40 @@ mod tests {
             assert_eq!(draw.check(&full, rays), 2);
             n = intact;
         }
+    }
+
+    #[test]
+    fn mycelium_cache_local_groups_survive_recycling_without_extra_pages() {
+        let mut view = project(&line());
+        let mut draw = Draw::default();
+        draw.check(&view, true);
+        let partition = |draw: &Draw| {
+            let mut ids: Vec<_> = draw.cache.pages.iter().map(|p| p.ids.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let first = partition(&draw);
+        // Switch owner positions across the split while keeping the very
+        // same IDs. Even spanning edges are emitted exactly once.
+        let a = first[0][9] as usize;
+        let b = first[1][9] as usize;
+        let old = view.nodes[a].at;
+        view.nodes[a].at = view.nodes[b].at;
+        view.nodes[b].at = old;
+        assert_eq!(draw.check(&view, true), 2);
+        assert_ne!(partition(&draw), first);
+        assert_eq!(draw.check(&view, true), 0);
+        let mut cold = Draw::default();
+        cold.check(&view, true);
+        assert_eq!(partition(&cold), partition(&draw));
+        // Retire everything and restore without allocating map-sized storage.
+        let restored = view.clone();
+        for node in &mut view.nodes {
+            node.live = false;
+        }
+        draw.check(&view, true);
+        assert!(draw.pages.iter().all(Option::is_none));
+        draw.check(&restored, true);
+        assert_eq!(partition(&cold), partition(&draw));
     }
 }
