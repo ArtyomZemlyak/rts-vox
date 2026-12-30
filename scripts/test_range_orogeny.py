@@ -24,6 +24,8 @@ class Divide(unittest.TestCase):
         self.assertLess(delta.min(),-120.)
         self.assertGreater(delta[198,112]-np.mean(delta[193:204,107:118]),250.)
         self.assertTrue((terrain+delta >= 272.).all())
+        self.assertTrue((delta>=-.27*(terrain-272.)-1.e-3).all())
+        self.assertTrue((delta<= .31*(terrain-272.)+1.e-3).all())
         # Trace a ring across the connected shoulders. A cone, a single
         # ridge or uniform sharpening cannot create these separate arms.
         arms = np.zeros_like(terrain)
@@ -97,6 +99,45 @@ class Divide(unittest.TestCase):
             if grade == .44:
                 steep = actual[65,(h[65]>480.) & (h[65]<1830.)] > .93
                 self.assertEqual(np.count_nonzero(steep & ~np.roll(steep,1)),2)
+
+    def test_connected_thalweg_and_fan_at_two_resolutions(self):
+        # One winding hollow interrupted by a shallow sill. Same metric
+        # source, different sampling. The active thalweg must keep falling.
+        for pitch in (80.,120.):
+            z,x = np.indices((int(7520/pitch),int(8080/pitch)),dtype="f")*pitch
+            course = x-4000.-390.*np.sin(z/1350.)
+            plain = 390.+.57*z
+            hollow = 525.*np.exp(-(course/825.)**2)*rg._ramp(700.,1800.,z)
+            sill = 315.*np.exp(-((z-3720.)/183.)**2)
+            height = plain+sill-hollow
+            gate = rg._ramp(530.,875.,height)
+            gate[:2] = gate[-2:] = 0.
+            gate[:,:2] = gate[:,-2:] = 0.
+            ((path,area),) = rg._catchments(height,pitch,gate)
+            self.assertGreater(area,1.e6)
+            delta = rg._troughs(height,pitch,gate)
+            np.testing.assert_array_equal(delta,rg._troughs(height,pitch,gate))
+            np.testing.assert_array_equal(delta[gate==0.],0.)
+            axis = tuple(path.T)
+            self.assertGreater(np.diff(height[axis]).max(),5.)
+            self.assertLessEqual(np.diff((height+delta)[axis]).max(),-.070*pitch)
+            self.assertFalse((delta[axis]>0.).any())
+            self.assertEqual(delta[axis][-1],0.)
+            self.assertGreater(np.count_nonzero(delta>25.)*pitch**2,3.e5)
+            self.assertLessEqual(delta[delta>0.].sum(),-.451*delta[delta<0.].sum())
+            self.assertGreater(np.count_nonzero(delta< -50.)*pitch**2,1.e6)
+            self.assertLess(np.count_nonzero(delta< -50.)*pitch**2,3.e6)
+            self.assertFalse(rg._troughs(plain,pitch,gate).any())
+            self.assertFalse(rg._troughs(height+4.*sill,pitch,gate).any())
+            self.assertFalse(rg._troughs(height,pitch,gate,np.zeros_like(height)).any())
+
+    def test_coarse_and_low_relief_get_no_troughs(self):
+        z,x = np.indices((57,61),dtype="f")
+        h = 180.+84.*z-495.*np.exp(-((x-32.)/6.)**2)
+        gate = np.ones_like(h)
+        self.assertFalse(rg._troughs(h,240.,gate).any())
+        self.assertFalse(rg._troughs(.36*h,80.,gate).any())
+        self.assertFalse(rg._troughs(h,80.,0.*gate).any())
 
     def test_invalid_or_level_sources(self):
         flat = np.full((161,191),3200.,"f")

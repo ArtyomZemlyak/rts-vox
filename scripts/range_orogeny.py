@@ -256,6 +256,256 @@ def _shape(h, pitch, z, x, gate):
     return (np.clip(shift,-.27*np.maximum(0.,h),.31*np.maximum(0.,h))*gate).astype('f')
 
 
+# Minimum descent per grid hop, sufficient for 5% on a diagonal.
+_FALL = .071
+
+
+def _catchments(rock, pitch, gate, room=None):
+    """Trace a few connected headwaters to low outlets on the final divide.
+
+    Work backwards from the toes. The least permitted elevation for a
+    channel floor increases by a positive fall per hop, including on
+    flats. Never fill a sink or step through a pass that needs a deep cut.
+    Distances in dm, contributing areas in square dm.
+    """
+    from heapq import heapify, heappop, heappush
+    work = gate > .13
+    if pitch > 180. or not work.any():
+        return
+    high = float(np.percentile(rock[work],98.))
+    if high < 2040.:
+        return
+    toe = np.clip(.24*high,915.,1460.)
+    head = min(3610.,max(toe+1030.,.61*high))
+    active = work & (rock>toe)
+    active[[0,-1],:] = False
+    active[:,[0,-1]] = False
+    sources = active & (rock>=head)
+    if not sources.any():
+        return
+    mouths = work & (rock<=toe) & maximum_filter(active,3)
+    mouths[[0,-1],:] = False
+    mouths[:,[0,-1]] = False
+    if not mouths.any():
+        return
+    # A smooth plane has no concentrated source, even at the snow line.
+    # Collect from concave headwalls and high shelves. Count each
+    # upstream cell once in the winning basin.
+    relief = gaussian_filter(rock,644./pitch)-rock
+    catch = _ramp(toe+.25*(head-toe),head,rock)
+    catch *= _ramp(26.,191.,relief)*pitch*pitch
+    area = catch.ravel()
+    nx = rock.shape[1]
+    level = rock.ravel().tolist()
+    free = bytearray(active.tobytes())
+    budget = np.minimum(171.,.080*rock)*gate
+    if room is not None:
+        budget = np.minimum(budget,room)
+    allowance = budget.ravel().tolist()
+    roots = np.flatnonzero(mouths).tolist()
+    queue = [(level[k],k) for k in roots]
+    heapify(queue)
+    edges = (-nx,-1,1,nx,-nx-1,-nx+1,nx-1,nx+1)
+    # All steps use the fall for a diagonal. A cell can thus be
+    # settled once, by its lowest reachable neighbour. This also
+    # keeps predecessors strictly acyclic in the presence of ties.
+    step = _FALL*pitch
+    order = []
+    while queue:
+        y,q = heappop(queue)
+        limit = y+step
+        for off in edges:
+            k = q+off
+            if not free[k]:
+                continue
+            free[k] = 0
+            if limit>level[k]:
+                continue
+            order.append((k,q))
+            heappush(queue,(max(limit,level[k]-allowance[k]),k))
+    branch = {}
+    for k,q in reversed(order):
+        if area[k]<=0.:
+            continue
+        area[q] += area[k]
+        if q not in branch or area[k]>area[branch[q]]:
+            branch[q] = k
+
+    used = []
+    for k in sorted(roots,key=lambda k:-area[k]):
+        if area[k]<455000.:
+            break
+        nodes = [k]
+        while nodes[-1] in branch:
+            nodes.append(branch[nodes[-1]])
+            if level[nodes[-1]]>head+.14*high:
+                break
+        if len(nodes)<7 or max(level[q] for q in nodes)<.92*head:
+            continue
+        path = np.column_stack(np.unravel_index(nodes[::-1],rock.shape))
+        span = np.linalg.norm(path[-1]-path[0])*pitch
+        if span<1270.:
+            continue
+        # Let the larger basin own the shared apron. The number of
+        # major troughs depends on their physical separation.
+        if any(np.linalg.norm(path[-1]-q)*pitch<1710. for q in used):
+            continue
+        used.append(path[-1])
+        yield path,float(area[k])
+
+
+def _troughs(rock,pitch,gate,room=None):
+    """Connected headwall, trunk and spreading colluvium on one height grid."""
+    from scipy.ndimage import gaussian_filter1d
+    cuts = np.zeros_like(rock)
+    fans = np.zeros_like(rock)
+    terrain = None
+    axes = []
+    if room is None:
+        room = .27*np.maximum(rock,0.)*gate
+    for path,area in _catchments(rock,pitch,gate,room):
+        if terrain is None:
+            terrain = gaussian_filter(rock,330./pitch)
+            gz,gx = np.gradient(terrain,pitch)
+            slope = np.hypot(gz,gx)
+        scale = float(_ramp(415000.,4620000.,area))
+        # Each trunk bends with the grade. Smooth the survey steps before
+        # fitting cross sections to avoid axis lines and stair-step grooves.
+        centre = gaussian_filter1d(path.astype('f'),153./pitch,axis=0,mode='nearest')
+        arc = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(centre,axis=0),axis=1))]*pitch
+        if arc[-1]<1250.:
+            continue
+        axes.append(path)
+        run = arc/arc[-1]
+        rows,cols = path.T
+        level = rock[rows,cols]
+        width = (248.+157.*scale)*(.72+.50*run)
+        # Lower the lip of a hanging basin, preserving the divide and
+        # the discharge level. A shallow, broad start favours snow retention.
+        taper = _ramp(0.,.21,run)*_ramp(1.,.72,run)
+        depth = (189.+177.*scale)*taper
+        want = np.minimum(.21*level,depth)*gate[rows,cols]
+        fall = np.arange(len(path))*_FALL*pitch
+        lower = level-np.maximum(want,np.minimum(171.,.080*level)*gate[rows,cols])
+        lower[-1] = level[-1]
+        floor = np.maximum.accumulate((lower+fall)[::-1])[::-1]
+        profile = np.maximum(level-want+fall,floor)
+        depth = level-(np.minimum.accumulate(profile)-fall)
+        broad = gaussian_filter1d(depth,119./pitch,mode='nearest')
+        # Maximum of overlapping cuts, never additive excavation where
+        # two catchments approach one another. Follow the existing groove
+        # and cut farther into its convex flanks than into the bed.
+        volume = 0.
+        for (j,i),w,amount in zip(centre,width,broad):
+            if amount<=1.:
+                continue
+            pad = int(np.ceil(1.49*w/pitch))
+            z0,x0 = max(0,int(j)-pad),max(0,int(i)-pad)
+            roi = np.s_[z0:int(j)+pad+1,x0:int(i)+pad+1]
+            z,x = np.ogrid[z0:min(int(j)+pad+1,rock.shape[0]),
+                           x0:min(int(i)+pad+1,rock.shape[1])]
+            d = np.hypot(z-j,x-i)*pitch/w
+            cross = .66*_ramp(.99,.27,d)+.34*_ramp(1.47,.05,d)
+            lip = np.clip((rock[roi]-terrain[roi])/287.,-.44,.89)
+            notch = amount*cross*(1.+.46*lip)*gate[roi]
+            volume += np.maximum(0.,notch-cuts[roi]).sum()
+            cuts[roi] = np.maximum(cuts[roi],notch)
+
+        # Wind loads one shoulder of a hanging basin. Cut a shallow,
+        # inclined seat beside the upper trunk. Its actual normal, aspect
+        # and horizon feed the existing snow and ground-cover samplers.
+        cold = _ramp(2910.,3530.,level)*_ramp(.47,.23,run)*_ramp(.04,.18,run)
+        seats = cold*_ramp(1.95,.54,slope[rows,cols])
+        k = int(np.argmax(seats))
+        if seats[k]>.15:
+            along = centre[min(k+4,len(path)-1)]-centre[max(0,k-4)]
+            v,u = along/max(.01,np.linalg.norm(along))
+            side = 1. if -.73*v-.68*u>0. else -1.
+            radius = 506.+249.*scale
+            cj,ci = centre[k]+side*np.array([u,-v])*(.67*radius/pitch)
+            pad = int(np.ceil(1.65*radius/pitch))
+            z0,x0 = max(0,int(cj)-pad),max(0,int(ci)-pad)
+            roi = np.s_[z0:int(cj)+pad+1,x0:int(ci)+pad+1]
+            z,x = np.ogrid[z0:min(int(cj)+pad+1,rock.shape[0]),
+                           x0:min(int(ci)+pad+1,rock.shape[1])]
+            z,x = (z-cj)*pitch,(x-ci)*pitch
+            down = z*v+x*u
+            across = side*(z*u-x*v)
+            seat = level[k]-depth[k]-.32*down+.16*across
+            lip = np.clip(rock[roi]-seat,0.,397.+127.*scale)
+            bowl = np.hypot(down/1.26,across+.27*down)/radius
+            fit = _ramp(1.16,.38,bowl)*_ramp(.1,.82,seats[k])*gate[roi]
+            fit *= _ramp(-.45,-.03,across/radius)*_ramp(5300.,4350.,rock[roi])
+            lip = gaussian_filter(lip,72./pitch)
+            cuts[roi] += fit*(lip-cuts[roi])
+
+        # Carry a fraction of the excavated rock beyond the mouth in
+        # the direction of the receiving slope. Keep the thalweg open.
+        j,i = path[-1]
+        tail = centre[-1]-centre[np.searchsorted(arc,arc[-1]-643.)]
+        tail /= max(.01,np.linalg.norm(tail))
+        toward = -np.array([gz[j,i],gx[j,i]])/max(.13,slope[j,i])
+        axis = .43*tail+.57*toward
+        if np.linalg.norm(axis)<.18 or volume<=0.:
+            continue
+        v,u = axis/np.linalg.norm(axis)
+        length = 1490.+872.*scale
+        pad = int(np.ceil(1.31*length/pitch))
+        z0,x0 = max(0,j-pad),max(0,i-pad)
+        roi = np.s_[z0:j+pad+1,x0:i+pad+1]
+        z,x = np.ogrid[z0:min(j+pad+1,rock.shape[0]),x0:min(i+pad+1,rock.shape[1])]
+        z,x = (z-j)*pitch,(x-i)*pitch
+        down = z*v+x*u
+        side = z*u-x*v
+        fraction = down/length
+        breadth = 310.+.68*np.maximum(0.,down)
+        # A displaced lobe on the bar leaves the active draw below
+        # the old floor. No annular deposit and no change in flat water.
+        drift = np.clip(tail[0]*u-tail[1]*v,-.40,.40)
+        transverse = side/breadth
+        lobe = _ramp(1.,.18,abs(transverse-drift))*_ramp(-.1,.24,fraction)*_ramp(1.,.52,fraction)
+        land = _ramp(.045,.36,abs(transverse)) * _ramp(1.17,.61,slope[roi])
+        apron = level[-1]+162.-.175*down-.13*abs(side)-rock[roi]
+        mound = np.clip(apron,0.,156.+109.*scale)*lobe*land*gate[roi]
+        mound *= min(1.,.45*volume/max(1.,mound.sum()))
+        fans[roi] = np.maximum(fans[roi],mound)
+    if not axes:
+        return cuts
+    # A smooth flank may restore a short sill in the thalweg. Project
+    # just the measured centreline back into the feasible descent range.
+    # Spread the correction across the bed, then pin the samples so the
+    # section is continuous even on a steep or sparsely sampled bend.
+    cuts = gaussian_filter(cuts,59./pitch)*gate
+    apron = gaussian_filter(fans,47./pitch)*gate*_ramp(48.,0.,cuts)
+    result = apron-np.minimum(cuts,room)
+    change = np.zeros_like(result)
+    centres = np.zeros_like(result)
+    for path in axes:
+        at = tuple(path.T)
+        base = rock[at]
+        fall = np.arange(len(path))*_FALL*pitch
+        target = base+np.minimum(0.,result[at])
+        lower = base-room[at]
+        target[-1] = lower[-1] = base[-1]
+        floor = np.maximum.accumulate((lower+fall)[::-1])[::-1]
+        bed = np.minimum.accumulate(np.maximum(target+fall,floor))-fall
+        change[at] = bed-base-result[at]
+        centres[at] = 1.
+    sigma = min(3.,109./pitch)
+    spread = gaussian_filter(change,sigma)
+    weight = gaussian_filter(centres,sigma)
+    broad = spread / np.maximum(.18,weight)
+    correction = np.where(centres>0.,change,broad*gate)
+    # Keep deposits within the fan, even where a centreline was
+    # raised to remove an overshoot. Respect the final excavation budget.
+    result = np.clip(result+correction,-room,apron)
+    deposits = result>0.
+    excavated = -result[~deposits].sum()
+    result[deposits] *= min(1.,.45*excavated/max(1.,result[deposits].sum()))
+    return result.astype('f')
+
+
+
 def uplift(height, pitch, side, datum):
     """Sculpt the outer highland. Protect the common inner belt and border."""
     if (height.ndim != 2 or min(height.shape)<3 or not np.isfinite(height).all()
@@ -268,4 +518,7 @@ def uplift(height, pitch, side, datum):
     reach = np.maximum(abs(z),abs(x))-.5*side
     edge = np.minimum((h.shape[0]-1)*.5*pitch-abs(z),(h.shape[1]-1)*.5*pitch-abs(x))
     gate = _ramp(2700.,4360.,reach)*_ramp(900.,1770.,edge)*_ramp(530.,875.,h)
-    return _shape(h,pitch,z,x,gate)
+    shift = _shape(h,pitch,z,x,gate)
+    room = np.maximum(0.,shift+.27*np.maximum(h,0.)*gate)
+    shift += _troughs(h+shift,pitch,gate,room)
+    return np.clip(shift,-.27*np.maximum(h,0.)*gate,.31*np.maximum(h,0.)*gate).astype('f')
