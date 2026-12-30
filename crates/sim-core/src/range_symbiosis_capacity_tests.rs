@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn mycelium_front_capacity_and_sym2_cursor_roundtrip() {
-    for max_nodes in [8192, 12_288, MAX_NODES] {
+    for max_nodes in [8192, 12_288, 16_384, 24_576, MAX_NODES] {
         let cfg = Config {
             max_nodes,
             search_budget: 24,

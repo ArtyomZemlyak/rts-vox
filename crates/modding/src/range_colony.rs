@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// Structural bound shared by authored seeds and the network and assault codecs.
 /// Existing scenarios keep their own smaller growth and capacity budgets.
-pub const MAX_NODES: u32 = 16_384;
+// Slot ids and the attack cursor are u32. Spare capacity here never
+// grants extra steps, extra searches or permissions to a smaller seed.
+pub const MAX_NODES: u32 = 32_768;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Attack {
