@@ -77,7 +77,8 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
         extra.extend_from_slice(b"rockbed/1\0");
         extra.extend_from_slice(&bed.seed.to_le_bytes());
         if bed.massifs {
-            extra.extend_from_slice(b"massifs/1\0");
+            let large = map.mounds.iter().any(|m| m.large_exposure());
+            extra.extend_from_slice(if large { b"massifs/2\0" } else { b"massifs/1\0" });
         }
     }
     checksum([domain, extra.as_slice(), text.as_bytes()])
