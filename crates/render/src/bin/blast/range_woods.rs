@@ -142,8 +142,35 @@ fn keep_crown_charts(atlas: &mut Image) {
 enum CrownSite<'a> {
     Stock,
     Planted(f32),
-    Scattered(f32),
+    Scattered(f32, bool),
     Exterior(&'a render::ground_survey::GroundSurvey, f32),
+}
+
+// Fraction of alpha-tested crown area in the lower half of a chart
+// distinguishes long fir skirts (2/4/7) from the open bole of an old
+// pine (0/1/3/5). Keep aggregate cover close to the old uniform choice.
+fn stand_chart(root: Vec3, island: u32) -> u32 {
+    const CHARTS: [[u32; 8]; 3] = [
+        [0, 1, 1, 2, 4, 6, 6, 0],
+        [2, 2, 2, 4, 4, 4, 7, 7],
+        [0, 1, 3, 3, 3, 5, 5, 5],
+    ];
+    CHARTS[world_bindings::conifer_form(root)][island as usize]
+}
+
+// Most pages hold at most 16 x 16 roots. Preserve large, densely
+// hand-planted pages without narrowing a single out-of-range index.
+fn crown_page(geometry: grass::TileGeometry) -> Mesh {
+    use bevy::mesh::Indices;
+    let mut mesh = geometry.into_mesh();
+    if let Some(indices) = mesh.indices_mut() {
+        if let Indices::U32(wide) = indices {
+            if let Ok(narrow) = wide.iter().copied().map(u16::try_from).collect::<Result<Vec<_>, _>>() {
+                *indices = Indices::U16(narrow);
+            }
+        }
+    }
+    mesh
 }
 
 impl Tree {
@@ -160,10 +187,10 @@ impl Tree {
         mat(stem - 1) == 5 && (0..stem - 1).all(|offset| mat(offset) == 5)
     }
 
-    fn emit(&self, geo: &mut grass::TileGeometry, scattered: bool) {
+    fn emit(&self, geo: &mut grass::TileGeometry, scattered: bool, match_species: bool) {
         let site = match self.planted_width {
             Some(width) => CrownSite::Planted(width),
-            None if scattered => CrownSite::Scattered(self.spread),
+            None if scattered => CrownSite::Scattered(self.spread, match_species),
             None => CrownSite::Stock,
         };
         Self::silhouette(geo, self.root, self.height, self.seed, site)
@@ -176,7 +203,7 @@ impl Tree {
         seed: u32,
         site: CrownSite<'_>,
     ) {
-        let var = if matches!(site, CrownSite::Scattered(_)) {
+        let var = if matches!(site, CrownSite::Scattered(..)) {
             grove_variation(x, z)
         } else {
             pine_variation(x, z)
@@ -192,13 +219,13 @@ impl Tree {
                 let tint = Vec3::new(0.87,0.83,0.58).lerp(Vec3::new(0.54,0.73,0.65),wet);
                 (h,1.08+0.29*wet,tint)
             },
-            CrownSite::Planted(_) | CrownSite::Scattered(_) | CrownSite::Stock => {
+            CrownSite::Planted(_) | CrownSite::Scattered(..) | CrownSite::Stock => {
                 (y as f32, 1., Vec3::new(0.68, 0.79, 0.69))
             }
         };
         let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
         let (width, height) = match site {
-            CrownSite::Scattered(scale) => {
+            CrownSite::Scattered(scale, _) => {
                 let (w, h) = range_fringes::crown::forest_card(height, &var);
                 let gain = range_fringes::crown::crown_gain(x, z, scale);
                 (w * scale * gain, h)
@@ -212,9 +239,14 @@ impl Tree {
             _ => range_fringes::crown::dimensions(height, spread, &var),
         };
         let rot = var.rest_rotation();
-        let tile = (seed >> 18) & 7;
+        let island = (seed >> 18) & 7;
+        let tile = if matches!(site, CrownSite::Scattered(_, true)) {
+            stand_chart(base, island)
+        } else {
+            island
+        };
         let pivot = root_pivots()[tile as usize];
-        let tone = if matches!(site, CrownSite::Scattered(_)) {
+        let tone = if matches!(site, CrownSite::Scattered(..)) {
             // Match the interactive needles at the same jittered root. The
             // existing grove age field varies the tint across a stand without
             // assigning independent brightness jumps to adjacent silhouettes.
@@ -330,6 +362,7 @@ pub(super) struct Woods {
     tiles: BTreeMap<[i32; 2], Tile>,
     elevated_tiles: BTreeSet<[i32; 2]>,
     near_cells: HashSet<[i32; 2]>,
+    match_species: bool,
     bindings_active: bool,
     canopy_steps: u8,
     built_initial: bool,
@@ -562,6 +595,9 @@ impl Woods {
         let Some(map) = sim.layout.as_ref() else {
             return;
         };
+        // Do not depend on which representation happens to be resident
+        // when a page is rebuilt. Studio subsets can lack fir/veteran LODs.
+        self.match_species = map.scattered_forest && world_bindings::proving_ground(map);
         *grid = CanopyGrid::new(map.size);
         self.seed_with_paint(sim, |lo, hi, mat, covered| {
             grid.paint(lo, hi, mat, covered);
@@ -901,13 +937,13 @@ pub(super) fn publish(
         }
         let mut geo = grass::TileGeometry::default();
         for tree in t.trees.iter().filter(|t| t.visible && t.elevated.is_none()) {
-            tree.emit(&mut geo, scattered);
+            tree.emit(&mut geo, scattered, woods.match_species);
         }
         if let Some(old) = t.entity.take() {
             commands.entity(old).despawn();
         }
         if !geo.indices.is_empty() {
-            let mut cards = geo.into_mesh();
+            let mut cards = crown_page(geo);
             if render::gas::water_rays::requested() {
                 cards.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
             }
@@ -1129,7 +1165,7 @@ mod tests {
         };
         let draw = |tree: Tree| {
             let mut geo = grass::TileGeometry::default();
-            tree.emit(&mut geo, true);
+            tree.emit(&mut geo, true, false);
             geo
         };
         let span = |g: &grass::TileGeometry| {
@@ -1178,7 +1214,7 @@ mod tests {
                 let t = Tree { planted_width: Some(width), ..tree };
                 for scattered in [false, true] {
                     let mut geo = grass::TileGeometry::default();
-                    t.emit(&mut geo, scattered);
+                    t.emit(&mut geo, scattered, false);
                     assert_eq!(geo.triangle_count(), 10);
                     for j in [0, 4, 8] {
                         let a = Vec3::from_array(geo.positions[j]);
@@ -1197,7 +1233,7 @@ mod tests {
     fn canopy_scattered_needle_tone_follows_the_root_not_the_atlas_seed() {
         let draw = |seed| {
             let mut g = grass::TileGeometry::default();
-            Tree::silhouette(&mut g, [2025, 272, 3122], 65, seed, CrownSite::Scattered(1.));
+            Tree::silhouette(&mut g, [2025, 272, 3122], 65, seed, CrownSite::Scattered(1., true));
             g
         };
         // Same atlas island, pivot and jittered anchor. Vary just the eight
@@ -1233,7 +1269,7 @@ mod tests {
         let up = var.rest_rotation() * Vec3::Y;
         let length = |t: &Tree, scattered| {
             let mut geo = grass::TileGeometry::default();
-            t.emit(&mut geo, scattered);
+            t.emit(&mut geo, scattered, false);
             let d = Vec3::from_array(geo.positions[3]) - Vec3::from_array(geo.positions[0]);
             let height = d.dot(up);
             assert!((geo.uvs_b[3][1] - height).abs() < 0.002);
@@ -1251,6 +1287,65 @@ mod tests {
         assert!((length(&tree, false) - 0.65 - 35. * single.height_scale).abs() < 0.002);
         tree.planted_width = Some(21.);
         assert_eq!(length(&tree, true), length(&tree, false));
+    }
+
+    #[test]
+    fn canopy_compact_indices_keep_every_triangle_and_fall_back_before_wrapping() {
+        use bevy::mesh::Indices;
+        let mut g = grass::TileGeometry::default();
+        Tree::silhouette(&mut g, [2025, 272, 3122], 65, 3 << 18, CrownSite::Scattered(1., true));
+        let expected = g.indices.clone();
+        let mesh = crown_page(g);
+        let Some(Indices::U16(compact)) = mesh.indices() else { panic!() };
+        assert_eq!(compact.iter().copied().map(u32::from).collect::<Vec<_>>(), expected);
+        let mut large = grass::TileGeometry::default();
+        large.positions.resize(65_537, [0.; 3]);
+        large.indices = vec![0, 65_535, 65_536];
+        assert!(matches!(crown_page(large).indices(), Some(Indices::U32(v)) if v == &[0, 65_535, 65_536]));
+    }
+
+    #[test]
+    fn canopy_chart_tracks_the_same_species_across_zoom_and_preserves_mean_cover() {
+        let mut roots = [None; 3];
+        for i in 0..160 {
+            let root = Vec3::new(i as f32 * 28. + 0.5, 0., 72.5);
+            roots[world_bindings::conifer_form(root)] = Some(root);
+        }
+        let mut lower = [0_f32; 8];
+        let mut total = [0_f32; 8];
+        for (pos, pixel) in PINES[..1024*1024*4].chunks_exact(4).enumerate() {
+            let index = (pos / 1024 / 512)*4 + (pos % 1024)/256;
+            if pixel[3] >= 108 {
+                total[index] += 1.;
+                if pos / 1024 % 512 >= 256 {
+                    lower[index] += 1.;
+                }
+            }
+        }
+        let mut cover = 0.;
+        let mut skirt = [0.; 3];
+        for (species, root) in roots.into_iter().enumerate() {
+            let root = root.unwrap();
+            for island in 0..8 {
+                let chart = stand_chart(root, island);
+                assert_eq!(chart, stand_chart(root + Vec3::Y*62., island));
+                let tile = chart as usize;
+                cover += total[tile] * [0.46, 0.32, 0.22][species];
+                skirt[species] += lower[tile] / total[tile];
+                let mut geo = grass::TileGeometry::default();
+                Tree::silhouette(&mut geo, [root.x as i32, 70, root.z as i32], 52,
+                    island << 18, CrownSite::Scattered(1., true));
+                for uv in &geo.uvs {
+                    assert_eq!((uv[0]*4.) as u32 + 4*((uv[1]*2.) as u32), chart);
+                }
+                let at = |j: usize| Vec3::from_array(geo.positions[j])
+                    .lerp(Vec3::from_array(geo.positions[j+1]), root_pivots()[tile].x);
+                assert!(at(0).distance(at(4)) < 0.002 && at(0).distance(at(8)) < 0.002);
+            }
+        }
+        assert!(skirt[1] > skirt[0] && skirt[0] > skirt[2]);
+        let ratio = cover / total.iter().sum::<f32>();
+        assert!((0.98..1.02).contains(&ratio), "mean cover ratio {ratio}");
     }
 
     #[test]
@@ -1288,7 +1383,7 @@ mod tests {
                 spread: 1.,
             };
             let offset = batch.positions.len();
-            tree.emit(&mut batch, false);
+            tree.emit(&mut batch, false, false);
             let pivot = root_pivots()[i as usize];
             assert!((0.37..0.61).contains(&pivot.x) && (0.90..1.0).contains(&pivot.y));
             let base = |j| {

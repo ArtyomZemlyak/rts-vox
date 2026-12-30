@@ -674,6 +674,39 @@ pbr_input.material.uv_transform = uv_transform;
         let roughness = lighting::perceptualRoughnessToRoughness(pbr_input.material.perceptual_roughness);
         specular_occlusion = saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
 #endif
+#ifdef VERTEX_UVS_B
+#ifdef VERTEX_UVS_A
+#ifndef LIGHTMAP
+#ifndef MESHLET_MESH_MATERIAL_PASS
+#ifdef MAY_DISCARD
+        // Only packed WKM3 needles carry both the crown tag and a negative
+        // second UV. Use the existing base-colour alpha before alpha_discard
+        // to distinguish fine tips from dense wood inside a single spray.
+        if in.uv_b.y <= -1.0 && mesh[in.instance_index].tag == 0x4c460018u {
+            let skylight = saturate(in.uv_b.x);
+            let gaps = saturate(-1.0 - in.uv_b.y);
+            let edge = 1.0 - smoothstep(0.42, 0.96, pbr_input.material.base_color.a);
+            let exposed = 0.62 * skylight + 0.38 * gaps;
+            let visibility = mix(0.59, 1.0, exposed);
+            // SSAO can already see the same neighbour, so cap both terms.
+            diffuse_occlusion = min(diffuse_occlusion, vec3<f32>(visibility));
+            specular_occlusion = min(specular_occlusion, visibility);
+            pbr_input.material.diffuse_transmission *=
+                (0.46 + 0.87 * exposed) * (1.0 + 0.46 * edge);
+            // Fresh outer growth catches the warm light. Keep shaded
+            // needles cooler and do not alter alpha, emission or sun shadow.
+            let flush = exposed * (0.72 + 0.28 * edge);
+            let leaf_tint = mix(vec3<f32>(0.88, 0.94, 1.01),
+                                vec3<f32>(1.22, 1.14, 0.96), flush);
+            pbr_input.material.base_color = vec4<f32>(
+                pbr_input.material.base_color.rgb * leaf_tint,
+                pbr_input.material.base_color.a);
+        }
+#endif
+#endif
+#endif
+#endif
+#endif
         pbr_input.diffuse_occlusion = diffuse_occlusion;
         pbr_input.specular_occlusion = specular_occlusion;
 

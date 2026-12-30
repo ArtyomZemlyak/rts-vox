@@ -14,6 +14,8 @@ pub(super) mod stone;
 mod fracture;
 #[path = "world_bindings/forest_detail.rs"]
 mod forest_detail;
+#[path = "world_bindings/needle_light.rs"]
+mod needle_light;
 #[path = "world_bindings/studio_trees.rs"]
 mod studio_trees;
 
@@ -621,7 +623,7 @@ const CONIFERS: [Conifer; 7] = [
 /// Nearby trees often share a crown habit, but a stand is not a monoculture.
 /// Anchor to world space so the form survives a window shift, damage to a
 /// neighbour and all three projected-size thresholds.
-fn conifer_form(root: Vec3) -> usize {
+pub(super) fn conifer_form(root: Vec3) -> usize {
     let x = root.x.floor() as u32;
     let z = root.z.floor() as u32;
     let grove = range_landscape::hash((x / 112).rotate_left(16) ^ (z / 112));
@@ -3727,6 +3729,9 @@ pub(super) fn publish(
             }
         }
         batch.pine_tris = tree_budget(&lib);
+        if (range || studio_library) && images.is_some() {
+            needle_light::prepare(&mut lib);
+        }
         batch.last_mood = Some(active_mood);
         let shared_window_mat = lib
             .get("window")

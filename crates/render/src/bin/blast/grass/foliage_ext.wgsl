@@ -682,6 +682,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 #endif
 
+    let edge_coverage = p.material.base_color.a;
     p.material.base_color = alpha_discard(p.material, p.material.base_color);
 
     // Blast scorch darkening/roughness + vehicle track soil smudge.
@@ -700,6 +701,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     h_tip = foliage_height_weight(in.uv);
 #endif
 
+    var needle_pass = 1.0;
+    if foliage.canopy.w > 10.0 {
+        // These masks show a whole tree. Filtered coverage gives a continuous
+        // measure of gaps between tips. Use it only for light transport,
+        // leaving coverage identical to the depth and shadow passes.
+        let fringe = 1.0 - smoothstep(0.42, 0.96, edge_coverage);
+        let exposed = saturate(0.08 + 0.70 * h_tip + 0.30 * fringe);
+        let sky_open = mix(0.70, 1.0, exposed);
+        p.diffuse_occlusion = min(p.diffuse_occlusion, vec3<f32>(sky_open));
+        p.specular_occlusion = min(p.specular_occlusion, sky_open);
+        needle_pass = (0.58 + 0.80 * exposed) * (1.0 + 0.32 * fringe);
+        let flush = mix(vec3<f32>(0.86, 0.92, 1.02),
+                        vec3<f32>(1.20, 1.12, 0.96), exposed);
+        let needles = mix(flush, vec3<f32>(1.0), scorch);
+        p.material.base_color = vec4<f32>(p.material.base_color.rgb * needles, p.material.base_color.a);
+    }
+
     // Bound the leaf response before the sun, cloud texture, local shadows
     // and exposure. A leaf behind rock must not emit the missing sunlight.
     var sss = vec3<f32>(0.0);
@@ -713,7 +731,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let thickness = mix(0.28, 1.0, h_tip);
         let sss_raw = min(foliage.sss_tint.a, 0.35)
             * (0.68 * back_lobe + 0.144 * wrap_sun)
-            * thickness
+            * thickness * needle_pass
             * (1.0 - scorch * 0.90);
         let tint = clamp(foliage.sss_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         sss = p.material.base_color.rgb * tint * (0.318309886 * sun_horizon * min(sss_raw, 0.35));
