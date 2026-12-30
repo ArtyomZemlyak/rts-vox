@@ -33,7 +33,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --guide SET CLEAR         issue a real Base marker in that sector, then cancel with Hold
                             requires --sector and start <= SET < checkpoint < CLEAR < stop
   --allow-long              required above ten seconds of simulated time
-  --shot-audit              trace projectile launches and contacts through the end of the battle
+  --shot-audit              trace projectile launches, contacts, changes of owner and objective losses
   --root-audit              trace root support, impacts, supply and HQ on the colony side
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
@@ -461,6 +461,79 @@ fn pace_rules(deployed: Contest, text: &str) -> Result<Contest, String> {
     })
 }
 
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RosterSlot {
+    kind: Kind,
+    allied: bool,
+    alive: bool,
+    building: bool,
+}
+
+impl RosterSlot {
+    // Mirror advance_frontier: a root, a construction site, or the industrial
+    // side's local Base does not keep that side in play.
+    fn goal(self, rules: Contest) -> Option<bool> {
+        (self.alive && !self.building && self.kind == rules.faction(self.allied).objective_unit())
+            .then_some(self.allied)
+    }
+}
+
+#[derive(Default)]
+struct RosterAudit {
+    slots: Vec<RosterSlot>,
+    live: [usize; 2],
+}
+
+impl RosterAudit {
+    fn observe(&mut self, r: &BlastRange, rules: Contest, tick: u32) {
+        let mut live = [0usize; 2];
+        for (id, unit) in r.units.iter().enumerate() {
+            let current = RosterSlot {
+                kind: unit.kind,
+                allied: r.allied(id),
+                alive: unit.status.alive,
+                building: matches!(unit.kind, Kind::Commander | Kind::Base)
+                    && r.unit_under_construction(id),
+            };
+            let old = self.slots.get(id).copied();
+            if let Some(side) = current.goal(rules) {
+                live[usize::from(!side)] += 1;
+            }
+            if old == Some(current) {
+                continue;
+            }
+            if let Some(before) = old {
+                if before.allied != current.allied {
+                    println!("FRONTIER_OWNER tick={tick} slot={id} kind={:?} at={:?} from_allied={} to_allied={} alive={}",
+                        current.kind, unit.at, before.allied, current.allied, current.alive);
+                }
+                self.slots[id] = current;
+            } else {
+                self.slots.push(current);
+            }
+            let before = old.and_then(|u| u.goal(rules));
+            let after = current.goal(rules);
+            if before != after || (before.is_some() && old.is_some_and(|u| u.kind != current.kind)) {
+                println!("FRONTIER_OBJECTIVE tick={tick} slot={id} at={:?} previous={old:?} current={current:?} before_allied={before:?} now_allied={after:?}", unit.at);
+            }
+        }
+        // Compare completed ticks, so simultaneous deaths, transfers or
+        // completions do not announce a false elimination halfway through a scan.
+        for (i, &remaining) in live.iter().enumerate() {
+            if tick == 0 || remaining != self.live[i] {
+                let side = i == 0;
+                let faction = rules.faction(side);
+                let lost = self.live[i] > 0 && remaining == 0;
+                println!("FRONTIER_GOALS tick={tick} allied={side} faction={faction:?} kind={:?} live={remaining} lost_last={lost}",
+                    faction.objective_unit());
+            }
+        }
+        self.slots.truncate(r.units.len());
+        self.live = live;
+    }
+}
+
 fn run(opt: Run) -> Result<(), String> {
     let (field, mut map) = if let Some(path) = &opt.scene {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -507,6 +580,7 @@ fn run(opt: Run) -> Result<(), String> {
     }
     r.start_battle()?;
     r.battle.trace_shots(opt.shot_audit);
+    let mut roster = opt.shot_audit.then(RosterAudit::default);
     let sector = helm::Sector::new(&r, &opt, seed, size)?;
     if opt.mode == Mode::Auto && opt.guide.is_some() {
         println!("FRONTIER_GUIDE_NOTE manual_order_disables_allied_ai=true");
@@ -541,6 +615,9 @@ fn run(opt: Run) -> Result<(), String> {
         }
         for event in r.battle.shot_events() {
             println!("FRONTIER_SHOT tick={t} {event:?}");
+        }
+        if let Some(trace) = &mut roster {
+            trace.observe(&r, rules, t);
         }
         if let Some(trace) = &mut audit {
             trace.observe(&r, progress)?;
@@ -862,6 +939,29 @@ mod tests {
             assert_eq!((run.start, run.checkpoint, run.stop), (1, 2, 10 * HZ + 1));
             assert_eq!(run.expected, Some(0xabc));
             assert!(run.require_end);
+        }
+    }
+
+
+    #[test]
+    fn shot_audit_counts_only_completed_live_objectives_for_the_current_owner() {
+        for player in [Faction::Terrans, Faction::Cybers, Faction::Aliens, Faction::Mycelium] {
+            for rival in [Faction::Terrans, Faction::Cybers, Faction::Aliens, Faction::Mycelium] {
+                if player == rival { continue; }
+                let rules = Contest { player, rival, ..Contest::stock() };
+                for (allied, faction) in [(true, player), (false, rival)] {
+                    for kind in [Kind::Base, Kind::Commander, Kind::Tank] {
+                        let unit = RosterSlot { kind, allied, alive: true, building: false };
+                        let expected = if faction == Faction::Mycelium { Kind::Base } else { Kind::Commander };
+                        assert_eq!(unit.goal(rules), (kind == expected).then_some(allied));
+                        assert_eq!(RosterSlot { alive: false, ..unit }.goal(rules), None);
+                        assert_eq!(RosterSlot { building: true, ..unit }.goal(rules), None);
+                        let switched = RosterSlot { allied: !allied, ..unit };
+                        assert_eq!(switched.goal(rules),
+                            (kind == rules.faction(!allied).objective_unit()).then_some(!allied));
+                    }
+                }
+            }
         }
     }
 
