@@ -1537,6 +1537,32 @@ fn queue_battle_group_order(sim:&mut BlastRange,ids:&[usize],order:sim_core::bla
     }).count()
 }
 
+/// A marker is a direction for a real branch, not a move order for
+/// stationary units. Mixed selections retain their ordinary group commands.
+pub(super) fn issue_colony_direction(
+    scene: &mut Scene,
+    ids: &[usize],
+    goal: [i32; 2],
+) -> Option<bool> {
+    let &[id] = ids else { return None };
+    if !scene.sim.local_colony_base(id) {
+        return None;
+    }
+    let accepted = scene.sim.battle_order(
+        id,
+        sim_core::blast::battle::Order::Rally(goal),
+        None,
+    );
+    scene.notice = if accepted {
+        "Направление роста задано · ПКМ перенести · S снять".into()
+    } else if scene.sim.local_colony_root_lost() {
+        "Корень погиб. Доставка и рост остановлены".into()
+    } else {
+        "Здесь рост недоступен. Укажите точку ближе к корню".into()
+    };
+    Some(accepted)
+}
+
 pub(super) fn issue_minimap_move_order(
     scene: &mut Scene,
     edit: &Workshop,
@@ -1553,6 +1579,11 @@ pub(super) fn issue_minimap_move_order(
             return false;
         }
         use sim_core::blast::battle::Order;
+        if !shift {
+            if let Some(accepted) = issue_colony_direction(scene, &ids, goal) {
+                return accepted;
+            }
+        }
         let factories: Vec<_> = ids
             .iter()
             .copied()
@@ -3129,6 +3160,9 @@ pub fn input(
                                         }
                                     }
                                     if !fire && !ctrl {
+                                        if !shift && issue_colony_direction(&mut scene, &ids, [hit[0], hit[2]]).is_some() {
+                                            return;
+                                        }
                                         let factories: Vec<_> = ids.iter().copied().filter(|&id| matches!(
                                             scene.sim.units[id].kind,
                                             RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2
@@ -3781,13 +3815,21 @@ pub fn overlay(
                 }
             }
             if selected {
-                if let Some([x, z]) = scene.sim.factory_rally(i).filter(|_| rally_count < 16) {
+                let marker = scene.sim.local_colony_marker(i)
+                    .filter(|_| !scene.sim.local_colony_root_lost());
+                if let Some([x, z]) = marker.or_else(|| scene.sim.factory_rally(i)).filter(|_| rally_count < 16) {
                     rally_count += 1;
                     let goal = Vec3::new(x as f32,
                         sim_core::blast::motion::floor(&scene.sim.world, x, z) as f32 + 1.0,
                         z as f32);
-                    let rally_color = panel::theme::AMBER.with_alpha(0.96);
-                    ground_dash(&mut giz, &scene.sim, [u.at[0], u.at[2]], [x, z], 1.05, rally_color);
+                    let rally_color = if marker.is_some() {
+                        panel::theme::CYAN.with_alpha(0.96)
+                    } else {
+                        panel::theme::AMBER.with_alpha(0.96)
+                    };
+                    if marker.is_none() {
+                        ground_dash(&mut giz, &scene.sim, [u.at[0], u.at[2]], [x, z], 1.05, rally_color);
+                    }
                     giz.circle(Isometry3d::new(goal, flat), 12.0, rally_color);
                     giz.line(goal, goal + Vec3::Y * 28.0, rally_color);
                     giz.line(goal + Vec3::Y * 28.0, goal + Vec3::new(12.0, 23.0, 0.0), rally_color);

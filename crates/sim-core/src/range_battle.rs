@@ -971,7 +971,9 @@ impl Battle {
                 0 => Order::Auto,
                 1 => Order::Hold,
                 2 => Order::Move,
-                11 if matches!(units[id].kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) => {
+                // The colony owner and the reachable disc are verified in
+                // restore_colony after loading the complete scenario.
+                11 if matches!(units[id].kind, RangeUnitKind::Base | RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) => {
                     let p = [s.i32(), s.i32()];
                     if p[0] < 40 || p[1] < 40 || p[0] >= size[0] as i32 - 40 || p[1] >= size[2] as i32 - 40 { return None; }
                     Order::Rally(p)

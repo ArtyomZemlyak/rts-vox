@@ -43,6 +43,7 @@ pub(super) struct Surface<'a> {
     pub world: &'a World,
     water: Option<&'a Water>,
     bounds: Option<Sensor>,
+    pub(super) focus: Option<[i32; 2]>,
 }
 
 impl<'a> Surface<'a> {
@@ -50,6 +51,7 @@ impl<'a> Surface<'a> {
         Self {
             world,
             water: water.filter(|w| w.has_free_water()),
+            focus: None,
             bounds: net.field.as_ref().map(|f| Sensor {
                 at: net.root(),
                 radius: f.reach,
@@ -797,10 +799,71 @@ impl Network {
         });
     }
 
+    pub(in crate::blast) fn focus_due(&self) -> bool {
+        self.turn != 0
+            && self.field.as_ref().is_some_and(|field| {
+                let g = field.tuning;
+                self.turn
+                    .is_multiple_of(u32::from(g.bud_ticks) * u32::from(g.side_stride))
+            })
+    }
+
+    // A marker conveys two horizontal coordinates, never a terrain sample.
+    // Sample our own live tissue within the same budget as an ordinary bud.
+    // Only sense() can later advance a tip, using the ordinary growth quota.
+    fn direct_bud(&mut self, point: [i32; 2], release: Option<usize>) {
+        let f = self.field.as_mut().unwrap();
+        let g = f.tuning;
+        let mut best = None;
+        for _ in 0..LATERALS {
+            let id = f.rng.below(self.nodes.len() as u32);
+            let n = &self.nodes[id as usize];
+            if !n.connected || n.links.is_empty() || n.links.len() > 3 {
+                continue;
+            }
+            let at = n.at;
+            let toward = [point[0] - at[0], point[1] - at[2]];
+            if toward == [0, 0] {
+                continue;
+            }
+            let range = distance(at, [point[0], at[1], point[1]]);
+            let bearing = COMPASS
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, v)| v[0] * toward[0] + v[1] * toward[1])
+                .unwrap()
+                .0 as u8;
+            let [dx, dz] = COMPASS[bearing as usize];
+            let crowded = [2, 4].iter().any(|&step| {
+                let p = [at[0] + dx * step / 64, at[1], at[2] + dz * step / 64];
+                self.index
+                    .get(&p)
+                    .is_some_and(|&i| self.nodes[i as usize].live)
+            });
+            let near = f.laterals.iter().any(|t| {
+                distance(self.nodes[t.id as usize].at, at) < 10 * u32::from(g.fork_interval)
+            });
+            // Bounded local penalties spread competing tips across a sector
+            // without sending them to a distant gap on the opposite side.
+            let penalty = u32::from(crowded) * u32::from(g.frond)
+                + u32::from(near) * u32::from(g.fork_interval);
+            let rank = (range + 10 * penalty, key(at), id, bearing);
+            if best.is_none_or(|old| rank < old) {
+                best = Some(rank);
+            }
+        }
+        if let Some((_, _, id, bearing)) = best {
+            if let Some(i) = release {
+                f.laterals.remove(i);
+            }
+            f.lateral(id, bearing, 1);
+        }
+    }
+
     // Visit a small bounded sample of existing carriers. A fresh bud grows
     // away from its local incoming edge, without consulting the root bearing
     // or the deposit list. No cell appears until sense() admits a real step.
-    fn bud(&mut self, limit: usize, mature: bool) {
+    fn bud(&mut self, limit: usize, mature: bool, focus: Option<[i32; 2]>) {
         let root = self.root();
         let f = self.field.as_mut().unwrap();
         let g = f.tuning;
@@ -813,7 +876,7 @@ impl Network {
         let crowded_queue = f.laterals.len() >= limit
             || f.laterals.iter().filter(|t| t.depth == 1).count() >= limit / 2;
         let release = if crowded_queue {
-            if !mature {
+            if !mature && focus.is_none() {
                 return;
             }
             let Some((i, _)) = f
@@ -829,6 +892,12 @@ impl Network {
         } else {
             None
         };
+        if let Some(point) = focus {
+            // Replace this ordinary branching opportunity, never a leader,
+            // a search reservation or a step of cargo recovery.
+            self.direct_bud(point, release);
+            return;
+        }
         // Sometimes reuse a quiet shoulder before it becomes an idle
         // leaf. This is a priority among already sampled physical sites,
         // not an extra tip or a claim to any of the freight it carried.
@@ -1029,7 +1098,8 @@ impl Network {
         // straight advance. Avoid lending unused bud slots to leaders.
         let stride = u32::from(f.tuning.side_stride);
         let weaving = mature || f.graft.is_some();
-        self.bud(limit, mature || spread);
+        let focus = ground.focus.filter(|_| self.focus_due());
+        self.bud(limit, mature || spread, focus);
         let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         let leading = if broad {
             self.cfg.growth_budget.div_ceil(stride)
@@ -1110,3 +1180,7 @@ impl Network {
 #[cfg(test)]
 #[path = "range_mycelium_front_tests.rs"]
 mod front_tests;
+
+#[cfg(test)]
+#[path = "range_mycelium_guidance_tests.rs"]
+mod guidance_tests;

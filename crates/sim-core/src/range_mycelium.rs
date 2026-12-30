@@ -699,7 +699,19 @@ impl Network {
         targets: &[Cell],
         anchors: &[Id],
     ) {
-        let ground = Surface::new(world, water, self);
+        self.grow_guided(world, water, targets, anchors, None);
+    }
+
+    pub(super) fn grow_guided(
+        &mut self,
+        world: &World,
+        water: Option<&super::water::Water>,
+        targets: &[Cell],
+        anchors: &[Id],
+        focus: Option<[i32; 2]>,
+    ) {
+        let mut ground = Surface::new(world, water, self);
+        ground.focus = focus;
         self.offer = None;
         self.refresh(ground);
         self.waiting.retain(|&p| solid(world, p));
@@ -757,6 +769,9 @@ impl Network {
             if self.field.is_some()
                 && (!rescue || !slots.relocate || slots.free_count() > self.cfg.growth_budget)
             {
+                if rescue {
+                    ground.focus = None;
+                }
                 self.explore(
                     ground,
                     &mut slots,

@@ -89,8 +89,9 @@ pub(super) fn validate(
         }
     }
     if let Order::Rally(p) = order {
-        if destination.is_some() || !matches!(range.units[id].kind,
-            RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4 | RangeUnitKind::RailFieldFactory)
+        let factory = matches!(range.units[id].kind,
+            RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4 | RangeUnitKind::RailFieldFactory);
+        if destination.is_some() || (!factory && !range.can_direct_colony(id, p))
             || p[0] < 40 || p[1] < 40 || p[0] >= range.size[0] as i32 - 40 || p[1] >= range.size[2] as i32 - 40
         { return Admission::Rejected; }
         if actors[id].order == order { return Admission::Unchanged; }

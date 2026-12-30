@@ -17,6 +17,7 @@ const ROW: f32 = 24.;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Readout {
+    root_dead: bool,
     nodes: usize,
     isolated: usize,
     tips: usize,
@@ -33,6 +34,7 @@ impl Readout {
     fn read(view: &ColonyView, parents: &mut Vec<u8>) -> Self {
         let tree = colony_camera::branching(view, parents);
         let mut out = Self {
+            root_dead: view.nodes.first().is_some_and(|n| !n.live),
             tips: tree.tips,
             forks: tree.forks,
             ..Self::default()
@@ -68,7 +70,9 @@ impl Readout {
     }
 
     fn phase(&self, links_visible: bool) -> (String, Color) {
-        if self.nodes == 0 {
+        if self.root_dead {
+            ("Корень погиб".into(), theme::DANGER_TEXT)
+        } else if self.nodes == 0 {
             ("Нет связи".into(), theme::AMBER)
         } else if self.isolated > 0 && !links_visible {
             self.disconnected()
@@ -738,6 +742,11 @@ mod tests {
         let recovered = Readout::read(&v, &mut scratch);
         assert_eq!(recovered.isolated, 0);
         assert_eq!(recovered.phase(false).0, "Рост 1");
+        v.nodes[0].live = false;
+        let root_lost = Readout::read(&v, &mut scratch);
+        assert_eq!(root_lost.phase(false).0, "Корень погиб");
+        assert_eq!(root_lost.phase(true).0, "Корень погиб");
+        v.nodes[0].live = true;
         v.nodes.truncate(2);
         assert_eq!(Readout::read(&v, &mut scratch).tips, 1);
     }

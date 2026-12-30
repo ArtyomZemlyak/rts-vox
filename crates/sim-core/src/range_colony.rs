@@ -12,6 +12,9 @@ use voxel::{Edit, World};
 
 use super::mycelium::{Cell, Node};
 
+#[path = "range_colony_guidance.rs"]
+mod guidance;
+
 /// A read-only projection of the completed tick. Never used to restore a game.
 #[derive(Clone, Debug)]
 pub struct ColonyView {
@@ -398,6 +401,11 @@ impl BlastRange {
         {
             return None;
         }
+        // Rally on a Base belongs exclusively to a foraging faction.
+        // A later kill may leave a saved order on the former controller.
+        if !self.valid_colony_orders() {
+            return None;
+        }
         // A switched round is only possible for a capturable unit now
         // owned by a colony that can seize it. Old unmarked saves retain
         // their historical interpretation, including on unrelated maps.
@@ -523,11 +531,13 @@ impl BlastRange {
         // Even below capacity a cut cell can regrow in its original slot.
         c.assaults.release_dead_anchors(&c.net);
         if c.net.field_reach().is_some() {
-            c.net.grow_known(
+            let focus = self.colony_focus(&c.net);
+            c.net.grow_guided(
                 &self.world,
                 Some(&self.water),
                 &c.faces,
                 &c.assaults.anchors(),
+                focus,
             );
         } else {
             c.net.grow(&self.world, &c.faces);
