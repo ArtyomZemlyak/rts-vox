@@ -576,7 +576,8 @@ pub(super) fn publish(
                         | (distance / 64.) as usize;
                 }
             }
-            detail.push((priority, candidate, plan.filter(|_| priority == Secondary::Network)));
+            let plan = plan.filter(|_| matches!(priority, Secondary::Network | Secondary::Contact));
+            detail.push((priority, candidate, plan));
             continue;
         }
         structures += usize::from(structure);

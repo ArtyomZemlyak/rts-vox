@@ -40,6 +40,7 @@ impl Piece {
 #[derive(Component, Default)]
 pub(crate) struct Plan {
     pieces: Vec<Piece>,
+    sweeps: Vec<(u16, u16)>,
     faces: usize,
 }
 
@@ -52,6 +53,13 @@ impl Plan {
         self.faces += piece.layout().1;
     }
 
+    // A hull contact emits independently capped sweeps. No chord ever spans
+    // a missing plate. The source builder bounds these counts by 144 and 11.
+    pub(crate) fn contact(&mut self, rows: usize, sides: u32) {
+        self.sweeps.push((rows as u16, sides as u16));
+        self.faces += 6 * rows;
+    }
+
     pub(crate) fn faces(&self) -> usize { self.faces }
 
     pub(crate) fn build(&self, source: &Mesh) -> Option<Mesh> {
@@ -60,7 +68,12 @@ impl Plan {
         let VertexAttributeValues::Float32x4(c) =
             source.try_attribute(Mesh::ATTRIBUTE_COLOR).ok()? else { return None };
         if p.len() != c.len() || self.faces == 0 { return None; }
-        let mut xyz = Vec::with_capacity(self.pieces.len() * 6);
+        let count = if self.sweeps.is_empty() {
+            self.pieces.len() * 6
+        } else {
+            self.faces / 2 + 2 * self.sweeps.len()
+        };
+        let mut xyz = Vec::with_capacity(count);
         let mut color = Vec::with_capacity(xyz.capacity());
         let mut index = Vec::with_capacity(self.faces * 3);
         let mut at = 0;
@@ -98,6 +111,42 @@ impl Plan {
                     if matches!(piece, Piece::Start | Piece::Both) { emit(&[0, 2, 1]); }
                     if matches!(piece, Piece::End | Piece::Both) { emit(&[3, 4, 5]); }
                 }
+            }
+            at = end;
+        }
+        for &(rows, sides) in &self.sweeps {
+            let (rows, sides) = (rows as usize, sides as usize);
+            if rows < 2 || sides < 3 { return None; }
+            let end = at + rows * sides + 2;
+            let pos = p.get(at..end)?;
+            let rgb = c.get(at..end)?;
+            let mut take = |i: usize| {
+                let id = xyz.len() as u32;
+                xyz.push(pos[i]);
+                color.push(rgb[i]);
+                id
+            };
+            // The source emits the root centre just after ring zero. The
+            // opposite centre follows the last ring and anchors its tip.
+            let root = take(sides);
+            let tip = take(rows * sides + 1);
+            let wing = (sides + 1) / 3;
+            let mut last = [0; 3];
+            for row in 0..rows {
+                let start = row * sides + usize::from(row != 0);
+                let ring = [0, wing, sides - wing].map(|i| take(start + i));
+                for j in 0..3 {
+                    let k = (j + 1) % 3;
+                    if row == 0 {
+                        index.extend([root, ring[k], ring[j]]);
+                    } else {
+                        index.extend([last[j], last[k], ring[k], last[j], ring[k], ring[j]]);
+                    }
+                    if row + 1 == rows {
+                        index.extend([tip, ring[j], ring[k]]);
+                    }
+                }
+                last = ring;
             }
             at = end;
         }

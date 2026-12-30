@@ -3,6 +3,7 @@
 //! The skin follows the displayed hull between ticks. Nothing writes back to it.
 use super::*;
 use super::mycelium::tissue::{self, Living};
+use super::mycelium::ray_proxy::Plan;
 use sim_core::blast::colony::{AttackKind, ContactView};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -43,6 +44,7 @@ struct Pool {
     generation: Option<u64>,
     finishes: Option<[Handle<Living>; LAYERS]>,
     contacts: BTreeMap<usize, Attachment>,
+    plan_rays: Option<bool>,
 }
 
 #[derive(Default)]
@@ -81,7 +83,7 @@ impl Attachment {
         layers: [Skin; LAYERS],
         pose: Transform,
     ) {
-        for (i, skin) in layers.into_iter().enumerate() {
+        for (i, mut skin) in layers.into_iter().enumerate() {
             let slot = &mut self.parts[i];
             if skin.indices.is_empty() {
                 if let Some((entity, _)) = slot.take() {
@@ -89,10 +91,16 @@ impl Attachment {
                 }
                 continue;
             }
+            let plan = skin.plan.take();
             let mesh = skin.mesh();
-            if let Some(mut live) = slot.as_ref().and_then(|(_, handle)| meshes.get_mut(handle)) {
-                *live = mesh;
-                continue;
+            if let Some((entity, handle)) = slot.as_ref() {
+                if let Some(mut live) = meshes.get_mut(handle) {
+                    *live = mesh;
+                    if let Some(plan) = plan {
+                        commands.entity(*entity).insert(plan);
+                    }
+                    continue;
+                }
             }
             if let Some((entity, _)) = slot.take() {
                 commands.entity(entity).despawn();
@@ -102,6 +110,7 @@ impl Attachment {
                 .spawn((Mesh3d(handle.clone()), MeshMaterial3d(materials[i].clone()), pose))
                 .id();
             if i != SAP { commands.entity(id).insert(super::reflectors::Secondary::Contact); }
+            if let Some(plan) = plan { commands.entity(id).insert(plan); }
             *slot = Some((id, handle));
         }
     }
@@ -138,6 +147,7 @@ fn sync(
     }
     if let Some(view) = view {
         let camera = cameras.iter().next().map(|t| t.translation);
+        let plan_rays = *pool.plan_rays.get_or_insert_with(render::gas::water_rays::requested);
         let palette = pool.finishes.get_or_insert_with(|| finishes(&mut materials));
         for attack in view.attacks.iter().take(MAX_CONTACTS) {
             let id = attack.unit;
@@ -187,6 +197,7 @@ fn sync(
                     paint,
                     physical.pos,
                     unit.body.mm as f32 / 100.,
+                    plan_rays,
                     |p| unit.solid(p),
                 );
                 entry.publish(&mut commands, &mut meshes, palette, art, pose);
@@ -223,6 +234,7 @@ struct Skin {
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    plan: Option<Plan>,
 }
 
 impl Skin {
@@ -291,6 +303,9 @@ impl Skin {
     fn grow(&mut self, path: &[Joint], sides: u32, height: f32, phase: f32) {
         if path.len() < 2 {
             return;
+        }
+        if let Some(plan) = &mut self.plan {
+            plan.contact(path.len(), sides);
         }
         let mut prior = None;
         let mut axis = Vec3::X;
@@ -747,6 +762,7 @@ impl Brush {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     attack: &ContactView,
     tick: u32,
@@ -754,9 +770,13 @@ fn assemble(
     paint: Vec3,
     origin: Vec3,
     pitch: f32,
+    plan_rays: bool,
     solid: impl Fn(Cell) -> bool,
 ) -> [Skin; LAYERS] {
-    let mut dst = std::array::from_fn(|_| Skin::default());
+    let mut dst = std::array::from_fn(|i| Skin {
+        plan: (plan_rays && i != SAP).then(Plan::default),
+        ..Skin::default()
+    });
     let brush = Brush::for_contact(attack, close, tick, paint, pitch);
     let mut run: Vec<Joint> = Vec::with_capacity(attack.surface.len().min(MAX_SURFACE));
     let mut last_pair = None;
@@ -828,7 +848,7 @@ mod tests {
     }
 
     fn render(a: &ContactView, close: bool) -> [Skin; LAYERS] {
-        assemble(a, 7, close, Vec3::splat(0.22), Vec3::ZERO, 2., plane)
+        assemble(a, 7, close, Vec3::splat(0.22), Vec3::ZERO, 2., false, plane)
     }
 
     fn count(layers: &[Skin; LAYERS]) -> usize {
@@ -890,9 +910,9 @@ mod tests {
         assert_eq!(surface([0, 0, 0], &|p| p[2] >= 0).unwrap().1, Vec3::NEG_Z);
         assert_eq!(surface([0, 0, 0], &|_| false), None);
         let a = attack(AttackKind::Bind, 18);
-        let lost = assemble(&a, 1, true, Vec3::ONE, Vec3::ZERO, 1., |_| false);
+        let lost = assemble(&a, 1, true, Vec3::ONE, Vec3::ZERO, 1., false, |_| false);
         assert_eq!(count(&lost), 0);
-        let cut = assemble(&a, 1, true, Vec3::ONE, Vec3::ZERO, 1., |p| {
+        let cut = assemble(&a, 1, true, Vec3::ONE, Vec3::ZERO, 1., false, |p| {
             plane(p) && !(4..=12).contains(&p[0])
         });
         check(&cut);
@@ -968,11 +988,75 @@ mod tests {
         }
         moved.anchor = moved.surface[0];
         let shifted = assemble(&moved, 7, true, Vec3::splat(0.22),
-            Vec3::new(1024., 0., 512.), 2., plane);
+            Vec3::new(1024., 0., 512.), 2., false, plane);
         // Local mesh must stay on the same plate under a large translation.
         for (local, translated) in before.iter().zip(&shifted) {
             assert_eq!(local.indices, translated.indices);
             assert_eq!(local.positions, translated.positions);
+        }
+    }
+
+    #[test]
+    fn mycelium_contact_proxy_fits_a_crowded_hull_without_changing_the_draw_mesh() {
+        use render::gas::water_rays::Surface;
+        let mut total = [0usize; 2];
+        // Exercise all 16 extra close rings, nine buds and a confirmed fan.
+        // Count two unique examples and multiply by the 12+12 publication cap.
+        for captured in [false, true] {
+            let mut a = attack(AttackKind::Seize, MAX_SURFACE);
+            a.captured = captured;
+            for (i, cell) in a.surface.iter_mut().enumerate() {
+                *cell = [(i as i32 + 1) / 2, 1, i as i32 / 2];
+            }
+            let base = render(&a, true);
+            let layers = assemble(&a, 7, true, Vec3::splat(0.22), Vec3::ZERO, 2., true, plane);
+            for (i, mut layer) in layers.into_iter().enumerate() {
+                assert_eq!(base[i].positions, layer.positions);
+                assert_eq!(base[i].indices, layer.indices);
+                assert!(base[i].plan.is_none());
+                if i == SAP {
+                    assert!(layer.plan.is_none());
+                    continue;
+                }
+                let plan = layer.plan.take().unwrap();
+                let mesh = layer.mesh();
+                let proxy = plan.build(&mesh).unwrap();
+                let draw = Surface::read(&mesh).unwrap();
+                let compact = Surface::read(&proxy).unwrap();
+                assert_eq!(Surface::face_capacity(&proxy), Some(plan.faces()));
+                assert!(!compact.is_empty() && compact.payload_bytes() < draw.payload_bytes());
+                total[0] += 12 * draw.len();
+                total[1] += 12 * plan.faces();
+            }
+        }
+        assert!(total[0] > 196_608, "{total:?}");
+        assert!(total[1] <= 80_928, "{total:?}");
+        assert!(total[1] + (6 * 16_384 + 12) < 196_608);
+    }
+
+    #[test]
+    fn mycelium_contact_proxy_keeps_cuts_empty_on_both_lods() {
+        use bevy::mesh::VertexAttributeValues;
+        let a = attack(AttackKind::Bind, 32);
+        let gone = assemble(&a, 1, true, Vec3::ONE, Vec3::ZERO, 1., true, |_| false);
+        assert!(gone.iter().all(|layer| {
+            layer.indices.is_empty() && layer.plan.as_ref().is_none_or(|q| q.faces() == 0)
+        }));
+        for close in [true, false] {
+            let cut = assemble(&a, 1, close, Vec3::ONE, Vec3::ZERO, 1., true, |p| {
+                plane(p) && !(7..=23).contains(&p[0])
+            });
+            for mut layer in cut.into_iter().take(2) {
+                let plan = layer.plan.take().unwrap();
+                let proxy = plan.build(&layer.mesh()).unwrap();
+                let Some(VertexAttributeValues::Float32x3(xyz)) =
+                    proxy.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("no contact shape") };
+                assert!(xyz.iter().any(|p| p[0] < 12.) && xyz.iter().any(|p| p[0] > 18.));
+                let ix = proxy.indices().unwrap().iter().collect::<Vec<_>>();
+                for t in ix.chunks_exact(3) {
+                    assert!(t.iter().all(|&i| xyz[i][0] < 12.) || t.iter().all(|&i| xyz[i][0] > 18.));
+                }
+            }
         }
     }
 
