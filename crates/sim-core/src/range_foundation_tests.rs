@@ -68,6 +68,7 @@ fn rooted_colony_cover_follows_both_seats_and_the_actual_body() {
         let mut layout = living_veins(a, b).unwrap();
         let [x, y, z] = layout.units[0].at;
         layout.rooted_colony = false;
+        layout.root_piles = false;
         let stock = foundation::blocks(&layout);
         assert!(!layout.to_ron().unwrap().contains("rooted_colony"));
         layout.rooted_colony = true;
@@ -96,11 +97,57 @@ fn rooted_colony_cover_follows_both_seats_and_the_actual_body() {
 }
 
 #[test]
+fn rooted_colony_piles_leave_native_terrain_between_independent_columns() {
+    use modding::range_frontier::{living_veins, Faction::*};
+    for (a, b) in [(Mycelium, Cybers), (Cybers, Mycelium)] {
+        let mut layout = living_veins(a, b).unwrap();
+        layout.rooted_colony = true;
+        layout.root_piles = false;
+        let old = foundation::blocks(&layout);
+        assert!(!layout.to_ron().unwrap().contains("root_piles"));
+        let [x, y, z] = layout.units[0].at;
+        layout.root_piles = true;
+        let anchors = foundation::blocks(&layout);
+        let n = anchors.len() - (old.len() - 10);
+        assert_eq!(&anchors[n..], &old[10..]);
+        assert!(anchors[..n-9].iter().all(|p| p.material == modding::range::strata::MAT_BEDROCK));
+        let terrain = RangeTerrain::new(true, Some(layout));
+        let at = |wx: i32, wz: i32| {
+            let mut col = vec![0; y as usize];
+            terrain.column(wx as u32, wz as u32, 0, &mut col);
+            for (j, &id) in col.iter().enumerate() {
+                assert_eq!(id, terrain.material(wx as u32, j as u32, wz as u32));
+            }
+            col
+        };
+        let floor = old[9].min[1] as usize;
+        for p in &anchors[n-9..n] {
+            assert!(at(p.min[0], p.min[2])[floor..].iter().all(|&v| v == old[9].material));
+        }
+        let toe = at(x+1, z);
+        assert_eq!(toe[floor], modding::range::strata::MAT_BEDROCK);
+        assert_ne!(toe[y as usize - 1], old[9].material);
+        assert!(!at(x+12, z+12)[floor..].contains(&old[9].material));
+    }
+}
+
+#[test]
+fn rooted_colony_piles_survive_replay_and_release_when_cut() {
+    root_loss_after_cut(true);
+}
+
+#[test]
 fn rooted_colony_remains_anchored_until_undermined() {
+    root_loss_after_cut(false);
+}
+
+fn root_loss_after_cut(piles: bool) {
     use modding::range_frontier::{living_veins, Faction::*};
     let mut layout = living_veins(Mycelium, Cybers).unwrap();
     layout.rooted_colony = true;
+    layout.root_piles = false;
     let footing = foundation::blocks(&layout);
+    layout.root_piles = piles;
     let mut sim = BlastRange::with_layout(shell(), layout).unwrap();
     sim.set_navigation_workers(1);
     sim.set_physics_workers(1);

@@ -1241,6 +1241,10 @@ pub struct RangeLayout {
     /// the nine physical bearing points. This is independent of the skin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rooted_colony: bool,
+    /// Narrow mineral anchors below a rooted headquarters instead of a
+    /// continuous buried slab. Ignored for ordinary buildings and mobile units.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_piles: bool,
     /// Side, height and side of the world this layout is laid out in,
     /// world units (ADR-315). A layout without one keeps the stock
     /// range, so that every preset written before the size moved into

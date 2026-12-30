@@ -54,6 +54,10 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
             max: [at[0] + half[0] + 1, at[1], at[2] + half[1] + 1],
             material: t.material,
         };
+        if rooted.is_some() && layout.root_piles && slab.max[1] - slab.min[1] >= 2 {
+            mineral_roots(&mut out, &slab, at, span);
+            continue;
+        }
         if rooted.is_some() && slab.max[1] - slab.min[1] >= 2 {
             // Leave the original topsoil above the buried slab. Only the
             // nine real bearings used by hold_foundation reach the surface.
@@ -72,4 +76,48 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
         out.push(slab);
     }
     out
+}
+
+// Keep the nine load paths used by hold_foundation, including their exact
+// fracture cost. Mineral concretions taper below soil and surround a single
+// dense column. The ground, ore, voids and water between them stay untouched.
+// The very last block owns the column in both scalar and span generators.
+fn mineral_roots(
+    out: &mut Vec<modding::range::RangeBlock>,
+    slab: &modding::range::RangeBlock,
+    [cx, y, cz]: [i32; 3],
+    [rx, rz]: [i32; 2],
+) {
+    use modding::range::{strata::MAT_BEDROCK, RangeBlock};
+    let width = rx.min(rz).div_euclid(4).min(6);
+    for x in [cx - rx, cx, cx + rx] {
+        for z in [cz - rz, cz, cz + rz] {
+            let inner = (x == cx) as i32 + (z == cz) as i32;
+            let r = (width - 2 + inner).max(0);
+            // Two nested spans leave a narrow toe and overburden; never
+            // extend a collar outside the previous footing footprint.
+            let collar = |a: i32, b: i32, above: i32| RangeBlock {
+                min: [(x - a).max(slab.min[0]), slab.min[1], (z - b).max(slab.min[2])],
+                max: [(x + a + 1).min(slab.max[0]), y - above, (z + b + 1).min(slab.max[2])],
+                material: MAT_BEDROCK,
+            };
+            if r > 0 {
+                out.push(collar(r, r / 2, 1));
+                if y - slab.min[1] > 2 {
+                    out.push(collar(r / 2, r, 2));
+                }
+            }
+        }
+    }
+    // Emit all bearings after the collars, even on small custom bodies
+    // where adjacent supports may coincide.
+    for x in [cx - rx, cx, cx + rx] {
+        for z in [cz - rz, cz, cz + rz] {
+            out.push(RangeBlock {
+                min: [x, slab.min[1], z],
+                max: [x + 1, y, z + 1],
+                material: slab.material,
+            });
+        }
+    }
 }
