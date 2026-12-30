@@ -2052,6 +2052,23 @@ fn main() {
             primary_window: Some(primary_window),
             ..default()
         });
+    // In the paired still-capture experiment, Update must observe a
+    // completed render frame, never a readiness transition mid-Update.
+    // Compilation is already synchronous. The normal renderer and movies
+    // keep their regular overlap unless this paused test is requested.
+    let serial_stills = out.is_some()
+        && pause_at_start
+        && !realtime
+        && profile_output.is_none()
+        && world_bindings::camera_count() > 0
+        && world_bindings::settle_camera(1)
+        && std::env::var("RTS_VOX_CAPTURE_SERIAL").as_deref() == Ok("1");
+    let default_plugins = if serial_stills {
+        println!("CAPTURE_ORDER serial");
+        default_plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+    } else {
+        default_plugins
+    };
     if headless_audio_silent {
         app.add_plugins(default_plugins.disable::<bevy::audio::AudioPlugin>());
     } else {

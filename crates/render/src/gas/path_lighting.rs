@@ -532,6 +532,7 @@ pub(super) struct Pass {
     surface: Option<(Entity, UVec2, Field)>,
     dummy: Field,
     lane_clock: u32,
+    log_capture_phase: bool,
     previous: Option<Previous>,
     dispatched: bool,
     status: Option<&'static str>,
@@ -607,6 +608,8 @@ impl Pass {
             surface: None,
             dummy: Field::surface(device, UVec2::ONE),
             lane_clock: 0,
+            log_capture_phase: std::env::var("RTS_VOX_CAPTURE_SERIAL").as_deref() == Ok("1")
+                && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1"),
             previous: None,
             dispatched: false,
             status: None,
@@ -863,6 +866,14 @@ pub(super) fn encode(
         world: p.world_from_clip,
         index,
     });
+    if pt.log_capture_phase {
+        // One marker per successful encode, using the same clock as
+        // path_state.x. A held view can still trace a different lane.
+        println!(
+            "CAPTURE_PT clock={} index={index} cap={cap} age={age} stride={} gloss={period}",
+            pt.lane_clock, budget.stride,
+        );
+    }
     pt.lane_clock = pt.lane_clock.wrapping_add(1);
     pt.dispatched = true;
     let active = if forward.is_some() {
