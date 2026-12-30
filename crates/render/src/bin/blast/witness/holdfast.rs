@@ -55,7 +55,7 @@ pub(crate) fn supports(sim: &BlastRange, id: usize) -> bool {
 pub(super) struct Growth(Arc<OnceLock<Vec<Shelf>>>);
 
 #[derive(Default)]
-pub(super) struct Cache(BTreeMap<usize, (Weak<UnitBody>, Growth)>);
+pub(crate) struct Cache(BTreeMap<usize, (Weak<UnitBody>, Growth)>);
 
 impl Cache {
     pub(super) fn clear(&mut self) {
@@ -95,7 +95,7 @@ const SCAR: usize = look::Finish::Rubber as usize;
 const CHANNELS: [usize; 5] = [CAP, GILL, STEM, LIP, SCAR];
 
 #[derive(Default)]
-pub(super) struct Materials {
+pub(crate) struct Materials {
     live: [Option<Handle<StandardMaterial>>; 5],
     relief: Option<[Handle<Image>; 2]>,
     charred: Option<Handle<StandardMaterial>>,
