@@ -117,12 +117,11 @@ impl<'a> Gun<'a> {
         let dx = Fx::from_int(p[0]).sub(from[0]);
         let dz = Fx::from_int(p[2]).sub(from[2]);
         let yaw = fx::angle::atan2(dz.raw(), dx.raw());
-        let bearing = if actor.turret.aligned(yaw, r.turret_limits) {
-            actor.turret.angle
-        } else {
-            yaw
-        };
-        let Some(&muzzle) = weapons::muzzles(u, bearing).first() else {
+        // Select a target by its desired bearing throughout the traverse.
+        // Crossing the tolerance boundary can otherwise cause an endless
+        // switch to a fallback and reset both charge timers. The actual
+        // barrel is still checked in the admission pass on the firing tick.
+        let Some(&muzzle) = weapons::muzzles(u, yaw).first() else {
             return Lane::Cover;
         };
         self.trace(r, id, muzzle, p, alternative)
@@ -142,9 +141,7 @@ impl<'a> Gun<'a> {
     ) -> Lane {
         let start = muzzle.map(Fx::to_int_trunc);
         let allied = r.allied(id);
-        let protected = |i: usize| {
-            r.units[i].kind.emplacement() && r.units[i].status.alive && r.allied(i) == allied
-        };
+        let protected = |i: usize| r.units[i].status.alive && r.allied(i) == allied;
         let (mut velocity, gravity) = match self.weapon {
             Weapon::Kinetic => (
                 weapons::kinetic_velocity(muzzle, p, self.config),
@@ -161,7 +158,7 @@ impl<'a> Gun<'a> {
         };
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
         // The aim point is a lead estimate. A missed or elevated round
-        // continues beyond it and can still strike a friendly installation.
+        // continues beyond it and can still strike a friendly body.
         let mut left = self.flight;
         let end = horizon(muzzle, velocity.map(|v| v.mul(dt)), left);
         let risk = (0..r.units.len())
@@ -211,7 +208,7 @@ impl<'a> Gun<'a> {
                     {
                         return if protected(j) {
                             Lane::Friendly
-                        } else if r.allied(j) == allied || !r.units[j].status.alive {
+                        } else if !r.units[j].status.alive {
                             Lane::Cover
                         } else {
                             Lane::Clear

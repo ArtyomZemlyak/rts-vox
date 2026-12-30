@@ -7161,6 +7161,10 @@ mod direct_emplacement_lanes {
     use super::*;
 
     fn scene(kind: RangeUnitKind, allied: bool, flank: bool) -> BlastRange {
+        with_screen(kind, allied, flank, RangeUnitKind::Base)
+    }
+
+    fn with_screen(kind: RangeUnitKind, allied: bool, flank: bool, screen: RangeUnitKind) -> BlastRange {
         let mut l = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
         l.battle = true;
         l.size = [640, 192, 640];
@@ -7172,7 +7176,7 @@ mod direct_emplacement_lanes {
         let unit = |kind, allied, x, z| RangeUnitDef { weapon: None, kind, allied, at: [x, 16, z] };
         l.units = vec![
             unit(kind, allied, 132, 192),
-            unit(RangeUnitKind::Base, allied, 310, 192),
+            unit(screen, allied, 310, 192),
             unit(RangeUnitKind::Tank, !allied, 490, 192),
         ];
         if flank {
@@ -7252,6 +7256,24 @@ mod direct_emplacement_lanes {
                 if friendly { break; }
             }
             assert!(friendly);
+        }
+    }
+
+    #[test]
+    fn stationary_direct_guns_recheck_friendly_vehicles_on_the_lane() {
+        use fire_lane::{Gun, Lane};
+        for (kind, allied) in [(RangeUnitKind::TurretT1, true), (RangeUnitKind::TurretT2, false)] {
+            let r = with_screen(kind, allied, true, RangeUnitKind::Tank);
+            let gun = Gun::new(kind, Order::Auto, &r.battle.tuning,
+                &r.battle.kinetic_config, &r.battle.energy_config).unwrap();
+            let tank = aim_point(&r.units[1]);
+            // A stationary gun may also encounter mobile allies crossing
+            // its line. Recheck the current pose, including open ground.
+            let muzzle = [tank[0] - 85, tank[1], tank[2]].map(Fx::from_int);
+            assert_eq!(gun.trace(&r, 0, muzzle, tank, false), Lane::Friendly);
+            assert_eq!(gun.trace(&r, 0, muzzle, tank, true), Lane::Friendly);
+            let flank = aim_point(&r.units[3]);
+            assert_eq!(gun.trace(&r, 0, muzzle, flank, false), Lane::Clear);
         }
     }
 
