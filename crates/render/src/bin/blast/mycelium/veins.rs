@@ -277,35 +277,96 @@ fn live_parent(view: &ColonyView, i: usize) -> Option<usize> {
         && other.neighbours().contains(&(i as u32))).then_some(j)
 }
 
-// Bound the membrane to clear, level support. Only the actual stalk
-// underneath this tip can share its footprint. Other branches, islands
-// and recently vacated slots all narrow it, as do holes and ledges.
-fn room(at: Cell, available: impl Fn(Cell) -> bool) -> f32 {
-    let [x,y,z] = at;
-    let mut spread = 1.0;
+// Convex footprint of the current tip on its own level. A missing
+// neighbour constrains just the side facing it. Separating planes keep
+// the intervening triangles off a hole too, including diagonal corners.
+struct Room {
+    planes: [Vec3; 9],
+    confined: bool,
+    height: f32,
+}
+
+fn room(at: Cell, p: Vec3, available: impl Fn(Cell) -> bool) -> Room {
+    let [x, y, z] = at;
+    let mut limits = [f32::INFINITY; 9];
+    for k in [1, 3, 5, 7] {
+        limits[k] = 2.5; // outer edge of the same 5 by 5 support window
+    }
+    let mut confined = true;
+    let mut blocked = [[false; 5]; 5];
     for dx in -2_i32..=2 {
         for dz in -2_i32..=2 {
             if dx == 0 && dz == 0 { continue; }
-            if !available([x+dx,y,z+dz]) {
-                if dx.abs().max(dz.abs()) == 1 { return 0.21; }
-                spread = 0.68;
+            if available([x+dx, y, z+dz]) {
+                if dx.abs().max(dz.abs()) == 1 { confined = false; }
+                continue;
             }
+            if dx != 0 && dz != 0 {
+                blocked[(dx+2) as usize][(dz+2) as usize] = true;
+                continue;
+            }
+            let k = (4 + 3*dx.signum() + dz.signum()) as usize;
+            limits[k] = limits[k].min((dx.abs()+dz.abs()) as f32-0.5);
         }
     }
-    spread
+    // The axial walls already exclude cells behind them. A second,
+    // diagonal constraint there would suppress growth along a straight bank.
+    for dx in [-2_i32, -1, 1, 2] {
+        for dz in [-2_i32, -1, 1, 2] {
+            if !blocked[(dx+2) as usize][(dz+2) as usize] { continue; }
+            let (u, v) = (3*dx.signum(), dz.signum());
+            let ax = dx.abs() as f32-0.5;
+            let az = dz.abs() as f32-0.5;
+            if ax >= limits[(4+u) as usize] || az >= limits[(4+v) as usize] { continue; }
+            let k = (4+u+v) as usize;
+            limits[k] = limits[k].min(ax+az);
+        }
+    }
+    // The stalk may be curved within its voxel. Clip relative to the
+    // actual crest, with a small inset even at large world coordinates.
+    let offset = p-pos(at);
+    let planes = std::array::from_fn(|k| {
+        if !limits[k].is_finite() { return Vec3::ZERO; }
+        let n = Vec3::new((k/3) as f32-1., 0., (k%3) as f32-1.);
+        n/(limits[k]-0.05-n.dot(offset))
+    });
+    Room { planes, confined, height: offset.y }
 }
 
-fn fan(skin: &mut Skin, p: Vec3, q: Vec3, tick: u32, spread: f32) {
+impl Room {
+    // Compress the outer fifth smoothly so a broad lobe retains relief
+    // along a wall instead of flattening against a square clipping edge.
+    fn scale(&self, ray: Vec3, rim: f32, width: f32) -> f32 {
+        let extent = if self.confined { width.min(0.42/rim) } else { width };
+        let fraction = self.planes.iter().map(|n| n.dot(ray)).fold(0., f32::max) * rim * extent;
+        if fraction <= 0.8 { return extent; }
+        let t = fraction-0.8;
+        extent*(0.8+0.2*t/(0.2+t))/fraction
+    }
+}
+
+fn fan(skin: &mut Skin, p: Vec3, q: Vec3, tick: u32, spread: f32, open: &Room, search: bool) {
     let Some(v) = (p-q).with_y(0.).try_normalize() else { return };
     // Stable fields in world space avoid re-rolling the lobes whenever
     // the advancing tip changes its simulation slot.
     let angle = p.x*0.127-p.z*0.113;
     let cycle = 2*sim_core::TICKS_PER_SECOND as u32;
     let wave = std::f32::consts::TAU*(tick%cycle) as f32/cycle as f32+angle;
-    skin.margin(p, v, spread, angle, wave);
+    // Expand sideways on the same tip. No extension of the simulated
+    // path, and no new collector, fork or link between nearby fronds.
+    let side = v.cross(Vec3::Y);
+    skin.margin(p, v, |ray, rim| {
+        let lateral = ray.dot(side);
+        let width = if search { spread*(1.+0.40*lateral*lateral) } else { spread };
+        let scale = open.scale(ray, rim, width);
+        // The broad unsupported lip of a searching lobe settles onto
+        // this same floor. Leave the rolled underside just above it.
+        let skirt = if search { (open.height-0.19).clamp(0., 0.22) } else { 0. };
+        (scale, skirt*((rim*scale-0.72)/0.64).clamp(0., 1.))
+    }, angle, wave);
 }
 
-fn fringe(skin: &mut Skin, view: &ColonyView, i: usize, free: impl Fn(Cell) -> bool) {
+fn fringe(skin: &mut Skin, view: &ColonyView, i: usize, free: impl Fn(Cell, &[usize]) -> bool) {
     let mut ids = [i; STEM];
     let mut len = 1;
     while len < STEM {
@@ -331,10 +392,12 @@ fn fringe(skin: &mut Skin, view: &ColonyView, i: usize, free: impl Fn(Cell) -> b
     let back = center(view, chain[(len-1).min(3)]);
     let heading = q.lerp(back, 0.38);
     let at = view.nodes[i].at;
-    let open = room(at, |cell| free(cell) || chain.iter().any(|&j| view.nodes[j].at == cell));
+    let open = room(at, p, |cell| free(cell, chain));
     let pulse = (p.x*0.115+p.z*0.16).sin();
-    let spread = (0.68+0.28*pulse + 0.04*(len as f32/6.)).min(open);
-    fan(skin, p, heading, view.tick, spread);
+    let node = &view.nodes[i];
+    let search = node.scout && !node.flow && !node.source;
+    let spread = if search { 1.06 + 0.10*pulse } else { 0.68 + 0.28*pulse };
+    fan(skin, p, heading, view.tick, spread + 0.04*(len as f32/STEM as f32), &open, search);
 }
 
 // A pressure ridge passes through a node only if one live packet trail
@@ -386,11 +449,14 @@ pub(super) fn active(view: &ColonyView, supported: impl Fn(Cell) -> bool) -> (Sk
         }
         let Some(j) = live_parent(view, i) else { continue };
         let q = center(view, j);
-        if n.front {
+        if n.front && supported(n.at) {
             let cells = occupied.get_or_insert_with(|| {
                 view.nodes.iter().map(|n| n.at).collect::<std::collections::HashSet<_>>()
             });
-            fringe(&mut wet, view, i, |cell| !cells.contains(&cell) && supported(cell));
+            fringe(&mut wet, view, i, |cell, chain| {
+                (!cells.contains(&cell) || chain.iter().any(|&j| view.nodes[j].at == cell))
+                    && supported(cell)
+            });
         }
         if n.flow {
             let a = breadth(view, i);
@@ -429,7 +495,8 @@ mod tests {
         let mut skin = Skin::default();
         let q = Vec3::new(18.5, 3.34, 9.5);
         let p = q+Vec3::X;
-        fan(&mut skin, p, q, 177, 1.);
+        let open = room([19,3,9], p, |_| true);
+        fan(&mut skin, p, q, 177, 1., &open, false);
         let xs: Vec<Vec3> = skin.xyz.iter().copied().map(Vec3::from).collect();
         assert!(xs.iter().any(|v| v.z > p.z+0.5));
         assert!(xs.iter().any(|v| v.z < p.z-0.5));
@@ -437,8 +504,49 @@ mod tests {
         assert!(xs.len() <= 260);
         assert!(xs.iter().all(|v| v.is_finite() && v.distance(p) < 2.2));
         let prior = skin.xyz.len();
-        fan(&mut skin, p, p, 101, 1.);
+        fan(&mut skin, p, p, 101, 1., &open, false);
         assert_eq!(skin.xyz.len(), prior);
+    }
+
+
+    #[test]
+    fn mycelium_search_margin_clips_only_the_blocked_half_and_keeps_its_budget() {
+        for x in [4, 16_000] {
+            let at = [x, 41, 8];
+            let p = pos(at) + Vec3::new(0.24, 0.34, -0.11);
+            let open = room(at, p, |[i,_,k]| i <= x && (i != x-1 || k != 9));
+            let mut skin = Skin::default();
+            // The previous link is one step up. The fan is horizontal
+            // on this support, never a ramp across the missing column.
+            fan(&mut skin, p, p+Vec3::X+Vec3::Y, 9, 1.12, &open, true);
+            assert_eq!(skin.xyz.len(), 152);
+            assert_eq!(skin.indices.len(), 3*300);
+            let vertices = skin.xyz.iter().copied().map(Vec3::from);
+            assert!(vertices.clone().any(|v| v.x < p.x-1.25));
+            for v in vertices {
+                let d = v-pos(at);
+                assert!(v.is_finite() && d.y > 0.);
+                assert!(d.x < 0.5 && d.x > -2.5 && d.z.abs() < 2.5);
+                // Whole triangles, including the space between samples,
+                // remain on the safe side of this diagonal hole.
+                assert!(d.z-d.x < 1.);
+            }
+            assert!(skin.normals.iter().all(|v| Vec3::from(*v).is_normalized()));
+        }
+    }
+
+    #[test]
+    fn mycelium_search_margin_widens_across_a_dry_edge_not_along_the_path() {
+        let at = [3, 4, 6];
+        let p = pos(at)+Vec3::Y*0.34;
+        let supported = room(at, p, |[x,_,_]| x >= 3);
+        let mut skin = Skin::default();
+        fan(&mut skin, p, p-Vec3::X, 15, 1.08, &supported, true);
+        let positions = skin.xyz.iter().map(|&v| Vec3::from(v)-p);
+        assert!(positions.clone().all(|v| v.x > -0.5 && v.x <= 2.23));
+        assert!(positions.clone().any(|v| v.z > 1.7));
+        assert!(positions.clone().any(|v| v.z < -1.7));
+        assert!(positions.clone().any(|v| v.x > 1.25));
     }
 
     #[test]
@@ -478,16 +586,22 @@ mod tests {
         view.nodes[i].front = true;
         let p = center(&view, i);
         let [x,y,z] = view.nodes[i].at;
-        assert_eq!(room([x,y,z], |_| true), 1.);
-        assert_eq!(room([x,y,z], |c| c != [x+2,y,z]), 0.68);
-        assert_eq!(room([x,y,z], |c| c != [x+1,y,z]), 0.21);
+        let extent = |k| {
+            let open = room([x,y,z], p, |c| c != [x+k,y,z]);
+            1.9*open.scale(Vec3::X, 1.9, 1.)
+        };
+        assert_eq!(extent(3), 1.9);
+        assert!(extent(2) < 1.55 && extent(2) > extent(1));
+        assert!(extent(1) < 0.55);
         let key = signature(&view, 0);
         let wet_key = active_signature(&view);
         let (wet, lit) = active(&view, |_| true);
         assert!(lit.xyz.is_empty());
         assert_eq!(wet.xyz.len(), 152+6*STEM+2);
         assert_eq!(wet.xyz, active(&view, |_| true).0.xyz);
-        let narrow = active(&view, |_| false).0;
+        assert!(active(&view, |_| false).0.xyz.is_empty());
+        let narrow = active(&view, |cell| cell == [x,y,z]).0;
+        assert_eq!(narrow.xyz.len(), wet.xyz.len());
         assert!(narrow.xyz.iter().rev().take(152).all(|&v| {
             (Vec3::from(v)-p).with_y(0.).length() < 0.45
         }));

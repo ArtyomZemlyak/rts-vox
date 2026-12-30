@@ -148,7 +148,8 @@ impl Colony {
         self.tissue.clear(materials);
     }
 
-    fn snapshot(&mut self, view: &ColonyView, world: &voxel::World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+    fn snapshot(&mut self, view: &ColonyView, world: &voxel::World,
+                water: &sim_core::blast::water::Water, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         let rooted = view.nodes.first().is_some_and(|n| n.live && n.at == view.root);
         if rooted && self.fruit.live.is_none() {
             let (dry, wet) = form::fruit(veins::pos(view.root));
@@ -184,10 +185,7 @@ impl Colony {
 
         let key = veins::active_signature(view);
         if self.active.key != Some(key) {
-            let (wet, light) = veins::active(view, |[x, y, z]| {
-                use sim_core::blast::material;
-                material(world, [x, y-1, z]) != 0 && material(world, [x, y, z]) == 0
-            });
+            let (wet, light) = veins::active(view, |cell| margin_support(world, water, cell));
             self.contacts.publish(wet, &self.tissue.cuticle, Some(Secondary::Contact), commands, meshes);
             self.active.publish(light, &self.tissue.nectar, None, commands, meshes);
             self.active.key = Some(key);
@@ -197,6 +195,36 @@ impl Colony {
         self.tick = Some(view.tick);
         self.fraction = -1.;
     }
+}
+
+// Match the local support plane without consulting material type, ore
+// knowledge or targets. Test bounds before sampling even at the map rim.
+fn margin_support(world: &voxel::World, water: &sim_core::blast::water::Water, at: Cell) -> bool {
+    let [x, y, z] = at.map(|u| u as u32);
+    y > 0 && world.inside(x, y, z) && !world.on_frame(x, y, z)
+        && world.solid(x, y-1, z) && !world.solid(x, y, z)
+        && (water.is_empty() || water.amount([x, y, z]) == 0)
+}
+
+#[test]
+fn mycelium_search_support_rejects_water_ledge_cliff_and_rim() {
+    struct Shelf;
+    impl voxel::Generator for Shelf {
+        fn material(&self, x: u32, y: u32, _: u32) -> u16 {
+            let height = match x { 8 => 2, 9 => 18, _ => 4 };
+            if y < height { 2 } else { 0 }
+        }
+    }
+    let w = voxel::World::new(32, 32, 32, 128, Box::new(Shelf));
+    let mut water = sim_core::blast::water::Water::new();
+    assert!(margin_support(&w, &water, [7,4,5]));
+    assert!(water.edit_volume([7,4,5], true));
+    assert!(!margin_support(&w, &water, [7,4,5]));
+    assert!(margin_support(&w, &water, [6,4,5]));
+    for x in [-1, 0, 8, 9, 31, 32] {
+        assert!(!margin_support(&w, &water, [x,4,5]));
+    }
+    assert!(!margin_support(&w, &water, [9,32,5]));
 }
 
 fn sync(
@@ -223,7 +251,7 @@ fn sync(
     let fraction = if scene.paused { 1. } else { scene.visual_fraction() };
     let colony = state.0.get_or_insert_with(|| Colony::new(scene.generation, view.root, &mut materials));
     if colony.tick != Some(view.tick) {
-        colony.snapshot(view, &scene.sim.world, &mut commands, &mut meshes);
+        colony.snapshot(view, &scene.sim.world, &scene.sim.water, &mut commands, &mut meshes);
     }
     if colony.fraction != fraction {
         colony.stream.display(view.tick, fraction, &mut commands, &mut meshes, &colony.tissue);

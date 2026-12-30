@@ -227,7 +227,7 @@ impl Skin {
     /// Closed, fluted fold of the leading membrane. One continuous surface
     /// carries the ribs, the scalloped margin and its rolled underside.
     /// Forward and lateral lie in the support plane. No floating tip beads.
-    pub(super) fn margin(&mut self, p: Vec3, forward: Vec3, spread: f32, angle: f32, wave: f32) {
+    pub(super) fn margin(&mut self, p: Vec3, forward: Vec3, spread: impl Fn(Vec3, f32) -> (f32, f32), angle: f32, wave: f32) {
         const N: usize = 30;
         // Radial station, height above the strand centre, rib height, colour.
         const SECTION: [(f32, f32, f32, Vec3); 5] = [
@@ -250,9 +250,13 @@ impl Skin {
             let curl = (wave + 2.*a).sin();
             let width = 1.04 + 0.62*c + 0.63*s.abs();
             let scallop = 0.115*fold + 0.037*rib + 0.061*curl + 0.072*(3.*a+angle).sin();
+            // Clip a whole flute with one scale, preserving the turned
+            // underside. r*(1+r*scallop) increases up to the outer ring.
+            let (scale, drop) = spread(radial, (width*(1.+scallop)).min(2.06));
             for (r, y, depth, tint) in SECTION {
-                let reach = (width*(1.+r*scallop)).min(2.06)*spread;
-                let lift = y + depth*(0.69*fold + 0.31*rib + 0.31*curl);
+                let reach = (width*(1.+r*scallop)).min(2.06)*scale;
+                let skirt = ((r-0.32)/0.59).clamp(0., 1.);
+                let lift = y + depth*(0.69*fold + 0.31*rib + 0.31*curl) - drop*skirt*skirt;
                 let tint = tint*(0.89 + 0.085*fold + 0.025*rib);
                 self.vertex(p+radial*(r*reach)+Vec3::Y*lift, Vec3::Y, tint);
             }
@@ -495,7 +499,7 @@ mod tests {
         for (dir, spread, angle) in [(Vec3::X, 1., 0.), (-Vec3::Z, 0.38, 3.7)] {
             let mut skin = Skin::default();
             let p = Vec3::new(320.5, 48.34, 216.5);
-            skin.margin(p, dir, spread, angle, 0.47);
+            skin.margin(p, dir, |_, _| (spread, 0.), angle, 0.47);
             check_closed(&skin);
             assert_eq!(skin.xyz.len(), 152);
             assert_eq!(skin.indices.len()/3, 300);

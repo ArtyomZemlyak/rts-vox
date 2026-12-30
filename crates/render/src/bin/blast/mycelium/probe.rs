@@ -131,7 +131,7 @@ fn mycelium_probe_existing_snapshot_cpu() {
         tick = view.tick;
         let old: Vec<_> = colony.patches.iter().map(|b| b.key).collect();
         let start = Instant::now();
-        colony.snapshot(view, &sim.world, &mut ecs.commands(), &mut meshes);
+        colony.snapshot(view, &sim.world, &sim.water, &mut ecs.commands(), &mut meshes);
         ecs.flush();
         let elapsed = start.elapsed().as_micros();
         if check {
