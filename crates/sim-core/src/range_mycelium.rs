@@ -722,6 +722,20 @@ impl Network {
         self.grow_guided(world, water, targets, anchors, None);
     }
 
+    // A trapped packet with a known closed destination sleeps between
+    // retries. Use the same predicate to fund a repair and to decide
+    // whether an in-progress lateral connection must yield its slot.
+    fn repair_due(&self) -> bool {
+        self.packets.iter().any(|p| {
+            let n = &self.nodes[p.id as usize];
+            n.live
+                && !n.connected
+                && (self.field.is_none()
+                    || self.turn.is_multiple_of(32)
+                    || !self.blocked.contains(&n.at))
+        })
+    }
+
     pub(super) fn grow_guided(
         &mut self,
         world: &World,
@@ -764,14 +778,7 @@ impl Network {
             // even while an already discovered deposit keeps exposing faces.
             let mut search = self.cfg.search_budget;
             let mut growth = self.cfg.growth_budget;
-            let rescue = self.packets.iter().any(|p| {
-                let n = &self.nodes[p.id as usize];
-                n.live
-                    && !n.connected
-                    && (self.field.is_none()
-                        || self.turn.is_multiple_of(32)
-                        || !self.blocked.contains(&n.at))
-            });
+            let rescue = self.repair_due();
             if self.field.is_some() && !rescue {
                 let reserved = if growth == 1 {
                     u32::from(self.turn.is_multiple_of(2))

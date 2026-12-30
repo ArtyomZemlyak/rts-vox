@@ -482,16 +482,13 @@ impl Network {
         let len = self.nodes.len();
         let cap = self.cfg.max_nodes as usize;
         let free = cap - self.nodes.iter().filter(|n| n.live).count();
+        let rescue = self.repair_due();
         let Some(f) = self.field.as_mut() else {
             return;
         };
         f.begin_growth();
         // A discretionary connection must never pin the last vacancy or
         // compete with a stranded packet. Its existing cells remain real.
-        let rescue = self
-            .packets
-            .iter()
-            .any(|p| !self.nodes[p.id as usize].connected);
         let protected = f.graft.and_then(|g| {
             if free == 0 || rescue {
                 return None;
@@ -634,8 +631,9 @@ impl Network {
         // Once freight, primary growth and live buds have been admitted,
         // a small part of the unclaimed tissue may back up paid paths.
         // Reconsider only joints that are actually due to fold away.
-        let allowance = if !rescue && free > 0 && !self.packets.is_empty()
+        let allowance = if !rescue && free > 0
             && self.cfg.growth_budget >= 2 * LEADERS as u32
+            && self.packets.iter().any(|p| self.nodes[p.id as usize].connected)
         {
             room.min(pinned / usize::from(f.tuning.side_stride))
         } else {
@@ -649,6 +647,11 @@ impl Network {
         let rank = |i: usize, n: &Node, layer: usize, delayed: bool| {
             (
                 Reverse(delayed),
+                // Under pressure the thousands of idle cells in a long,
+                // exhausted spoke can otherwise outlast each new fork.
+                // Fold back stale wood first, still one bounded layer at
+                // a time and still admitting fresh leaves as a fallback.
+                pressure && n.idle >= grace,
                 Reverse(layer),
                 n.idle,
                 Reverse(key(n.at)),
@@ -698,7 +701,7 @@ impl Network {
         if !joints.is_empty() {
             self.backup_paths(&mut joints, &mut keep, allowance);
         }
-        while let Some((Reverse(delayed), Reverse(layer), _, _, i)) = leaves.pop() {
+        while let Some((Reverse(delayed), _, Reverse(layer), _, _, i)) = leaves.pop() {
             if left == 0 {
                 break;
             }
@@ -908,8 +911,10 @@ impl Network {
         // A mature, fully subscribed fan queue can otherwise leave paid
         // stems bare indefinitely. Only an established shoot can yield its
         // turn and only to an actual open site on a fed trunk.
-        let crowded_queue = f.laterals.len() >= limit
-            || f.laterals.iter().filter(|t| t.depth == 1).count() >= limit / 2;
+        let full = f.laterals.len() >= limit;
+        let stems = f.laterals.iter().filter(|t| t.depth == 1).count();
+        let settled = self.nodes.len() == self.cfg.max_nodes as usize && mature;
+        let crowded_queue = full || stems >= limit / 2;
         let release = if crowded_queue {
             if !mature && focus.is_none() {
                 return;
@@ -918,11 +923,17 @@ impl Network {
                 .laterals
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| u32::from(t.age) * 3 >= u32::from(t.span) * 2)
+                .filter(|(_, t)| {
+                    // If only the stem share is full, sacrificing its
+                    // daughter buys no stem space. Keep both generations.
+                    (!settled || full || t.depth == 1)
+                        && u32::from(t.age) * 3 >= u32::from(t.span) * 2
+                })
                 .max_by_key(|(_, t)| {
-                    let outside = gap.is_some() &&
-                        distance(root, self.nodes[t.id as usize].at) > 5 * f.reach;
-                    (outside, u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id))
+                    let outside = !settled && gap.is_some()
+                        && distance(root, self.nodes[t.id as usize].at) > 5 * f.reach;
+                    let surplus = settled && stems >= limit / 2 && t.depth == 1;
+                    (outside, surplus, u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id))
                 })
             else {
                 return;
@@ -968,7 +979,8 @@ impl Network {
                 continue;
             }
             let fed = !n.scout && n.strength >= self.cfg.reinforcement;
-            if crowded_queue && !renewing && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
+            let constrained = if settled { full } else { crowded_queue };
+            if constrained && !renewing && !fed && !(reuse && f.returning(self.cfg.growth_budget)) {
                 continue;
             }
             let Some(parent) = n.parent else {
@@ -1007,7 +1019,7 @@ impl Network {
                 .min()
                 .unwrap_or(u32::MAX);
             let near = gap < 10 * u32::from(if renewing { g.fork_interval } else { g.frond });
-            if crowded_queue && (crowded || near) {
+            if constrained && (crowded || near) {
                 continue;
             }
             let fading = reuse && fed && n.idle > g.idle_ticks / g.side_stride;
@@ -1145,8 +1157,13 @@ impl Network {
                     .take(self.nodes.len() / 3)
                     .count()
                     >= self.nodes.len() / 3);
-        let spread =
-            self.nodes.len() == self.cfg.max_nodes as usize && f.returning(self.cfg.growth_budget);
+        // When a traffic-bearing field reaches its physical limit the
+        // leading wave may still be far from its first return. Branch
+        // along its shoulders now instead of waiting for the map edge.
+        let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
+        let spread = self.nodes.len() == self.cfg.max_nodes as usize
+            && (f.returning(self.cfg.growth_budget)
+                || (broad && !self.packets.is_empty() && self.turn >= u32::from(f.tuning.idle_ticks)));
         let limit = if spread {
             (limit + limit / usize::from(f.tuning.side_stride)).min(LATERALS)
         } else {
@@ -1158,7 +1175,6 @@ impl Network {
         let weaving = mature || f.graft.is_some();
         let focus = ground.focus.filter(|_| self.focus_due());
         self.bud(limit, mature || spread, focus);
-        let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         let leading = if broad {
             self.cfg.growth_budget.div_ceil(stride)
         } else {

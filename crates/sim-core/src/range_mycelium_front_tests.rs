@@ -180,3 +180,61 @@ fn mycelium_front_defers_only_real_loops_while_other_leaves_can_pay() {
     alone.retire(&[], &[]);
     assert!(!alone.nodes[40].live);
 }
+
+#[test]
+fn mycelium_front_blocked_packet_yields_until_the_next_real_repair() {
+    let w = World::new(256, 32, 256, 256, Box::new(Plain));
+    let mut n = Network::foraging(
+        ROOT,
+        Config {
+            max_nodes: 128,
+            growth_budget: 24,
+            search_budget: 384,
+            packet_limit: 8,
+            hops_per_tick: 4,
+            reinforcement: 96,
+            decay: 1,
+        },
+        124,
+    )
+    .unwrap();
+    let ground = Surface::new(&w, None, &n);
+    for i in 1..=10 {
+        n.append(ground, [128 + i, 4, 128], n.nodes.len() as Id);
+    }
+    for i in 1..=10 {
+        n.append(ground, [138, 4, 128 + i], n.nodes.len() as Id);
+    }
+    n.append(ground, [129, 4, 129], n.nodes.len() as Id);
+    for i in 1..=6 {
+        n.append(ground, [128 - i, 4, 128], n.nodes.len() as Id);
+    }
+    let site = [122, 4, 128];
+    let stranded = n.index[&site];
+    assert!(n.cut([125, 4, 128]));
+    assert!(n.nodes[stranded as usize].live && !n.nodes[stranded as usize].connected);
+    n.packets.push_back(Packet { id: stranded, material: 17, amount: 420 });
+    n.blocked.insert(site);
+    let graft = Graft {
+        base: 0,
+        tip: n.index[&[129, 4, 129]],
+        end: n.index[&[138, 4, 138]],
+    };
+    n.field.as_mut().unwrap().graft = Some(graft);
+    n.turn = 31;
+    n.restore_tips();
+    let mut ready = n.clone();
+    ready.blocked.clear();
+    ready.retire(&[], &[]);
+    assert!(ready.field.as_ref().unwrap().graft.is_none());
+    n.retire(&[], &[]);
+    assert_eq!(n.field.as_ref().unwrap().graft, Some(graft));
+    assert_eq!(n.packets[0].id, stranded);
+    let mut cut = n.clone();
+    assert!(cut.cut([129, 4, 129]));
+    assert!(cut.field.as_ref().unwrap().graft.is_none());
+    n.turn = 32;
+    n.retire(&[], &[]);
+    assert!(n.field.as_ref().unwrap().graft.is_none());
+    assert_eq!(n.packets[0].amount, 420);
+}

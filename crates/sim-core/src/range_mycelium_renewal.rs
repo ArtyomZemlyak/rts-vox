@@ -49,7 +49,12 @@ impl Network {
                 central += 1;
             } else if d <= half {
                 middle += 1;
-            } else if d > half + fork {
+            } else if d > half + fork
+                && (self.nodes.len() < self.cfg.max_nodes as usize || tip.depth > 0)
+            {
+                // Only lateral work can yield this opportunity. On a
+                // full graph, primary leaders on their own say nothing
+                // about whether the outer canopy is already populated.
                 far += 1;
             }
         }
@@ -190,5 +195,69 @@ mod tests {
         let (mut fresh, _) = wave(&w);
         fresh.turn = 0;
         assert!(fresh.renewal_gap(limit).is_none());
+    }
+
+    #[test]
+    fn mycelium_renewal_full_field_does_not_trade_the_last_daughter_for_a_stem() {
+        let w = World::new(512, 32, 128, 256, Box::new(Plain));
+        let (mut n, limit) = wave(&w);
+        n.cfg.max_nodes = n.nodes.len() as u32;
+        let f = n.field.as_mut().unwrap();
+        f.laterals.truncate(limit / 2);
+        for t in &mut f.laterals {
+            t.age = t.span * 3 / 4;
+        }
+        f.lateral(280, 15, 2);
+        let last = f.laterals.back_mut().unwrap();
+        last.age = last.span - 1;
+        let daughter = *last;
+        n.restore_tips();
+        let old = n.nodes.clone();
+        n.bud(limit, true, Some([420, 100]));
+        let f = n.field.as_ref().unwrap();
+        assert!(f.laterals.contains(&daughter));
+        assert_eq!(f.laterals.len(), limit / 2 + 1);
+        assert_eq!(f.laterals.back().unwrap().age, 0);
+        assert_eq!(f.laterals.back().unwrap().depth, 1);
+        assert_eq!(n.nodes, old);
+    }
+
+    #[test]
+    fn mycelium_renewal_counts_free_outer_fans_separately_from_primary_leaders() {
+        let w = World::new(512, 32, 128, 256, Box::new(Plain));
+        let (mut n, limit) = wave(&w);
+        n.cfg.max_nodes = n.nodes.len() as u32;
+        let f = n.field.as_mut().unwrap();
+        let belt = limit / usize::from(f.tuning.side_stride);
+        f.laterals.truncate(belt - 1);
+        n.restore_tips();
+        assert!(n.renewal_gap(limit).is_none());
+        n.field.as_mut().unwrap().lateral(279, 5, 2);
+        n.restore_tips();
+        assert!(n.renewal_gap(limit).is_some());
+    }
+
+    #[test]
+    fn mycelium_renewal_recycles_a_stale_blind_arm_before_a_fresh_fork() {
+        let w = World::new(512, 32, 128, 256, Box::new(Plain));
+        let (mut n, _) = wave(&w);
+        let ground = Surface::new(&w, None, &n);
+        for x in 1..=10 {
+            n.append(ground, [ROOT[0] - x, 4, ROOT[2]], n.nodes.len() as Id);
+        }
+        let f = n.field.as_mut().unwrap();
+        f.leaders.clear();
+        f.laterals.clear();
+        let grace = f.tuning.idle_ticks / f.tuning.side_stride;
+        n.nodes[299].idle = grace;
+        n.nodes[300].idle = grace;
+        n.cfg.max_nodes = n.nodes.len() as u32;
+        n.cfg.growth_budget = 2;
+        n.restore_tips();
+        n.retire(&[], &[]);
+        assert!(n.nodes[310].live && n.nodes[310].connected);
+        assert!(!n.nodes[300].live && !n.nodes[299].live);
+        assert!(n.nodes[298].live);
+        assert_eq!(n.nodes.iter().filter(|v| !v.live).count(), 2);
     }
 }

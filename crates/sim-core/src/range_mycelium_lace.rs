@@ -55,15 +55,29 @@ impl Network {
         let g = self.field.as_ref().unwrap().tuning;
         let stride = usize::from(g.side_stride);
         let frond = usize::from(g.frond);
-        // Check at most one angular fan's worth of non-tree edges. Prefer
-        // low transport cost where even a short cut may isolate many arms.
+        // A scan ordered only by root cost runs out of work on the
+        // tiny triangles of the first few metres. Keep a near share,
+        // then sample the rest by a stable mix of physical coordinates.
+        // Slot reuse, RNG state and wall time cannot move a candidate.
         let mut checks = (self.cfg.growth_budget as usize).min(LATERALS);
-        if joints.len() > checks {
-            joints.select_nth_unstable(checks);
+        let near = checks / stride;
+        if joints.len() > near {
+            joints.select_nth_unstable(near);
         }
-        let count = checks.min(joints.len());
+        let count = (checks * 4).min(joints.len());
+        if joints.len() > count {
+            joints[near..].select_nth_unstable_by_key(count - near, |&(_, at, i)| {
+                let [a, b, c] = at.map(|x| x as u32);
+                let bucket = a.wrapping_mul(73_856_093)
+                    ^ b.wrapping_mul(19_349_663)
+                    ^ c.wrapping_mul(83_492_791);
+                (bucket, at, i)
+            });
+        }
         let joints = &mut joints[..count];
         joints.sort_unstable();
+        let mut screens = checks * NEIGHBOURS.len();
+        let short = g.frond.min(NEIGHBOURS.len() as u16);
         let mut arc = Vec::new();
         'joint: for &(_, _, i) in joints.iter() {
             if keep[i] {
@@ -72,20 +86,33 @@ impl Network {
             let n = &self.nodes[i];
             for &link in &n.links {
                 let j = link as usize;
-                if Some(link) == n.parent || self.nodes[j].parent == n.parent {
+                let other = &self.nodes[j];
+                if Some(link) == n.parent
+                    || other.parent == n.parent
+                    || other.parent == Some(i as Id)
+                    || !other.connected
+                {
                     continue;
                 }
-                if allowance == 0 || checks == 0 {
+                if allowance == 0 || checks == 0 || screens == 0 {
                     break 'joint;
+                }
+                screens -= 1;
+                if !self.spans_gap(i, j, short) {
+                    continue;
                 }
                 checks -= 1;
                 if !self.spans_gap(i, j, g.frond) {
                     continue;
                 }
                 let mark = |mut k: usize, arc: &mut Vec<usize>| -> Option<usize> {
-                    for _ in 0..=frond * 2 {
+                    for _ in 0..=frond * 3 {
                         let v = &self.nodes[k];
-                        if keep[k] && (k == 0 || (!v.scout && v.strength > 1)) {
+                        // A real supply line or the already funded trunk
+                        // of a living fan is an anchor. The latter has
+                        // just had idle reset by retire. An idle bypass
+                        // cannot recursively sponsor its neighbours.
+                        if keep[k] && (k == 0 || (!v.scout && v.strength > 1) || v.idle == 0) {
                             return Some(k);
                         }
                         if !keep[k] {
@@ -253,5 +280,35 @@ mod tests {
         replay.grow(&w, &[]);
         assert_eq!(n, replay);
         assert!(n.nodes.len() <= before.len() + n.cfg.growth_budget as usize);
+    }
+
+    #[test]
+    fn mycelium_lace_can_back_a_funded_explorer_without_promoting_it_to_a_carrier() {
+        let w = World::new(256, 32, 256, 256, Box::new(Plain));
+        let mut n = bridge(&w);
+        let far = n.index[&[118, 4, 178]];
+        let joint = n.index[&[128, 4, 178]] as usize;
+        // Only the opposite arm carries cargo. A living scouting tip
+        // keeps this shoulder, but has never been paid for transport.
+        for v in n.nodes.iter_mut().skip(1).filter(|v| v.at[0] < 128) {
+            v.scout = true;
+            v.strength = 1;
+        }
+        n.field.as_mut().unwrap().lateral(far, 6, 1);
+        n.restore_tips();
+        let mut copy = n.clone();
+        copy.field.as_mut().unwrap().laterals.clear();
+        copy.restore_tips();
+        for _ in 0..3 {
+            n.retire(&[], &[]);
+            copy.retire(&[], &[]);
+        }
+        assert!(n.nodes[joint].live && n.nodes[joint].scout);
+        assert_eq!(n.nodes[joint].strength, 1);
+        assert!(!copy.nodes[joint].live);
+        assert!(n.cut([118, 4, 155]));
+        assert!(n.nodes[far as usize].connected);
+        assert!(n.cut([128, 4, 178]));
+        assert!(!n.nodes[far as usize].connected);
     }
 }

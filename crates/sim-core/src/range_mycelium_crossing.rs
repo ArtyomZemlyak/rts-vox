@@ -31,7 +31,11 @@ impl Network {
                 < LEADERS / 2
     }
 
-    fn crossing_site(&self, sample: &[Id]) -> Option<(Id, u8)> {
+    fn crossing_plan(
+        &self,
+        sample: &[Id],
+        eligible: impl Fn(Cell) -> bool,
+    ) -> Option<(Id, u8, Cell)> {
         let f = self.field.as_ref()?;
         let root = self.root();
         let g = f.tuning;
@@ -64,8 +68,16 @@ impl Network {
                 if !(frond / 2..=frond * 3 / 2).contains(&gap) || a.at[1].abs_diff(b.at[1]) > gap {
                     continue;
                 }
+                // A single stair step can point along a neighbouring
+                // vessel even when the two strands run in parallel.
+                // Use a short piece of the real incoming strand.
                 let across = |n: &Node| {
-                    let p = self.nodes[n.parent.unwrap() as usize].at;
+                    let mut k = n.parent.unwrap();
+                    for _ in 1..(g.fork_interval / 3).min(4) {
+                        let Some(parent) = self.nodes[k as usize].parent else { break };
+                        k = parent;
+                    }
+                    let p = self.nodes[k as usize].at;
                     let u = n.at[0] - p[0];
                     let v = n.at[2] - p[2];
                     (u * dx + v * dz).abs() <= (u * dz - v * dx).abs()
@@ -79,7 +91,7 @@ impl Network {
                 ends.sort_unstable_by_key(|(_, _, to)| (!fed(to), to.idle, key(to.at)));
                 let Some((start, from, to)) = ends
                     .into_iter()
-                    .find(|(_, from, to)| f.sensor(root, from.at).contains(to.at))
+                    .find(|(_, from, to)| eligible(from.at) && f.sensor(root, from.at).contains(to.at))
                 else {
                     continue;
                 };
@@ -100,9 +112,12 @@ impl Network {
                     continue;
                 }
                 let rank = (
-                    !fed(from) && !fed(to),
+                    // A pair of cargo-bearing paths earns the first
+                    // chance. Otherwise favour a real, active shoulder
+                    // over a branch already folding at both ends.
+                    u8::from(!fed(from)) + u8::from(!fed(to)),
+                    from.idle.max(to.idle) >= g.idle_ticks / g.side_stride,
                     Reverse(clearance.min(20 * frond)),
-                    !fed(to),
                     to.idle,
                     Reverse(gap),
                     key(from.at),
@@ -123,7 +138,12 @@ impl Network {
             .max_by_key(|(_, v)| (dest[0] - at[0]) * v[0] + (dest[2] - at[2]) * v[1])
             .unwrap()
             .0 as u8;
-        Some((id, bearing))
+        Some((id, bearing, dest))
+    }
+
+    #[cfg(test)]
+    fn crossing_site(&self, sample: &[Id]) -> Option<(Id, u8)> {
+        self.crossing_plan(sample, |_| true).map(|(id, bearing, _)| (id, bearing))
     }
 
     pub(super) fn cross_bud(&mut self, release: Option<usize>, gap: Option<Gap>) -> bool {
@@ -132,20 +152,15 @@ impl Network {
             return false;
         };
         let mut rng = field.rng;
-        // Both shoulders must be in the under-served area. Keep the
-        // original draw count and order. Never seek a new remote pair.
-        let mut sample = [0; LATERALS];
-        let mut used = 0;
-        for _ in 0..LATERALS {
-            let id = rng.below(self.nodes.len() as u32);
-            if gap.is_none_or(|zone| zone.contains(self.root(), self.nodes[id as usize].at)) {
-                sample[used] = id;
-                used += 1;
-            }
-        }
-        let Some((id, bearing)) = self.crossing_site(&sample[..used]) else {
+        // The under-served belt must get the new shoot. An existing
+        // shoulder within its own sensor can be across the belt edge.
+        let sample: [Id; LATERALS] = std::array::from_fn(|_| rng.below(self.nodes.len() as u32));
+        let root = self.root();
+        let eligible = |at| gap.is_none_or(|zone| zone.contains(root, at));
+        let Some((id, bearing, dest)) = self.crossing_plan(&sample, eligible) else {
             return false;
         };
+        let start = self.nodes[id as usize].at;
         let f = self.field.as_mut().unwrap();
         if let Some(i) = release {
             f.laterals.remove(i);
@@ -154,8 +169,45 @@ impl Network {
         f.lateral(id, bearing, 1);
         // Give the crossing time to fork before its normal turn to retire.
         // No position, route, reservation or reinforcement is allocated.
-        f.laterals.back_mut().unwrap().span = 2 * f.tuning.frond;
+        let g = f.tuning;
+        let tip = f.laterals.back_mut().unwrap();
+        tip.span = 2 * g.frond;
+        tip.align_to_arm(root, start, dest, g);
         true
+    }
+}
+
+impl Tip {
+    // Choose among natural curvatures by the sideways drift of five
+    // heading samples. No terrain, target ID or future path is retained.
+    // Obstacles still turn or stop the tip in sense(), one paid step at
+    // a time. Only the ordinary, saved phase is modified.
+    fn align_to_arm(&mut self, root: Cell, start: Cell, dest: Cell, g: Growth) {
+        let mut best = self.phase;
+        let mut error = u32::MAX;
+        for k in 0..6u16 {
+            let mut candidate = *self;
+            candidate.phase = self.phase.wrapping_add(k * (u16::MAX / 6));
+            let miss = candidate.drift(root, start, dest, g);
+            if miss < error {
+                error = miss;
+                best = candidate.phase;
+            }
+        }
+        self.phase = best;
+    }
+
+    fn drift(mut self, root: Cell, start: Cell, dest: Cell, g: Growth) -> u32 {
+        let dx = dest[0] - start[0];
+        let dz = dest[2] - start[2];
+        let length = dx.abs().max(dz.abs());
+        let mut cross = 0;
+        for step in [1, 3, 5, 7, 9] {
+            self.age = (length * step / 10) as u16;
+            let [u, v] = self.heading(root, start, g);
+            cross += u * dz - v * dx;
+        }
+        cross.unsigned_abs()
     }
 }
 
@@ -316,6 +368,34 @@ mod tests {
             assert_eq!(n, replay);
             assert!(n.nodes.len() <= old + n.cfg.growth_budget as usize);
             assert!(n.cargo().next().is_none());
+        }
+    }
+
+    #[test]
+    fn mycelium_front_crossing_starts_in_the_gap_and_can_reach_past_its_boundary() {
+        let w = World::new(256, 32, 256, 256, Box::new(Terrace(false)));
+        let (n, pair) = two_arms(&w);
+        assert!(n.crossing_plan(&pair, |_| false).is_none());
+        for index in 0..2 {
+            let start = n.nodes[pair[index] as usize].at;
+            let (id, bearing, dest) = n.crossing_plan(&pair, |at| at == start).unwrap();
+            assert_eq!(id, pair[index]);
+            assert_eq!(dest, n.nodes[pair[1 - index] as usize].at);
+            let f = n.field.as_ref().unwrap();
+            assert!(f.sensor(ROOT, start).contains(dest));
+            let mut trial = f.clone();
+            trial.lateral(id, bearing, 1);
+            let mut tip = trial.laterals[0];
+            let mut improved = false;
+            for phase in 0..32 {
+                tip.phase = phase;
+                let old = tip.drift(ROOT, start, dest, f.tuning);
+                tip.align_to_arm(ROOT, start, dest, f.tuning);
+                let new = tip.drift(ROOT, start, dest, f.tuning);
+                assert!(new <= old);
+                improved |= new < old;
+            }
+            assert!(improved);
         }
     }
 }
