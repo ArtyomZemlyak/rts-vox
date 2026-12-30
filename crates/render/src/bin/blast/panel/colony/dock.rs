@@ -1,0 +1,517 @@
+//! The colony has no build queue or player-set attack policy. Its shortcuts
+//! recall actual landmarks and hand control to the ordinary unit inspector.
+use super::*;
+use modding::range_colony::Attack;
+
+pub(crate) fn owned(layout: Option<&RangeLayout>, panel: &Panel, edit: &Workshop) -> bool {
+    !panel.sandbox
+        && !panel.free_placement
+        && !edit.editing
+        && edit.pending.is_none()
+        && layout.is_some_and(|l| {
+            l.battle
+                && l.colony.is_some_and(|s| s.allied)
+                && l.frontier.is_none_or(frontier::own_colony)
+        })
+}
+
+#[derive(Component)]
+pub struct Dock;
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Root,
+    Branch,
+    Contact,
+    Ore,
+    Cargo,
+    Army,
+}
+
+const KEYS: [(Key, &str); 6] = [
+    (Key::Root, "Корень"),
+    (Key::Branch, "Ветвь"),
+    (Key::Contact, "Контакт"),
+    (Key::Ore, "Руда"),
+    (Key::Cargo, "Груз"),
+    (Key::Army, "Войска"),
+];
+
+#[derive(Component)]
+pub enum Label {
+    Mode,
+    Hint(Key),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Recall(usize),
+    Pan([i32; 3]),
+    Branch,
+    Unit(usize),
+    Missing,
+}
+
+fn mode(attack: Attack) -> &'static str {
+    match attack {
+        Attack::Off => "Автоматически  ·  рост и сбор руды",
+        Attack::Bind => "Автоматически  ·  сбор и оплетание",
+        Attack::Bore => "Автоматически  ·  сбор и бурение",
+        Attack::Seize => "Автоматически  ·  сбор и захват",
+        Attack::Mixed => "Автоматически  ·  сбор и атаки",
+    }
+}
+
+fn selectable(sim: &BlastRange, id: usize) -> bool {
+    sim.units.get(id).is_some_and(|u| u.status.alive)
+        && sim.allied(id)
+        && !sim.unit_under_construction(id)
+}
+
+/// Receipts expire. Once they do, the ordinary allied roster remains authoritative.
+fn army(sim: &BlastRange, view: &ColonyView) -> Option<usize> {
+    view.attacks
+        .iter()
+        .rev()
+        .find(|c| c.captured && selectable(sim, c.unit))
+        .map(|c| c.unit)
+        .or_else(|| {
+            sim.units
+                .iter()
+                .enumerate()
+                .position(|(id, u)| !u.kind.emplacement() && selectable(sim, id))
+        })
+        .or_else(|| (0..sim.units.len()).find(|&id| selectable(sim, id)))
+}
+
+struct Links {
+    attack: Attack,
+    targets: [(Target, &'static str); 6],
+}
+
+impl Links {
+    fn read(sim: &BlastRange, view: &ColonyView, attack: Attack, cameras: bool) -> Self {
+        use Target::*;
+        let branch = view
+            .nodes
+            .iter()
+            .any(|n| n.live && n.connected && n.parent.is_some());
+        let contact = view
+            .attacks
+            .iter()
+            .rev()
+            .find_map(|a| a.surface.first().or_else(|| a.bore.first()));
+        let targets = [
+            if cameras {
+                (Recall(0), "Alt+1")
+            } else {
+                (Pan(view.root), "Обзор")
+            },
+            if !branch {
+                (Missing, "Рост")
+            } else if cameras && attack == Attack::Off {
+                (Recall(1), "Alt+2")
+            } else {
+                (Branch, "Найти")
+            },
+            if cameras {
+                (Recall(1), "Alt+2")
+            } else {
+                contact.map_or((Missing, "Поиск"), |p| (Pan(*p), "Найти"))
+            },
+            match view.sources.first() {
+                None => (Missing, "Поиск"),
+                Some(_) if cameras => (Recall(2), "Alt+3"),
+                Some((p, _)) => (Pan(*p), "Найти"),
+            },
+            view.cargo
+                .first()
+                .map_or((Missing, "Пусто"), |(p, _, _)| (Pan(*p), "В пути")),
+            army(sim, view).map_or((Missing, "Нет"), |id| (Unit(id), "Выбрать")),
+        ];
+        Self { attack, targets }
+    }
+    fn get(&self, key: Key) -> (Target, &'static str) {
+        self.targets[key as usize]
+    }
+}
+
+fn activate(target: Target, scene: &mut Scene, edit: &mut Workshop) {
+    let aim = match target {
+        Target::Recall(index) => {
+            colony_camera::select(edit, index);
+            scene.view = 1;
+            return;
+        }
+        Target::Unit(id) if selectable(&scene.sim, id) => {
+            edit.select_battle_unit(&scene.sim, id, false);
+            let p = scene.sim.units[id].motion.pos;
+            Vec2::new(p[0].to_f64_lossy() as f32, p[2].to_f64_lossy() as f32)
+        }
+        Target::Pan(p) => Vec2::new(p[0] as f32, p[2] as f32),
+        Target::Branch => {
+            let Some(view) = scene.sim.colony_view() else {
+                return;
+            };
+            let p = colony_camera::branching(view, &mut Vec::new()).focus;
+            Vec2::new(p[0] as f32, p[2] as f32)
+        }
+        _ => return,
+    };
+    edit.pan_to_world(
+        scene.generation,
+        &mut scene.view,
+        aim,
+        scene.sim.gun.at,
+        scene.sim.size(),
+    );
+}
+
+const HEIGHT: f32 = 92.;
+const PAD: f32 = 8.;
+const GAP: f32 = 4.;
+const BUTTON_HEIGHT: f32 = 48.;
+
+fn bounds(viewport: Vec2) -> (f32, f32, f32) {
+    let space = construction::catalogue_width(viewport);
+    let width = space.min(672.);
+    let left = construction::catalogue_left(viewport) + (space - width) * 0.5;
+    (left, width, construction::catalogue_bottom(viewport))
+}
+
+fn label(p: &mut ChildSpawnerCommands, f: &TextFont, field: Label) {
+    p.spawn((
+        field,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(12.),
+            ..f.clone()
+        },
+        TextColor(theme::INSTRUMENT),
+        Pickable::IGNORE,
+    ));
+}
+
+pub(super) fn build(commands: &mut Commands, camera: Entity, f: &TextFont) {
+    commands
+        .spawn((
+            Dock,
+            HitIsland,
+            bevy::ui::RelativeCursorPosition::default(),
+            UiTargetCamera(camera),
+            ZIndex(10),
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                height: px(HEIGHT),
+                padding: UiRect::horizontal(px(PAD)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.88)),
+        ))
+        .with_children(|p| {
+            theme::corners_sized(p, 6., theme::CYAN.with_alpha(0.52));
+            p.spawn(horizontal(HEIGHT - BUTTON_HEIGHT - PAD))
+                .with_children(|p| {
+                    line(p, f, 16., theme::CYAN, "ГРИБНИЦА", None);
+                    label(p, f, Label::Mode);
+                });
+            p.spawn(Node {
+                column_gap: px(GAP),
+                ..horizontal(BUTTON_HEIGHT)
+            })
+            .with_children(|p| {
+                for (key, title) in KEYS {
+                    p.spawn((
+                        Button,
+                        key,
+                        Node {
+                            flex_grow: 1.,
+                            flex_basis: px(0),
+                            min_width: px(0),
+                            height: px(BUTTON_HEIGHT),
+                            flex_direction: FlexDirection::Column,
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::bottom(px(2)),
+                            ..default()
+                        },
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(theme::FRAME),
+                    ))
+                    .with_children(|p| {
+                        line(p, f, 14., theme::TEXT, title, None);
+                        label(p, f, Label::Hint(key));
+                    });
+                }
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn refresh(
+    mut scene: ResMut<Scene>,
+    mut edit: ResMut<Workshop>,
+    panel: Res<Panel>,
+    (lab, pilot, menu, settings, planner): (
+        Option<Res<laboratory::Laboratory>>,
+        Option<Res<pilot::Pilot>>,
+        Option<Res<frontend::Menu>>,
+        Option<Res<knobs::Overrides>>,
+        Option<Res<rail::RailPlanner>>,
+    ),
+    windows: Query<&Window>,
+    scale: Res<UiScale>,
+    mut roots: Query<&mut Node, With<Dock>>,
+    mut buttons: Query<
+        (
+            &Key,
+            Ref<Interaction>,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        Without<Dock>,
+    >,
+    mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
+    mut shown: Local<Option<u64>>,
+) {
+    let Ok(mut root) = roots.single_mut() else {
+        return;
+    };
+    let layout = scene.sim.layout.as_ref();
+    let links = layout
+        .filter(|_| {
+            owned(layout, &panel, &edit)
+                && edit.controlled.is_none()
+                && !lab.is_some_and(|l| l.active())
+                && !pilot.is_some_and(|p| p.active())
+                && !menu.is_some_and(|m| m.shown())
+                && !settings.is_some_and(|s| s.open)
+                && !planner.is_some_and(|p| p.active)
+        })
+        .and_then(|map| {
+            Some(Links::read(
+                &scene.sim,
+                scene.sim.colony_view()?,
+                map.colony?.attack,
+                colony_camera::available(map) && !scene.camera_sweep,
+            ))
+        });
+    display(&mut root, links.is_some());
+    let Some(links) = links else {
+        *shown = None;
+        return;
+    };
+    let viewport = windows
+        .iter()
+        .next()
+        .map_or(Vec2::new(1920., 1080.), |w| w.size() / scale.0.max(0.01));
+    let (left, width, bottom) = bounds(viewport);
+    if root.left != px(left) {
+        root.left = px(left);
+    }
+    if root.width != px(width) {
+        root.width = px(width);
+    }
+    if root.bottom != px(bottom) {
+        root.bottom = px(bottom);
+    }
+    let ready = shown.replace(scene.generation) == Some(scene.generation);
+    for (&key, hit, mut node, mut background, mut border) in &mut buttons {
+        let visible = key != Key::Contact || links.attack != Attack::Off;
+        display(&mut node, visible);
+        let target = links.get(key).0;
+        let enabled = visible && target != Target::Missing;
+        let interaction = if enabled { *hit } else { Interaction::None };
+        let color = theme::Style::Optical.button(interaction, false);
+        if background.0 != color {
+            background.0 = color;
+        }
+        let edge = BorderColor::all(if interaction != Interaction::None {
+            theme::CYAN
+        } else if enabled {
+            theme::FRAME
+        } else {
+            Color::NONE
+        });
+        if *border != edge {
+            *border = edge;
+        }
+        if ready && hit.is_changed() && interaction == Interaction::Pressed {
+            activate(target, &mut scene, &mut edit);
+            if edit.controlled.is_some() {
+                display(&mut root, false);
+                *shown = None;
+            }
+            break;
+        }
+    }
+    for (field, mut text, mut color) in &mut labels {
+        let (caption, ink) = match *field {
+            Label::Mode => (mode(links.attack), theme::INSTRUMENT),
+            Label::Hint(key) => {
+                let (target, hint) = links.get(key);
+                (
+                    hint,
+                    if target == Target::Missing {
+                        theme::MUTED
+                    } else {
+                        theme::CYAN
+                    },
+                )
+            }
+        };
+        if text.0 != caption {
+            text.0 = caption.to_owned();
+        }
+        if color.0 != ink {
+            color.0 = ink;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use modding::range_frontier::{living_veins, Faction};
+
+    fn probe() -> RangeLayout {
+        RangeLayout::from_ron(include_str!(
+            "../../../../../../../data/range-mycelium-probe.ron"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn colony_dock_respects_seats_sandbox_and_editing() {
+        let mut panel = Panel::new(false, false);
+        let mut edit = Workshop::new(None, false);
+        let map = probe();
+        assert!(!owned(Some(&map), &panel, &edit));
+        panel.sandbox = false;
+        assert!(owned(Some(&map), &panel, &edit));
+        panel.free_placement = true;
+        assert!(!owned(Some(&map), &panel, &edit));
+        panel.free_placement = false;
+        edit.editing = true;
+        assert!(!owned(Some(&map), &panel, &edit));
+        edit.editing = false;
+        for faction in [Faction::Terrans, Faction::Cybers, Faction::Aliens] {
+            let own = living_veins(Faction::Mycelium, faction).unwrap();
+            let other = living_veins(faction, Faction::Mycelium).unwrap();
+            assert!(owned(Some(&own), &panel, &edit));
+            assert!(!owned(Some(&other), &panel, &edit));
+        }
+        let mut enemy = map;
+        enemy.colony.as_mut().unwrap().allied = false;
+        assert!(!owned(Some(&enemy), &panel, &edit));
+        enemy.colony = None;
+        assert!(!owned(Some(&enemy), &panel, &edit));
+    }
+
+    #[test]
+    fn colony_dock_fits_catalogue_and_preserves_command_lane() {
+        for (w, h, x, width, bottom) in [
+            (960., 540., 186., 454., 72.),
+            (1280., 720., 436., 618., 16.),
+            (1920., 1080., 624., 672., 16.),
+            (3840., 2160., 624., 672., 16.),
+        ] {
+            let size = Vec2::new(w, h);
+            let v = size / hud::scale(size);
+            assert_eq!(bounds(v), (x, width, bottom));
+            assert!(x >= construction::catalogue_left(v));
+            assert!(x + width <= v.x - 226.);
+            assert!(HEIGHT <= construction::dock_height(v));
+            assert!((width - PAD * 2. - GAP * 5.) / 6. >= 68.);
+        }
+    }
+
+    fn press(app: &mut App, which: Key) {
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&Key, &mut Interaction)>();
+        let (_, mut interaction) = buttons.iter_mut(world).find(|(k, _)| **k == which).unwrap();
+        *interaction = Interaction::Pressed;
+        app.update();
+    }
+
+    #[test]
+    fn colony_dock_observes_live_targets_and_returns_from_unit_selection() {
+        let map = probe();
+        let mut sim = BlastRange::with_layout(config(false, false), map.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        sim.start_battle().unwrap();
+        let mut view = sim.colony_view().unwrap().clone();
+        view.sources.clear();
+        view.cargo.clear();
+        let links = Links::read(&sim, &view, Attack::Off, true);
+        assert_eq!(links.get(Key::Ore).0, Target::Missing);
+        assert_eq!(links.get(Key::Cargo).0, Target::Missing);
+        assert_eq!(links.get(Key::Army).0, Target::Unit(0));
+        view.sources.push(([12, 15, 16], 17));
+        view.cargo.push(([18, 16, 22], 17, 10));
+        view.attacks.push(ContactView {
+            unit: 1,
+            anchor: view.root,
+            kind: AttackKind::Seize,
+            progress: u16::MAX,
+            captured: true,
+            surface: vec![[88, 20, 16]],
+            bore: vec![],
+        });
+        // An obsolete receipt cannot authorize selection of a currently hostile unit.
+        assert_eq!(army(&sim, &view), Some(0));
+        let combat = Links::read(&sim, &view, Attack::Seize, true);
+        assert_eq!(combat.get(Key::Contact).0, Target::Recall(1));
+        assert_eq!(combat.get(Key::Ore).0, Target::Recall(2));
+        assert_eq!(combat.get(Key::Cargo).0, Target::Pan([18, 16, 22]));
+        let sectors = Links::read(&sim, &view, Attack::Seize, false);
+        assert_eq!(sectors.get(Key::Root).0, Target::Pan(view.root));
+        assert_eq!(sectors.get(Key::Contact).0, Target::Pan([88, 20, 16]));
+
+        let mut app = hud::tests::app_with_scene(sim, Workshop::new(Some(map), false));
+        app.init_resource::<UiScale>()
+            .add_systems(PostUpdate, refresh);
+        let world = app.world_mut();
+        world.resource_mut::<Panel>().sandbox = false;
+        let camera = world.spawn_empty().id();
+        build(&mut world.commands(), camera, &TextFont::default());
+        world.flush();
+        let dock = world
+            .query_filtered::<Entity, (With<Dock>, With<HitIsland>)>()
+            .single(world)
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world().get::<Node>(dock).unwrap().display,
+            Display::Flex
+        );
+        press(&mut app, Key::Root);
+        assert_eq!(app.world().resource::<Workshop>().colony_recall, 1);
+        app.update();
+        assert_eq!(app.world().resource::<Workshop>().colony_recall, 1);
+        press(&mut app, Key::Army);
+        assert_eq!(app.world().resource::<Workshop>().controlled, Some(0));
+        assert_eq!(
+            app.world().get::<Node>(dock).unwrap().display,
+            Display::None
+        );
+        let world = app.world_mut();
+        let mut edit = world.remove_resource::<Workshop>().unwrap();
+        let sim = &world.resource::<Scene>().sim;
+        assert_eq!(
+            construction::context(sim, world.resource::<Panel>(), &edit),
+            construction::Context::Engineer(0)
+        );
+        edit.select_battle_group(sim, &[], false);
+        world.insert_resource(edit);
+        app.update();
+        assert_eq!(
+            app.world().get::<Node>(dock).unwrap().display,
+            Display::Flex
+        );
+    }
+}

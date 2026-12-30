@@ -3,6 +3,8 @@
 use super::*;
 use sim_core::blast::colony::{AttackKind, ColonyView, ContactView};
 
+#[path = "colony/dock.rs"]
+pub mod dock;
 #[path = "colony/frontier.rs"]
 pub mod frontier;
 
@@ -199,6 +201,7 @@ fn horizontal(height: f32) -> Node {
 
 pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let f = &theme::data_font(base);
+    dock::build(commands, camera, f);
     frontier::build(commands, camera, base, f);
     commands
         .spawn((

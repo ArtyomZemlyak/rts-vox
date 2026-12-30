@@ -55,10 +55,10 @@ pub(super) fn is_compact_dock(viewport: Vec2) -> bool {
 pub(super) fn catalogue_left(viewport: Vec2) -> f32 {
     if is_compact_dock(viewport) { 186. } else { ((viewport.x - 1000.) * 0.5).max(436.) }
 }
-fn catalogue_bottom(viewport: Vec2) -> f32 {
+pub(super) fn catalogue_bottom(viewport: Vec2) -> f32 {
     if is_compact_dock(viewport) { 72. } else { 16. }
 }
-fn catalogue_width(viewport: Vec2) -> f32 {
+pub(super) fn catalogue_width(viewport: Vec2) -> f32 {
     if is_compact_dock(viewport) { (viewport.x - 186. - 320.).clamp(96., 720.) }
     else { (viewport.x - catalogue_left(viewport) - 226.).clamp(96., 1000.) }
 }
@@ -242,6 +242,7 @@ pub(super) enum Context {
 pub struct Catalog {
     context: Context,
     legacy_requested: bool,
+    colony_hud: bool,
     planned_rail_form: Option<(Option<u8>, u8)>,
     aux_visible: bool,
     generation: u64,
@@ -3363,6 +3364,7 @@ pub fn sync_visibility(
 ) {
     for (aux, line, mut node) in &mut roots {
         let next = if catalog.legacy_requested
+            && !catalog.colony_hud
             && !planner.as_ref().is_some_and(|p| p.active)
             && (!line || matches!(catalog.context, Context::Factory(_)))
             && (!aux || (catalog.context != Context::Hidden && catalog.aux_visible))
@@ -3789,6 +3791,11 @@ pub fn refresh(
         queue_actor(context, &scene.sim)
     };
     c.legacy_requested = edit.layout.is_some() && !lab.active() && !pilot.active() && !menu.shown();
+    // Keep publishing the roster icons, even while the colony owns the dock.
+    // A real engineer or producer takes the normal recipe path immediately.
+    c.colony_hud = context == Context::Hidden
+        && panel::colony::dock::owned(scene.sim.layout.as_ref(), &panel, &edit);
+    let hide_roster = context != Context::Hidden || (c.colony_hud && edit.controlled.is_none());
     c.aux_visible = context == Context::Sandbox
         || sandbox_scope_shown(2, context, &scene.sim, planning, c.pending.is_some())
         || sandbox_scope_shown(3, context, &scene.sim, planning, c.pending.is_some());
@@ -3796,7 +3803,7 @@ pub fn refresh(
     let _ = &mut root;
     // No selection-dependent movement: the bottom dock and minimap own fixed anchors.
     for (mut node, deck, strip, _map, _briefing) in &mut legacy {
-        if (deck.is_some() || (strip.is_some() && context != Context::Hidden))
+        if (deck.is_some() || (strip.is_some() && hide_roster))
             && node.display != Display::None
         {
             node.display = Display::None;
