@@ -85,6 +85,22 @@ pub(crate) struct RosterGroupText(RosterSlot);
 #[derive(Component)]
 pub(crate) struct AutoFireLabel;
 
+// D dispatches Hold when the entire selection has Order::Auto, Auto otherwise.
+// These are the next commands. A Dig order alone cannot tell us whether it
+// came from a prospector or a person, and Auto does not imply powered work.
+fn industrial_shortcut(
+    side: Option<modding::range_frontier::Faction>,
+    selected: Option<RangeUnitKind>,
+    all_auto: bool,
+) -> Option<&'static str> {
+    use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
+    if side?.replicates() && matches!(selected, Some(Commander | Crawler | GrebenStorage)) {
+        Some(if all_auto { "Стоп" } else { "Авто" })
+    } else {
+        None
+    }
+}
+
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HudPart {
     MassCell,
@@ -2635,6 +2651,16 @@ pub fn refresh(
         view.units.get(i).is_some_and(|unit| unit.order == Some(sim_core::blast::battle::Order::Auto))
     }).count();
     let auto_fire_active = if battle { auto_count > 0 && auto_count == selected_ids.len() } else { view.auto_attack };
+    let industrial = match selected_ids.as_slice() {
+        [id] if battle && view.phase == sim_core::blast::battle::Phase::Fighting => {
+            industrial_shortcut(
+                sim_ref.and_then(|sim| sim.faction(true)),
+                view.units.get(*id).map(|unit| unit.kind),
+                auto_fire_active,
+            )
+        }
+        _ => None,
+    };
     let separate_energy = text
         .iter()
         .any(|(hud_id, _, _, _, _)| hud_id.is_some_and(|id| id.0 == 11));
@@ -2652,7 +2678,9 @@ pub fn refresh(
             continue;
         }
         if hud_id.is_some_and(|id| id.0 == 91) {
-            let (state, ink) = if auto_fire_active {
+            let (state, ink) = if industrial.is_some() {
+                ("", theme::TEXT)
+            } else if auto_fire_active {
                 ("ВКЛ", theme::CYAN)
             } else if battle && auto_count > 0 {
                 ("ЧАСТ.", theme::ACCENT)
@@ -2683,8 +2711,10 @@ pub fn refresh(
             continue;
         }
         if auto_fire.is_some() {
+            let caption = industrial.unwrap_or("Автоогонь");
+            if t.as_str() != caption { **t = caption.to_owned(); }
             if let Some(mut c) = color {
-                let want = if auto_fire_active {
+                let want = if auto_fire_active || industrial.is_some() {
                     theme::TEXT
                 } else {
                     theme::MUTED
@@ -3376,6 +3406,107 @@ pub(crate) mod tests {
         let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
         app_with_scene(sim, Workshop::new(Some(layout), false))
     }
+    #[test]
+    fn frontier_alien_commander_ctrl_rmb_credits_only_the_actual_ore_cut() {
+        use bevy::camera::{CameraProjection, RenderTargetInfo};
+        use bevy::input::mouse::MouseWheel;
+        use modding::range::{RangeBlock, RangeUnitDef};
+        use modding::range_frontier::{Contest, Faction};
+        use modding::range::strata::MAT_ORE_FERRITE;
+        use sim_core::blast::battle::Order;
+
+        // The menu's two-Commander opening on a small flat field. Each cut
+        // fits wholly inside one material. No hubs, factories or second miner.
+        let mut field = RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron")).unwrap();
+        field.size = [1024, 256, 1024];
+        field.clear_min = [1, 1];
+        field.clear_max = [1023, 1023];
+        field.ground_level = 16;
+        field.idle_enemies = true;
+        field.units = [([280, 16, 384], true), ([850, 16, 840], false)]
+            .into_iter().map(|(at, allied)| RangeUnitDef {
+                kind: RangeUnitKind::Commander, allied, at, weapon: None,
+            }).collect();
+        field.blocks = vec![
+            RangeBlock { min: [0; 3], max: [1024, 256, 1024], material: 0 },
+            RangeBlock { min: [0; 3], max: [1024, 16, 1024], material: 1 },
+            RangeBlock { min: [512, 0, 320], max: [640, 16, 448], material: MAT_ORE_FERRITE },
+        ];
+        let rules = Contest { player: Faction::Aliens, rival: Faction::Terrans, ..Contest::stock() };
+        let field = rules.deploy(field).unwrap();
+        let mut sim = BlastRange::with_layout(config(false, false), field.clone()).unwrap();
+        sim.set_navigation_workers(1);
+        sim.set_physics_workers(1);
+        sim.start_battle().unwrap();
+        let mut workshop = Workshop::new(Some(field), false);
+        workshop.editing = false;
+        workshop.frontier_focus();
+        assert_eq!(workshop.selected_units, [0]);
+        let mut app = app_with_scene(sim, workshop);
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<MouseWheel>()
+            .add_systems(Update, workbench::input);
+        let projection = OrthographicProjection {
+            area: Rect::from_corners(Vec2::new(-320., -240.), Vec2::new(320., 240.)),
+            near: 1., far: 1200., ..OrthographicProjection::default_3d()
+        };
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900), scale_factor: 1.,
+        });
+        let gt = GlobalTransform::from(
+            Transform::from_xyz(500., 340., 384.).looking_at(Vec3::new(500., 0., 384.), Vec3::NEG_Z),
+        );
+        let screens = [420.5, 570.5].map(|x| {
+            camera.world_to_viewport(&gt, Vec3::new(x, 15.5, 384.5)).unwrap()
+        });
+        app.world_mut().spawn((camera, gt, GasCamera));
+        let window = app.world_mut().spawn(Window {
+            resolution: bevy::window::WindowResolution::new(1600, 900).with_scale_factor_override(1.),
+            focused: true, ..default()
+        }).id();
+        for (cursor, material) in screens.into_iter().zip([1, MAT_ORE_FERRITE]) {
+            app.world_mut().get_mut::<Window>(window).unwrap().set_cursor_position(Some(cursor));
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.reset_all();
+            mouse.press(MouseButton::Right);
+            app.update();
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let sim = &mut scene.sim;
+            let Order::Dig(hit) = sim.battle.actors[0].order else { panic!("expected Dig"); };
+            assert_eq!(sim_core::blast::material(&sim.world, hit), material);
+            let before = sim.tank_held(0).unwrap();
+            assert_eq!(sim.frontier().unwrap().1.player.ore, 0);
+            sim.step();
+            let moved = sim.tank_held(0).unwrap().checked_sub(before).unwrap();
+            assert!(moved > 0);
+            assert!(sim.matter.economy.ledger.balanced());
+            let score = sim.frontier().unwrap().1;
+            assert_eq!(score.player.fabricated, 0);
+            assert_eq!(score.player.ore, if material == MAT_ORE_FERRITE { moved } else { 0 });
+        }
+    }
+
+    #[test]
+    fn frontier_auto_button_names_the_next_order_only_for_single_industrial_selections() {
+        use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage, Tank};
+        use modding::range_frontier::Faction::*;
+        for side in [Terrans, Cybers] {
+            for unit in [Commander, Crawler, GrebenStorage] {
+                assert_eq!(industrial_shortcut(Some(side), Some(unit), true), Some("Стоп"));
+                assert_eq!(industrial_shortcut(Some(side), Some(unit), false), Some("Авто"));
+            }
+            for selection in [None, Some(Tank)] {
+                assert_eq!(industrial_shortcut(Some(side), selection, false), None);
+            }
+        }
+        for side in [None, Some(Aliens), Some(Mycelium)] {
+            assert_eq!(industrial_shortcut(side, Some(Commander), true), None);
+        }
+    }
+
     #[test]
     fn matter_rate_labels_keep_the_header_compact_and_have_a_neutral_fallback() {
         assert_eq!(matter_rate_label(None), "0/с");

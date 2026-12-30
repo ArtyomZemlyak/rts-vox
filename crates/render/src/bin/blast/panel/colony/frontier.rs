@@ -90,6 +90,40 @@ impl Defense {
     }
 }
 
+// Read only the player's actual opening. A field may start with a single
+// Commander or a full expedition. Neither the map name nor a timer tells us
+// that a particular tool is present or that an automatic project has started.
+fn first_action(
+    player: Faction,
+    ready: impl Iterator<Item = RangeUnitKind>,
+    building_hub: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
+    let mut commander = false;
+    let mut hub = false;
+    for kind in ready {
+        match kind {
+            Commander => commander = true,
+            Crawler if player == Faction::Aliens => return Some("Краулер · Ctrl+ПКМ по руде"),
+            Crawler => return Some("Краулер · «Авто» для добычи"),
+            GrebenStorage => hub = true,
+            _ => {}
+        }
+    }
+    if !commander {
+        return None;
+    }
+    Some(if player == Faction::Aliens {
+        "Командир · Ctrl+ПКМ по руде"
+    } else if hub {
+        "«Гребень» · «Авто» для роста"
+    } else if building_hub() {
+        "Защитите стройку «Гребня»"
+    } else {
+        "Командир · «Авто» для «Гребня»"
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame {
     rules: Contest,
@@ -100,6 +134,7 @@ struct Frame {
     outcome: Option<(Phase, Reason)>,
     root_lost: bool,
     damaged: bool,
+    opening: Option<&'static str>,
 }
 
 impl Frame {
@@ -116,7 +151,35 @@ impl Frame {
             outcome: p.outcome(rules),
             root_lost: false,
             damaged: false,
+            opening: None,
         }
+    }
+
+    fn with_opening(mut self, scene: &Scene) -> Self {
+        let sim = &scene.sim;
+        if self.outcome.is_some() || self.ore[0] != 0 || self.seconds <= 60
+            || own_colony(self.rules) || sim.battle.autonomous
+        {
+            return self;
+        }
+        let ready = sim.units.iter().enumerate().filter_map(|(id, unit)| {
+            let kind = unit.kind;
+            if !unit.status.alive || !sim.allied(id) {
+                return None;
+            }
+            match kind {
+                RangeUnitKind::Commander if sim.commander_tool_tip(id).is_some() => Some(kind),
+                RangeUnitKind::Crawler
+                    if unit.status.engine && !sim.is_rail_bound(id) && !sim.hauling(id)
+                        && sim.unit_mining_region(id).is_none() && unit.crawler_tool_intact() => Some(kind),
+                RangeUnitKind::GrebenStorage if !sim.unit_under_construction(id) => Some(kind),
+                _ => None,
+            }
+        });
+        self.opening = first_action(self.rules.player, ready, || {
+            sim.construction_progress_views().any(|s| s.allied && s.kind == RangeUnitKind::GrebenStorage)
+        });
+        self
     }
 
     fn with_root_loss(mut self, lost: bool) -> Self {
@@ -228,14 +291,18 @@ impl Frame {
             return "Доставленная руда остаётся в зачёте".into();
         }
         match self.rules.player {
+            Faction::Terrans | Faction::Cybers if self.opening.is_some() => {
+                "Ручной приказ отменяет «Авто»".into()
+            }
             Faction::Terrans | Faction::Cybers => {
                 let industry = self.rules.industry(true).unwrap();
                 format!(
-                    "Автодобыча  ·  На рост до {}% притока",
+                    "На рост сети до {}% притока",
                     industry.growth_percent
                 )
             }
-            Faction::Aliens => format!("«Гребень»  ·  Синтез +{} вне квоты", mass(self.made)),
+            Faction::Aliens if self.made == 0 => "Синтез «Гребня» вне квоты".into(),
+            Faction::Aliens => format!("Синтез +{} вне квоты", mass(self.made)),
             Faction::Mycelium if self.damaged => "Потеря последней базы — поражение".into(),
             Faction::Mycelium => "Защитите базу. Зачёт груза у корня".into(),
         }
@@ -306,7 +373,7 @@ impl Label {
             ),
             Self::Limit => {
                 let rule = if frame.outcome.is_none() {
-                    "В конце побеждает лидер по доле квоты"
+                    frame.opening.unwrap_or("В конце побеждает лидер по доле квоты")
                 } else {
                     "Итоговая добыча  /  квота минералов"
                 };
@@ -406,6 +473,7 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, base: &TextFont, da
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Instrument<'w, 's> {
+    scene: Option<Res<'w, Scene>>,
     nodes: Query<'w, 's, (&'static Part, &'static mut Node), Without<Slot>>,
     labels:
         Query<'w, 's, (&'static Label, &'static mut Text, &'static mut TextColor), Without<Field>>,
@@ -441,7 +509,11 @@ impl Instrument<'_, '_> {
     ) -> f32 {
         let active = contest.and_then(|(rules, p, root_lost, damaged)| {
             let height = layout(viewport, top, scanning, own_colony(rules))?;
-            Some((Frame::read(rules, p, paused).with_root_loss(root_lost).with_damage(damaged), height))
+            let mut frame = Frame::read(rules, p, paused).with_root_loss(root_lost).with_damage(damaged);
+            if let Some(scene) = self.scene.as_deref().filter(|_| height == FULL) {
+                frame = frame.with_opening(scene);
+            }
+            Some((frame, height))
         });
         let Some((frame, height)) = active else {
             if self.last.take().is_some() {
@@ -504,6 +576,31 @@ mod tests {
             colony_quota: 960_000,
             seconds: 120,
             ..Contest::stock()
+        }
+    }
+
+    #[test]
+    fn frontier_first_action_follows_available_machines_and_construction() {
+        use modding::range::RangeUnitKind::{Commander, Crawler, GrebenStorage};
+        for side in [Faction::Terrans, Faction::Cybers, Faction::Aliens] {
+            let prompt = |units: &[RangeUnitKind], building| {
+                first_action(side, units.iter().copied(), || building).unwrap()
+            };
+            if side == Faction::Aliens {
+                assert_eq!(prompt(&[Commander], false), "Командир · Ctrl+ПКМ по руде");
+            } else {
+                assert!(prompt(&[Commander], false).contains("«Авто»"));
+                assert!(prompt(&[Commander], true).contains("стройку"));
+            }
+            let hub = prompt(&[Commander, GrebenStorage], false);
+            let drill = prompt(&[Commander, GrebenStorage, Crawler], false);
+            if side == Faction::Aliens {
+                assert_eq!(hub, "Командир · Ctrl+ПКМ по руде");
+                assert_eq!(drill, "Краулер · Ctrl+ПКМ по руде");
+            } else {
+                assert!(hub.contains("«Гребень»") && hub.contains("«Авто»"));
+                assert!(drill.contains("Краулер") && drill.contains("«Авто»"));
+            }
         }
     }
 
