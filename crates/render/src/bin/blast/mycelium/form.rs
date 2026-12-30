@@ -12,11 +12,11 @@ const TAU: f32 = std::f32::consts::TAU;
 #[derive(Default)]
 pub(super) struct Skin {
     pub(super) xyz: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    colors: Vec<[f32; 4]>,
+    pub(super) normals: Vec<[f32; 3]>,
+    pub(super) colors: Vec<[f32; 4]>,
     // Distance from the crown and local radius. Other surfaces stay neutral.
-    section: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+    pub(super) section: Vec<[f32; 2]>,
+    pub(super) indices: Vec<u32>,
 }
 
 impl Skin {

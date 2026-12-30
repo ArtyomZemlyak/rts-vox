@@ -5,6 +5,8 @@ use bevy::camera::{primitives::Aabb, visibility::NoAutoAabb};
 use sim_core::blast::colony::ColonyView;
 use super::reflectors::Secondary;
 
+#[path = "mycelium/canopy.rs"]
+mod canopy;
 #[path = "mycelium/form.rs"]
 mod form;
 #[path = "mycelium/veins.rs"]
@@ -116,6 +118,7 @@ struct Colony {
     fruit: Batch,
     veins: Batch,
     patches: Vec<Batch>,
+    canopy: canopy::Cache,
     plan_rays: bool,
     contacts: Batch,
     active: Batch,
@@ -127,6 +130,7 @@ impl Colony {
         Self {
             generation, root, tick: None, fraction: -1., tissue: Tissue::new(materials),
             fruit: Batch::default(), veins: Batch::default(), patches: Vec::new(),
+            canopy: canopy::Cache::default(),
             plan_rays: render::gas::water_rays::requested(),
             contacts: Batch::default(), active: Batch::default(), stream: default(),
         }
@@ -160,18 +164,22 @@ impl Colony {
             self.patches.pop().unwrap().clear(commands, meshes);
         }
         self.patches.resize_with(count, Batch::default);
+        self.canopy.prepare(view);
         for (page, batch) in self.patches.iter_mut().enumerate() {
-            let key = veins::signature(view, page);
-            if batch.key == Some(key) { continue; }
-            let mut plan = self.plan_rays.then(ray_proxy::Plan::default);
-            let skin = veins::patch(view, page, plan.as_mut());
+            let previous = batch.live.as_ref().and_then(|(_, mesh)| meshes.get(mesh));
+            let Some((skin, plan)) = self.canopy.draw(view, page, previous, self.plan_rays) else {
+                continue;
+            };
             batch.publish(skin, &self.tissue.fibre, Some(Secondary::Network), commands, meshes);
             // The plan and source mesh have exactly the same lifetime.
             // Batch::clear despawns both on cuts, rewind and generation changes.
             if let (Some(plan), Some((entity, _))) = (plan, &batch.live) {
                 commands.entity(*entity).insert(plan);
             }
-            batch.key = Some(key);
+            // A publication stamp for the diagnostic. The exact dependency
+            // comparison belongs to the cache, never to a tick or a hash.
+            #[cfg(test)]
+            { batch.key = Some(u64::from(view.tick)); }
         }
 
         let key = veins::active_signature(view);
@@ -222,3 +230,7 @@ fn sync(
         colony.fraction = fraction;
     }
 }
+
+#[cfg(test)]
+#[path = "mycelium/probe.rs"]
+mod probe;

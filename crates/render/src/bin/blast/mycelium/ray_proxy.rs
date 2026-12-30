@@ -37,7 +37,7 @@ impl Piece {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Component, Default, Clone)]
 pub(crate) struct Plan {
     pieces: Vec<Piece>,
     sweeps: Vec<(u16, u16)>,
@@ -45,6 +45,18 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn piece_count(&self) -> usize { self.pieces.len() }
+
+    // Only network pages, never contact sweeps, use this operation.
+    // Preserve every piece in draw order. The source still owns all
+    // positions and colours and is checked by build() at admission.
+    pub(super) fn append_pieces(&mut self, prior: &Self, range: std::ops::Range<usize>) {
+        debug_assert!(prior.sweeps.is_empty() && self.sweeps.is_empty());
+        let pieces = &prior.pieces[range];
+        self.faces += pieces.iter().map(|piece| piece.layout().1).sum::<usize>();
+        self.pieces.extend_from_slice(pieces);
+    }
+
     pub(super) fn record(&mut self, piece: Piece, emitted: usize) {
         // A degenerate sweep returned early. It must not shift later offsets.
         if emitted == 0 { return; }

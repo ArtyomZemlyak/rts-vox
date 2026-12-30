@@ -14,7 +14,7 @@ fn phase(i: usize) -> f32 {
     (x & 1023) as f32 * (std::f32::consts::TAU / 1024.)
 }
 
-fn tier(strength: u16) -> u16 {
+pub(super) fn tier(strength: u16) -> u16 {
     // Sublinear growth keeps the mouths of well-fed routes distinct even
     // when the underlying strength saturates. No mesh churn within a tier.
     let n = strength.max(1);
@@ -75,10 +75,12 @@ pub(super) fn crown(view: &ColonyView, i: usize) -> Vec3 {
     center(view, i)+Vec3::Y*(0.73*breadth(view, i))
 }
 
+#[cfg(test)]
 fn range(view: &ColonyView, page: usize) -> std::ops::Range<usize> {
     page*PATCH..((page+1)*PATCH).min(view.nodes.len())
 }
 
+#[cfg(test)]
 pub(super) fn signature(view: &ColonyView, page: usize) -> u64 {
     let mut h = DefaultHasher::new();
     for i in range(view, page) {
@@ -126,10 +128,23 @@ fn joint(view: &ColonyView, i: usize, toward: usize) -> Option<Vec3> {
     (incoming+outgoing).try_normalize()
 }
 
-pub(super) fn patch(view: &ColonyView, page: usize, mut plan: Option<&mut ray_proxy::Plan>) -> Skin {
-    use ray_proxy::Piece;
+#[cfg(test)]
+pub(super) fn patch(view: &ColonyView, page: usize, plan: Option<&mut ray_proxy::Plan>) -> Skin {
     let mut skin = Skin::default();
-    for i in range(view, page) {
+    emit(view, range(view, page), &mut skin, plan);
+    skin
+}
+
+// A slot owns its own bud and only edges whose other ID is greater.
+// Each primitive closes over its own vertex range and local indices.
+pub(super) fn emit(
+    view: &ColonyView,
+    slots: std::ops::Range<usize>,
+    skin: &mut Skin,
+    mut plan: Option<&mut ray_proxy::Plan>,
+) {
+    use ray_proxy::Piece;
+    for i in slots {
         let node = &view.nodes[i];
         if !node.live { continue; }
         let p = center(view, i);
@@ -180,7 +195,6 @@ pub(super) fn patch(view: &ColonyView, page: usize, mut plan: Option<&mut ray_pr
             }
         }
     }
-    skin
 }
 
 fn contact(view: &ColonyView, at: Cell) -> Option<(Cell, u16)> {

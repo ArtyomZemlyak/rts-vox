@@ -159,6 +159,27 @@ impl Cache {
         self.shapes.retain(|key, _| key.0 != id);
     }
 
+    // A colony can publish dozens of pages in one frame. Evict all
+    // paint variants of all changed assets with a single shapes scan.
+    // Always consume the reader, including events after a duplicate.
+    fn invalidate_meshes(&mut self, mut ids: impl Iterator<Item = AssetId<Mesh>>) {
+        let Some(first) = ids.next() else { return };
+        let Some(second) = ids.next() else {
+            self.invalidate_mesh(first);
+            return;
+        };
+        if self.shapes.is_empty() && self.rejected.is_none() {
+            ids.for_each(drop);
+            return;
+        }
+        let mut dirty = HashSet::from([first, second]);
+        dirty.extend(ids);
+        if self.rejected.is_some_and(|(key, _, _)| dirty.contains(&key.0)) {
+            self.rejected = None;
+        }
+        self.shapes.retain(|key, _| !dirty.contains(&key.0));
+    }
+
     // All or nothing. In particular a late rock must never be dropped
     // while still reflecting a hull that it hides. Count unique geometries
     // once, but charge one instance even for a repeated mesh.
@@ -465,11 +486,10 @@ pub(super) fn publish(
         gas.water_objects.set(Vec::new());
         return;
     }
-    for event in events.read() {
-        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
-            cache.invalidate_mesh(*id);
-        }
-    }
+    cache.invalidate_meshes(events.read().filter_map(|event| match event {
+        AssetEvent::Modified { id } | AssetEvent::Removed { id } => Some(*id),
+        _ => None,
+    }));
     cache
         .regions
         .retain(|key, _| gas.water_regions.contains_key(key));
@@ -789,6 +809,30 @@ mod tests {
         assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 3).len(), 2);
         assert_eq!(cache.blocked, None);
         assert!(!cache.shapes.contains_key(&plant.2));
+    }
+
+    #[test]
+    fn secondary_proxy_batch_invalidation_only_drops_changed_assets_and_their_retry() {
+        use super::super::mycelium::ray_proxy::sample;
+        let mut meshes = Assets::default();
+        let handles = [1., 2., 3.].map(|x| meshes.add(sample(x).0));
+        let [a, b, c] = handles.each_ref().map(|h| (h.id(), paint::Recipe::default()));
+        let mut cache = Cache::default();
+        for key in [a, b, c] {
+            cache.shapes.insert(key, None);
+        }
+        cache.rejected = Some((b, 8, 64));
+        cache.invalidate_meshes([a.0, a.0].into_iter());
+        assert_eq!(cache.shapes.len(), 2);
+        assert!(cache.rejected.is_some());
+        cache.invalidate_meshes([a.0, a.0, b.0].into_iter());
+        assert!(cache.rejected.is_none());
+        assert_eq!(cache.shapes.len(), 1);
+        assert!(cache.shapes.contains_key(&c));
+        cache.invalidate_meshes(std::iter::empty());
+        assert!(cache.shapes.contains_key(&c));
+        cache.invalidate_meshes(std::iter::once(c.0));
+        assert!(cache.shapes.is_empty());
     }
 
     #[test]
