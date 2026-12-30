@@ -240,6 +240,11 @@ struct DistantSkip {
 // canyon has continuous steep beds up to eight column widths high.
 // Use the same conservative bound for tile skipping and span rejection.
 fn distant_headroom(edge:f32)->f32 {
+    // The tile skipper cannot see the per-column continuity bit yet.
+    // Match the 3/4 bound below even for the first ray entering a rock.
+    if p.world_quality.z==1. && p.distant_bounds.y>255. && p.survey_grid.x>0. {
+        return edge*6.;
+    }
     return edge*select(3.5,6.0,p.world_quality.z>1.5);
 }
 
@@ -465,6 +470,9 @@ fn exposed_bowl(q:vec2<u32>,edge:f32)->bool {
 fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32,supported:bool)->TerrainHit {
     let edge=p.distant.z;
     var continuous=supported;
+    let bed=supported && material==6u && p.world_quality.z==1.
+        && p.distant_bounds.y>255. && p.survey_grid.x>0.;
+    var steep_bed=false;
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
     var h:mat3x3<f32>;var low=0.0;var high=0.0;
     for(var i=0u;i<9u;i++) {
@@ -474,13 +482,19 @@ fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f3
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
         let base=f32(w.x&65535u);
-        if abs(dh)>select(4.5,8.0,p.world_quality.z>1.5) || !distant_natural((w.y>>4u)&15u) || !distant_natural(w.y&15u)
+        if abs(dh)>select(4.5,8.0,p.world_quality.z>1.5) {
+            if !bed || abs(dh)>8.0 {return fallback;}
+            steep_bed=true;
+        }
+        if !distant_natural((w.y>>4u)&15u) || !distant_natural(w.y&15u)
             || y-base<2.0*edge || min(y,top)-max(base,bottom)<edge {return fallback;}
         h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
     }
     // Bilateral continuity check: allow smooth steep slopes and convex alpine
     // ridge crests within the supported envelope, vetoing only asymmetric sheer cliffs where
     // an opposite pair jumps sharply on one side with high curvature.
+    // A single missing tag anywhere in the footprint keeps the old cap.
+    if steep_bed && !continuous {return fallback;}
     let c_x=abs(h[1][0]+h[1][2]);
     let c_z=abs(h[0][1]+h[2][1]);
     // Exposed cut rims can be much shorter than a quarry cliff. Keep a
