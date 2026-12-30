@@ -163,6 +163,19 @@ impl Profile {
         length: f32,
         seed: u32,
         kind: usize,
+        ground: impl FnMut(Vec3) -> f32,
+    ) -> Option<(Quat, Vec3)> {
+        let span = if kind == 0 { 0.89 } else { 0.52 };
+        self.ledge_dip(centre, slope, length, seed, span, ground)
+    }
+
+    pub(super) fn ledge_dip(
+        &self,
+        centre: &mut Vec3,
+        slope: Vec2,
+        length: f32,
+        seed: u32,
+        span: f32,
         mut ground: impl FnMut(Vec3) -> f32,
     ) -> Option<(Quat, Vec3)> {
         let r = |i| roll(seed, i);
@@ -175,7 +188,6 @@ impl Profile {
         // A broad fractured sill and a narrower band of dipping beds.
         // Fit dimensions along the slope rather than pulling a flat
         // patch vertically across the top of the cliff.
-        let span = if kind == 0 { 0.89 } else { 0.52 };
         let depth = length * span * (0.91 + r(7) * 0.24) / (1. + steep * steep).sqrt();
         let height = (depth * steep).clamp(length * 0.22, length * 1.05);
         let yaw = slope.x.atan2(slope.y) + (r(8) - 0.5) * 0.14;

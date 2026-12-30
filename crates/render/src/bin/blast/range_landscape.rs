@@ -21,6 +21,8 @@ mod rim;
 mod scarp;
 #[path = "range_landscape/siting.rs"]
 mod siting;
+#[path = "range_landscape/strata.rs"]
+mod strata;
 #[path = "range_landscape/talus.rs"]
 mod talus;
 #[path = "range_landscape/weathered.rs"]
@@ -63,6 +65,9 @@ impl Library {
         // gravel, talus and world-kit meshes are separate assets.
         if wall::enabled() {
             wall::shape(&mut entries);
+        }
+        if strata::trial().tint {
+            strata::tint(&mut entries, DIFFUSE);
         }
         let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));
         let talus_chip = instancing::PrototypeMesh::register(
@@ -539,7 +544,7 @@ fn local_span(map: &RangeLayout, x: i32, z: i32) -> Option<f32> {
 fn place_survey_rocks(
     sim: &BlastRange,
     fields: &GroundSurvey,
-    stone: &mut impl FnMut(i32, i32, f32, u32, bool) -> bool,
+    stone: &mut impl FnMut(i32, i32, f32, u32, bool) -> Option<Transform>,
 ) {
     const MAX_SURVEY_STONES: usize = 12_000;
     const MAX_CLIFF_STONES: usize = 5_000;
@@ -569,7 +574,7 @@ fn place_survey_rocks(
                          length: f32,
                          seed: u32,
                          face: bool|
-     -> bool {
+     -> Option<Transform> {
         if *emitted >= budget
             || x < 8
             || z < 8
@@ -581,22 +586,22 @@ fn place_survey_rocks(
             || fields.channel(x, z, 5, 2) > 0.08
             || fields.service_wear(x, z) > 0.16
         {
-            return false;
+            return None;
         }
         let ti = ((z / QUOTA_TILE) as usize) * tiles_x + (x / QUOTA_TILE) as usize;
         if tile_counts[ti] >= tile_cap {
-            return false;
+            return None;
         }
         let road_clear = fields.channel(x, z, 1, 0) * 144.0 - 64.0;
         if road_clear < length * 0.65 + 4.0 {
-            return false;
+            return None;
         }
-        if stone(x, z, length, seed, face) {
+        if let Some(pose) = stone(x, z, length, seed, face) {
             *emitted += 1;
             tile_counts[ti] = tile_counts[ti].saturating_add(1);
-            true
+            Some(pose)
         } else {
-            false
+            None
         }
     };
 
@@ -642,7 +647,7 @@ fn place_survey_rocks(
                     || 44.0 + 70.0 * r(24),
                     |cap| 31. + (cap - 31.) * (0.24 + 0.76 * r(24)),
                 );
-                try_stone(
+                let parent = try_stone(
                     &mut cliff_emitted,
                     MAX_CLIFF_STONES,
                     &mut cliff_tiles,
@@ -658,7 +663,10 @@ fn place_survey_rocks(
                 let child = if linked { child.max(31.) } else { child };
                 // A ledge splits across the fall line. Keep the two lips
                 // overlapping, outside the exclusion radius of their cores.
-                let step = if linked {
+                let joint = parent.filter(|_| linked && layout.is_some() && strata::trial().joints);
+                let step = if let Some(pose) = joint {
+                    strata::neighbour(pose, child, r(33))
+                } else if linked {
                     siting::along_strike(down, span, child, r(33))
                 } else {
                     down.perp() * span * (r(33) - 0.5)
@@ -671,7 +679,7 @@ fn place_survey_rocks(
                             fields.channel(a, b, render::ground_survey::SCREE_LAYERS - 1, 0),
                         ) > 0.32)
                 {
-                    try_stone(
+                    let _ = try_stone(
                         &mut cliff_emitted,
                         MAX_CLIFF_STONES,
                         &mut cliff_tiles,
@@ -679,7 +687,12 @@ fn place_survey_rocks(
                         a,
                         b,
                         child,
-                        hash(seed ^ 220),
+                        if joint.is_some() {
+                            // Along a shared joint, cross a broad plate with a thinner seam.
+                            (hash(seed ^ 220) & !1) | ((seed ^ 1) & 1)
+                        } else {
+                            hash(seed ^ 220)
+                        },
                         true,
                     );
                 }
@@ -704,7 +717,7 @@ fn place_survey_rocks(
                     || 8.5 + 30.0 * r(32).powi(2),
                     |cap| 5.0 + cap * 0.32 * r(32).powi(2),
                 );
-                try_stone(
+                let _ = try_stone(
                     &mut cliff_emitted,
                     MAX_CLIFF_STONES,
                     &mut cliff_tiles,
@@ -720,7 +733,7 @@ fn place_survey_rocks(
                     let across = size * (r(110 + i) - 0.5) * 1.6;
                     let a = fx + (down.x * dist - down.y * across) as i32;
                     let b = fz + (down.y * dist + down.x * across) as i32;
-                    try_stone(
+                    let _ = try_stone(
                         &mut cliff_emitted,
                         MAX_CLIFF_STONES,
                         &mut cliff_tiles,
@@ -788,7 +801,7 @@ fn place_survey_rocks(
                 } else {
                     (span * (0.14 + r(100 + j).powi(2) * 0.58) * (1.0 - 0.35 * travel)).max(2.0)
                 };
-                try_stone(
+                let _ = try_stone(
                     &mut scree_emitted,
                     scree_budget,
                     &mut scree_tiles,
@@ -922,17 +935,18 @@ fn place(
     }
     let area_tone = rim_tone_enabled() && fields.layers() > 8;
     let mut cover = weathered::Cover::default();
-    let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> bool {
+    let joints = linked && independent.is_some() && strata::trial().joints;
+    let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> Option<Transform> {
         if site == Site::Weathered && !cover.clear(x, z, length) {
-            return false;
+            return None;
         }
         let y = ground(sim, x, z);
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
-            return false;
+            return None;
         }
         if independent.is_some() && grass::is_water_submerged(sim, x, y, z) {
-            return false;
+            return None;
         }
         let r = |i| roll(seed, i);
         let slope = downhill(sim, x, z, (length * 0.26).clamp(3., 25.) as i32);
@@ -940,17 +954,18 @@ fn place(
         let kind = (if face { 0 } else { 2 }) + (seed as usize & 1);
         let mut centre = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
         let (rotation, scale) = if face {
-            let Some(frame) = profiles[kind].ledge(&mut centre, slope, length, seed, kind, |p| {
-                ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32
-            }) else {
-                return false;
-            };
-            frame
+            let floor = |p: Vec3| ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32;
+            if joints {
+                let dip = strata::dip(kind, steep, seed);
+                profiles[kind].ledge_dip(&mut centre, slope, length, seed, dip, floor)?
+            } else {
+                profiles[kind].ledge(&mut centre, slope, length, seed, kind, floor)?
+            }
         } else {
             // Loose stone comes to rest on shelves or at the foot of the wall.
             // High-angle faces are occupied by the bedrock mesh alone.
             if steep > 0.78 || (length > 32. && steep > 0.52) {
-                return false;
+                return None;
             }
             let up = Vec3::new(slope.x, 1., slope.y).normalize();
             let tilt = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(up, 0.70).normalize());
@@ -986,14 +1001,14 @@ fn place(
             let profile = &profiles[kind];
             let floor = |p: Vec3| ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32;
             if site == Site::Weathered && !weathered::seat(&mut pose, profile.lips, floor) {
-                return false;
+                return None;
             }
             if !profile.exposed(pose.translation, rotation, scale, floor)
                 || (pg_authored && sim.layout.as_ref().is_some_and(|map| {
                     !cutbanks::clear_of_roads(map, pose.translation, rotation, scale * profile.extent)
                 }))
             {
-                return false;
+                return None;
             }
         }
         if !face {
@@ -1005,17 +1020,18 @@ fn place(
                 seat_boulder(&mut pose, floor)
             };
             if !seated {
-                return false;
+                return None;
             }
         }
         // Fit first. Both open LODs share a conservative extent, while
         // the closed boulders and crest stones use a centred unit box.
         let extent = profiles.get(kind).map_or(Vec3::splat(0.5), |p| p.extent);
         if !clear(&pose, extent) {
-            return false;
+            return None;
         }
         if linked {
-            cover.mark(x, z, length);
+            let width = if joints && face { strata::reserve(pose.scale.x) } else { length };
+            cover.mark(x, z, width);
         }
         // Open faces all share the same scan basis, including hand-placed
         // ledges, headlands, road cuts and the independent survey pass.
@@ -1031,7 +1047,7 @@ fn place(
             kind,
             tone,
         });
-        true
+        Some(pose)
     };
     if let Some(map) = sim.layout.as_ref().filter(|_| pg_authored) {
         let open = |x, z| {
@@ -1042,7 +1058,7 @@ fn place(
         let mut place_bed = |x, z, size, seed, face, site| {
             open(x, z)
                 && beds::intact(map, x, z, ground(sim, x, z))
-                && fit(x, z, size, seed, face, site)
+                && fit(x, z, size, seed, face, site).is_some()
         };
         beds::scatter(fields, sim.ground_level(), |x, z, size, seed, face| {
             place_bed(x, z, size, seed, face, Site::Outcrop)
@@ -1053,7 +1069,7 @@ fn place(
         cutbanks::scatter(fields, map, |x, z, size, seed, face| {
             open(x, z)
                 && cutbanks::bed_y(map, x, z) == Some(ground(sim, x, z))
-                && fit(x, z, size, seed, face, Site::Outcrop)
+                && fit(x, z, size, seed, face, Site::Outcrop).is_some()
         });
     }
     if !pg_authored {
@@ -1063,7 +1079,7 @@ fn place(
         });
         return;
     }
-    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, Site::Loose);
+    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, Site::Loose).is_some();
     // The cleft on the west wall and the low northern bench are
     // exposed to the water. Overlap the broken beds along their strike.
     for (x, z, span) in [
@@ -1359,7 +1375,7 @@ fn place(
                 && !grass::on_rail_corridor(sim, x, z)
                 && beds::intact(map, x, z, ground(sim, x, z))
             {
-                fit(x, z, width, seed, face, Site::Weathered);
+                let _ = fit(x, z, width, seed, face, Site::Weathered);
             }
         });
     }
@@ -2857,7 +2873,7 @@ mod tests {
         let mut non_faces = 0usize;
         let mut quads = [0usize; 4];
         let mut face_quads = [0usize; 4];
-        place_survey_rocks(&sim, &survey, &mut |x, z, _len, _seed, face| {
+        place_survey_rocks(&sim, &survey, &mut |x, z, length, _seed, face| {
             total += 1;
             let q = usize::from(x >= 1536) + 2 * usize::from(z >= 1536);
             quads[q] += 1;
@@ -2867,7 +2883,7 @@ mod tests {
             } else {
                 non_faces += 1;
             }
-            true
+            Some(Transform::from_scale(Vec3::splat(length)))
         });
 
         assert_eq!(total, 12_000, "test fixture must saturate the 12,000 survey stone cap");

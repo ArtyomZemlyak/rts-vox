@@ -6,6 +6,7 @@ use render::ground_survey::SCREE_LAYERS;
 
 const PLANE: u32 = SCREE_LAYERS - 1;
 const BIN: i32 = 256;
+pub(super) const CORE: f32 = 0.39;
 
 // The northern wall already has a bed-aligned set of exposures and fans.
 // Use the shoulder reach from beds::unoccupied, including edge overlaps.
@@ -56,7 +57,7 @@ impl Cover {
             self.bins
                 .entry((x.div_euclid(BIN), z.div_euclid(BIN)))
                 .or_default()
-                .push((at, length * 0.39));
+                .push((at, length * CORE));
         }
     }
 
@@ -68,7 +69,7 @@ impl Cover {
                 if self.bins.get(&(i, j)).is_some_and(|group| {
                     group
                         .iter()
-                        .any(|&(q, r)| p.distance_squared(q) < (r + length * 0.39).powi(2))
+                        .any(|&(q, r)| p.distance_squared(q) < (r + length * CORE).powi(2))
                 }) {
                     return false;
                 }
