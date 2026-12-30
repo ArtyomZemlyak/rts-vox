@@ -510,3 +510,57 @@ fn colony_full_shortlist_still_discovers_a_distant_face_and_protects_live_goals(
     assert!(c.faces.contains(&far));
     assert!(seeking.iter().all(|p| c.faces.contains(p)));
 }
+
+#[test]
+fn colony_full_shortlist_does_not_starve_an_observed_contact() {
+    // Twenty-four samples already share the local six-cell bin. The
+    // spatially balanced shortlist cannot admit a twenty-fifth even
+    // though it is the only physically reachable ore at the root.
+    let mut m = scene();
+    let seed = m.colony.as_mut().unwrap();
+    seed.surveyed = false;
+    seed.max_nodes = 1;
+    let seed = *seed;
+    let local = [49, 15, 60];
+    m.blocks = vec![
+        RangeBlock { min: local, max: [50, 16, 61], material: 17 },
+        RangeBlock { min: [50, 15, 60], max: [54, 16, 66], material: 18 },
+        RangeBlock { min: [54, 15, 48], max: [82, 16, 72], material: 19 },
+    ];
+    let mut r = BlastRange::with_layout(cfg(), m).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    r.start_battle().unwrap();
+    let c = r.colony.as_mut().unwrap();
+    c.faces.clear();
+    for x in 50..54 {
+        for z in 60..66 {
+            c.consider(&r.world, seed, [x, 15, z]);
+        }
+    }
+    for x in (54..82).step_by(2) {
+        for z in 48..72 {
+            if c.faces.len() < MAX_FACES {
+                c.consider(&r.world, seed, [x, 15, z]);
+            }
+        }
+    }
+    assert_eq!(c.faces.len(), MAX_FACES);
+    c.consider(&r.world, seed, local);
+    assert!(!c.faces.contains(&local));
+    let bank = r.matter.economy.stock(0);
+    let amount = r.matter.economy.per_voxel(17);
+    let mut shadow = restore(&r);
+    step_pair(&mut r, &mut shadow);
+    assert_eq!(raw(&r.world, local), 0);
+    assert_eq!(r.colony_view().unwrap().mined, amount);
+    assert_eq!(r.matter.economy.stock(0), bank);
+    let mut loaded = restore(&r);
+    for _ in 0..6 {
+        step_pair(&mut r, &mut loaded);
+    }
+    let view = r.colony_view().unwrap();
+    assert_eq!((view.mined, view.delivered), (amount, amount));
+    assert_eq!(r.matter.economy.stock(0), bank + amount);
+    assert!(view.cargo.is_empty());
+}

@@ -600,6 +600,70 @@ impl Network {
         }
     }
 
+    // A full list of known deposits can consist entirely of shafts
+    // without a usable ledge. Only after ordinary contact selection and
+    // freight movement have failed to yield an offer, let a small rotating
+    // slice of *connected* tissue feel its immediate cardinal neighbours.
+    pub(super) fn feel_edges(
+        &mut self,
+        world: &World,
+        water: Option<&super::water::Water>,
+        mut exposed: impl FnMut(Cell) -> bool,
+    ) -> Option<Cell> {
+        if self.field.is_none()
+            || !self.nodes[0].connected
+            || self.pending.is_some()
+            || self.offer.is_some()
+            || self.packets.len() >= self.cfg.packet_limit as usize
+            || self.waiting.len() >= MAX_TARGETS
+        {
+            return None;
+        }
+        let ground = Surface::new(world, water, self);
+        let probes = MAX_TARGETS.isqrt().min(self.cfg.search_budget as usize);
+        let band = self.nodes.len().div_ceil(probes);
+        let first = self.turn as usize % band;
+        for i in (first..self.nodes.len()).step_by(band) {
+            let node = &self.nodes[i];
+            if !node.connected {
+                continue;
+            }
+            let [x, y, z] = node.at;
+            for &[dx, dz] in &NEIGHBOURS[..4] {
+                for dy in [0, -1, 1] {
+                    let at = [x + dx, y + dy, z + dz];
+                    let source = [at[0], at[1] - 1, at[2]];
+                    if at == self.root()
+                        || !valid(source)
+                        || self.waiting.contains(&source)
+                        || !ground.supported(at)
+                        || !ground.clear(node.at, at)
+                        || !exposed(source)
+                        || self
+                            .index
+                            .get(&at)
+                            .is_some_and(|&id| self.packets.iter().any(|packet| packet.id == id))
+                    {
+                        continue;
+                    }
+                    let [a, b, c] = source.map(|v| v as u32);
+                    if world.has_pending_edit_at(a, b, c) || world.has_pending_edit_at(a, b + 1, c)
+                    {
+                        continue;
+                    }
+                    self.offer = Some(Pickup {
+                        source,
+                        id: i as Id,
+                        material: world.material(a, b, c),
+                    });
+                    self.nodes[i].source = true;
+                    return Some(source);
+                }
+            }
+        }
+        None
+    }
+
     /// One serial step. Supply a spatially distributed shortlist of at most
     /// 256 exposed solid cells. Material eligibility belongs to the host.
     pub fn grow(&mut self, world: &World, targets: &[Cell]) {

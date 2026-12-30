@@ -547,6 +547,13 @@ impl BlastRange {
                 c.delivered += moved;
             }
         }
+        if c.faces.len() == MAX_FACES {
+            // A live contact need not evict the sole representative of
+            // another region. Only a committed dig reveals new faces.
+            let _ = c.net.feel_edges(&self.world, Some(&self.water), |p| {
+                face(&self.world, seed, p) && !self.matter.debris.claimed(p.map(|v| v as u32))
+            });
+        }
         if let Some(p) = c.net.request() {
             let [x, y, z] = p.map(|v| v as u32);
             let expected = raw(&self.world, p);

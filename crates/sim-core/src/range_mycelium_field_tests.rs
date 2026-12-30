@@ -827,3 +827,99 @@ fn mycelium_fusion_keeps_parallel_prefix_until_a_cut_or_a_cheaper_join() {
     assert_eq!(n.cargo().next().unwrap().2, 420);
     restore(&n);
 }
+
+#[test]
+fn mycelium_feel_edges_restarts_a_full_idle_network_and_replays_the_offer() {
+    let mut n = network();
+    n.cfg.max_nodes = 1;
+    let mut old = Vec::new();
+    for x in 160..176 {
+        for z in 120..136 {
+            old.push([x, 3, z]);
+        }
+    }
+    assert_eq!(old.len(), MAX_TARGETS);
+    let local = [ROOT[0] + 1, 3, ROOT[2]];
+    let w = world(&[old.clone(), vec![local]].concat());
+    n.grow_known(&w, None, &old, &[]);
+    assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+    assert!(n.offer.is_none());
+    let mut replay = restore(&n);
+    for net in [&mut n, &mut replay] {
+        assert_eq!(net.feel_edges(&w, None, |p| p == local), Some(local));
+        assert_eq!(
+            net.feel_edges(&w, None, |_| panic!("already has work")),
+            None
+        );
+        assert!(net.cargo().next().is_none() && net.delivery().is_none());
+        *net = restore(net);
+        assert_eq!(net.request(), Some(local));
+        assert_eq!(net.request(), None);
+        assert!(net.resolve(local, 17, 420));
+        assert_eq!(net.delivery(), Some((17, 420)));
+        assert!(net.accept(420));
+        assert!(!net.accept(420));
+    }
+    assert_eq!(saved(&n), saved(&replay));
+}
+
+struct ContactLedge(bool);
+impl Generator for ContactLedge {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        if z == 128 && x == 129 && y == 4 {
+            17
+        } else if y <= 3 || self.0 && (x, y, z) == (128, 5, 128) {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+#[test]
+fn mycelium_feel_edges_rejects_overhang_water_pending_edit_and_distant_faces() {
+    let mut n = network();
+    let high = [129, 4, 128];
+    let ledge = |roof| World::new(256, 32, 256, 256, Box::new(ContactLedge(roof)));
+    let roof = ledge(true);
+    let open = ledge(false);
+    let before = saved(&n);
+    assert_eq!(n.feel_edges(&roof, None, |p| p == high), None);
+    let mut water = Water::new();
+    assert!(water.edit_volume([129, 5, 128], true));
+    assert_eq!(n.feel_edges(&open, Some(&water), |p| p == high), None);
+    assert_eq!(n.feel_edges(&open, None, |p| p == [130, 3, 128]), None);
+    let mut pending = ledge(false);
+    pending.queue_edit(Edit::dig_if(129, 4, 128, 17));
+    assert_eq!(n.feel_edges(&pending, None, |p| p == high), None);
+    assert_eq!(saved(&n), before);
+    assert_eq!(n.feel_edges(&open, None, |p| p == high), Some(high));
+    assert_eq!(n.request(), Some(high));
+    assert!(n.resolve(high, 0, 0));
+    assert_eq!(n.delivery(), None);
+    assert!(n.cut(ROOT));
+    assert_eq!(n.feel_edges(&open, None, |p| p == high), None);
+}
+
+#[test]
+fn mycelium_feel_edges_avoids_freight_and_detached_tissue() {
+    let busy = [129, 3, 128];
+    let distant = [131, 3, 128];
+    let w = world(&[busy, distant]);
+    let mut n = network();
+    let ground = Surface::new(&w, None, &n);
+    n.append(ground, [129, 4, 128], 1);
+    n.append(ground, [130, 4, 128], 2);
+    n.packets.push_back(Packet {
+        id: 1,
+        material: 17,
+        amount: 420,
+    });
+    assert_eq!(n.feel_edges(&w, None, |p| p == busy), None);
+    assert!(n.cut([129, 4, 128]));
+    assert_eq!(n.take_stranded().unwrap().2, 420);
+    assert!(n.nodes[2].live && !n.nodes[2].connected);
+    assert_eq!(n.feel_edges(&w, None, |p| p == distant), None);
+    assert!(n.delivery().is_none());
+    restore(&n);
+}
