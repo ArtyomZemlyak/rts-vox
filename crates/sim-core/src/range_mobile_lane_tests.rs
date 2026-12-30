@@ -121,12 +121,25 @@ fn mobile_lane_checks_two_full_steps_only_and_a_real_first_obstruction() {
         assert!(fire_lane::obstructed(&r, &[make(1)], 0));
         assert!(fire_lane::obstructed(&r, &[make(20)], 0));
         assert!(!fire_lane::obstructed(&r, &[make(21)], 0));
+        // Third-step obstruction outside the mobile guard is still
+        // predictable with all poses frozen at launch.
+        assert_eq!(fire_lane::forecast(&r, &make(21), 0), Forecast::Hit {
+            step: 3,
+            receiver: ContactReceiver::Body { id: 1, allied },
+            alive: Some(true),
+        });
         let mut short = make(20);
         short.distance = Fx::ONE;
         assert!(!fire_lane::obstructed(&r, &[short], 0));
+        assert_eq!(fire_lane::forecast(&r, &short, 0), Forecast::Expired);
         // A wreck in the path is cover, not a living ally.
         r.units[1].status.alive = false;
         assert!(!fire_lane::obstructed(&r, &[make(1)], 0));
+        assert_eq!(fire_lane::forecast(&r, &make(1), 0), Forecast::Hit {
+            step: 1,
+            receiver: ContactReceiver::Body { id: 1, allied },
+            alive: Some(false),
+        });
     }
 }
 

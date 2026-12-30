@@ -7119,6 +7119,7 @@ fn shot_audit_records_real_contacts_and_never_enters_checkpoints() {
         assert!(live.battle_order(0, Order::Attack(1), None));
         let mut baseline = restore_checked(&live, "before shot audit", kind);
         live.battle.trace_shots(true);
+        let mut launched = Vec::new();
         let mut fired = false;
         let mut hit = None;
         for _ in 0..350 {
@@ -7130,11 +7131,15 @@ fn shot_audit_records_real_contacts_and_never_enters_checkpoints() {
             assert!(baseline.battle.shot_events().is_empty());
             for event in live.battle.shot_events() {
                 match *event {
-                    ShotAudit::Launch { owner: 0, weapon, target: Some(1), count: 1, .. } => {
+                    ShotAudit::Launch { owner: 0, weapon, target: Some(1), count: 1, first_ticket, .. } => {
+                        launched.push(first_ticket);
                         assert_eq!(weapon, expected);
                         fired = true;
                     }
-                    ShotAudit::Contact { owner: 0, weapon, fired_allied, receiver, .. } => {
+                    ShotAudit::Contact { owner: 0, weapon, fired_allied, receiver, link, .. } => {
+                        let link = link.expect("tracked launch");
+                        assert!(launched.contains(&link.ticket));
+                        assert_eq!(link.before, Some((false, true)));
                         assert!(fired && fired_allied);
                         assert_eq!(weapon, expected);
                         hit = Some(receiver);
