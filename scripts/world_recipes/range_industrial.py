@@ -294,31 +294,81 @@ def deciduous(seed, weeping):
                      uvs=((u0,v0),(u1,v0),(u1,v1),(u0,v1)), colors=(lo,lo,hi,hi))
         return points[n//2]
 
+    # Published local envelope. A long shoot may thin a cluster on the
+    # exposed side, but may not move the branch tip or expand the bounds.
+    bounds = (((-.77361947, .72985864), (.24207404, 1.11673760), (-.65505129, .62885064))
+              if weeping else
+              ((-.70169055, .81100661), (.26416358, 1.10001457), (-.78704453, .77446246)))
+
     def corymb(center, span, nod):
-        for j in range(19):
-            a = tau*(j*.38197 + rng.random()*.12)
+        """Five arched sprays and nine terminal shoots cost 38 triangles.
+
+        All five midribs meet the solid fork. The younger stems branch
+        from the raised vertices, sharing their parent's arch and aspect.
+        """
+        # Retain the existing stream position for later woody branches.
+        # Each original crown consumed 19 cards of seven scalars each.
+        samples = [tuple(rng.random() for _ in range(7)) for _ in range(19)]
+        cluster = len(leaves)
+        elbows = []
+        for j, (spin, pitch, travel, size, bank, spread, tone) in enumerate(samples[:14]):
+            primary = j < 5
+            if primary:
+                start = center
+                a = tau * (j * .38197 + spin * .12) + samples[14 + j][0] * .24
+                tilt = -.27 + 1.22 * pitch - nod * .63
+                length = span * (1.02 + .42 * size)
+            else:
+                start, heading = elbows[(j - 5) % 5]
+                a = heading + (1 if j < 10 else -1) * (.48 + .98 * spin)
+                # The outermost birch shoots hang below their supporting
+                # fork. An ash keeps a mix of lateral and ascending tips.
+                tilt = -.94 + 1.48 * pitch - nod * 1.46
+                length = span * (.67 + .40 * size)
             dx, dz = cos(a), sin(a)
-            tilt = rng.uniform(-.63,1.13) - nod
             spray = (cos(tilt)*dx, sin(tilt), cos(tilt)*dz)
-            start = offset(center, spray, span*rng.uniform(-.035,.25))
-            end = offset(start, spray, span*rng.uniform(.72,1.18))
-            roll = rng.uniform(-1.3,1.3)
-            across = (cos(roll)*dz-sin(roll)*sin(tilt)*dx,
-                      sin(roll)*cos(tilt), -cos(roll)*dx-sin(roll)*sin(tilt)*dz)
-            width = span*rng.uniform(.52,.92)
-            # A local round canopy normal, biased up for two-sided blades.
-            tint = rng.uniform(.9,1.14) * (.8 + .23*center[1])
+            end = offset(start, spray, length)
+            roll = (bank - .5) * 2.36
+            width = span * (.66 + .46 * spread) * (1.06 if primary else .91)
+
+            def edge(p, angle, radius):
+                across = (cos(angle)*dz - sin(angle)*sin(tilt)*dx,
+                          sin(angle)*cos(tilt), -cos(angle)*dx - sin(angle)*sin(tilt)*dz)
+                return offset(p, across, radius)
+
+            turn = (travel - .5) * .93
+            corners = (edge(start, roll, -.81 * width), edge(start, roll, .81 * width),
+                       edge(end, roll + turn, width), edge(end, roll + turn, -width))
+            uv = ((0,1), (1,1), (1,0), (0,0))
+            tint = (.90 + .24 * tone) * (.8 + .23 * center[1])
             col = shade(0xC4C9C4 if weeping else 0x9ABAC5, tint)
-            root = shade(col,.67)
-            quad(leaves, offset(start,across,-width), offset(start,across,width),
-                 offset(end,across,width), offset(end,across,-width), col,
-                 uvs=((0,1),(1,1),(1,0),(0,0)), colors=(root,root,col,col))
-            for idx in range(len(leaves)-6,len(leaves)):
-                v = leaves[idx]
-                n = normalized((.62*(v[0]-center[0]) + .26*v[0],
-                                .15 + (v[1]-center[1])*.81,
-                                .62*(v[2]-center[2]) + .26*v[2]))
-                leaves[idx] = v[:3] + n + v[6:]
+            root = shade(col, .64 if primary else .79)
+            colors = (root, root, col, col)
+            if primary:
+                mid = along(start, end, .53)
+                elbow = offset(mid, (0, 1, 0), span * (.11 + .13 * travel + .11 * nod))
+                elbows.append((elbow, a))
+                for i in range(4):
+                    k = (i + 1) % 4
+                    triangle(leaves, corners[i], corners[k], elbow, col,
+                             uvs=(uv[i], uv[k], (.5, .47)),
+                             colors=(colors[i], colors[k], shade(col, .94)))
+            else:
+                quad(leaves, *corners, col, uvs=uv, colors=colors)
+        # The same affine contraction applies to all branches in the
+        # cluster. Thus every child midline stays on its parent's elbow.
+        scale = []
+        for axis, (low, high) in enumerate(bounds):
+            anchor = center[axis]
+            extent = [v[axis] - anchor for v in leaves[cluster:]]
+            scale.append(min(1., (low-anchor)/min(extent), (high-anchor)/max(extent)))
+        for idx in range(cluster, len(leaves)):
+            v = leaves[idx]
+            x, y, z = (p + (q - p) * s for p, q, s in zip(center, v, scale))
+            n = normalized((.62*(x-center[0]) + .26*x,
+                            .15 + (y-center[1])*.81,
+                            .62*(z-center[2]) + .26*z))
+            leaves[idx] = (x, y, z) + n + v[6:]
 
     foot, fork = (0, -.075, 0), (.018,.276,-.027)
     middle, top = (-.03,.524,.048), (.06,.851,-.005)
@@ -369,6 +419,15 @@ def deciduous(seed, weeping):
     return bark, leaves
 
 
+def tree_modules():
+    """Yield tree-only records for cheap validation of the published pack."""
+    yield from conifers.modules()
+    for name, seed, weeping in (("range_ash", 594, False), ("range_birch", 714, True)):
+        bark, leaves = deciduous(seed, weeping)
+        yield name + "_bark", .88, 0, 5, 0, bark
+        yield name, .82, 0, 6, 1, leaves
+
+
 def build():
     # Key, perceptual roughness, metallic factor, SurfaceKind, flags, vertices.
     parts = [
@@ -388,11 +447,7 @@ def build():
     for i in range(4):
         key = "masonry_windows" + (f"_{i}" if i else "")
         parts.append((key, .3, .25, 8, 2, glazing(i)))
-    parts.extend(conifers.modules())
-    for name, seed, weeping in (("range_ash", 594, False), ("range_birch", 714, True)):
-        bark, leaves = deciduous(seed, weeping)
-        parts.append((name + "_bark", .88, 0, 5, 0, bark))
-        parts.append((name, .82, 0, 6, 1, leaves))
+    parts.extend(tree_modules())
     data = bytearray(b"WKM3")
     for name, rough, metal, surface, flags, verts in parts:
         data.extend(struct.pack("<H", len(name)) + name.encode("ascii"))

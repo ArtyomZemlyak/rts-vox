@@ -97,7 +97,7 @@ def _joint(y, reach, drop, angle, t):
     )
 
 
-def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=False):
+def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=False, smooth=True):
     """Transfer the normal of this tuft, retaining the fold across its spine."""
     dx, dz = side
     a = len(out)
@@ -115,8 +115,18 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
             uvs=[nature._uv(cell, u, t) for u, t in corners],
             colors=[shade(color, shade_root + t * (1.09 - shade_root), t) for u, t in corners],
         )
+    # Share the inclination at a node across both triangles of a
+    # twisted quad. Otherwise the diagonal shows up as a shading seam
+    # and doubles its vertices in the runtime's indexed mesh.
+    inclination = {}
+    if smooth:
+        for vtx in out[a:]:
+            inclination.setdefault(vtx[6:8], []).append(abs(vtx[4]))
     for i in range(a, len(out)):
         x, y, z, nx, ny, nz, u, v, tint = out[i]
+        if smooth:
+            slopes = inclination[(u, v)]
+            ny = sum(slopes) / len(slopes)
         # Smooth normals about a bough, not one sphere around the entire
         # tree. The two sides of a card must both look like lit needles.
         edge = 2 * ((u - 0.5 * (cell % 2) - 0.008) / 0.484) - 1
@@ -134,13 +144,16 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
         out[i] = x, y, z, nx * r, ny * r, nz * r, u, v, tint
 
 
-def _shoot_point(base, axes, length, bank, droop, rise, width, edge, f):
+def _shoot_point(base, axes, length, bank, droop, rise, width, twist, edge, f):
+    """A tapering shoulder turns into a spray. The wood follows the midrib."""
     x, h, z = base
     ax, az = axes
-    a = width * length * edge
-    b = 0.14 * f + bank
-    w = a * cos(b)
-    r = length * f * (1.0 - 0.18 * droop)
+    # Keep the root tangent on its parent. At the distal joint turn
+    # and bank together, including on shoots with just one quad.
+    a = width * length * edge * (0.86 + 0.23 * f + 0.21 * sin(pi * f))
+    b = bank + twist * f
+    w = a * cos(b) + length * twist * 0.32 * f * f
+    r = length * f * (1.0 - 0.18 * droop) - a * twist * 0.24 * f
     return (
         x + ax * r - az * w,
         h + a * sin(b) + length * (f * rise - droop * f**1.8),
@@ -161,11 +174,19 @@ def _shoots(recipe, arm, lod):
         turn = angle + side * rng.uniform(0.51, 1.37)
         axes = cos(turn), sin(turn)
         length = reach * recipe.reach * rng.uniform(0.80, 1.26) * (1.16 - 0.46 * t)
-        bank = side * rng.uniform(0.43, 0.95)
-        droop = recipe.hang * (1.15 - y) + rng.uniform(-0.11, 0.13)
-        rise = 0.11 * y + rng.uniform(0.03, 0.14)
+        # Inner forks carry hanging secondary growth. The short outer
+        # fans turn up towards the light. Keep the first fork heading in both
+        # detailed levels, with no new random draws in the branch stream.
+        bank = side * rng.uniform(0.26, 0.87)
+        weight = (1. - y) * (1. - 0.54 * t)
+        curl = sin(key * 1.91 + j * 2.41)
+        twist = side * (0.09 + 0.36 * curl)
+        droop = recipe.hang * (0.20 + weight * (1.30 + 0.64 * curl))
+        droop += rng.uniform(-0.14, 0.19) + 0.11 * curl
+        rise = 0.15 * y + rng.uniform(0.04, 0.19) + 0.19 * (t - 0.50)
         tip = partial(
-            _shoot_point, base, axes, length, bank, droop, rise, 0.48 if lod == 0 else 0.7
+            _shoot_point, base, axes, length, bank, droop, rise,
+            0.48 if lod == 0 else 0.7, twist,
         )
         uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
         color = shade(tint, rng.uniform(0.86, 1.12))
@@ -181,19 +202,24 @@ def _bough(out, lod, recipe, arm):
     folded = lod == 0 and cell != 3
     # Short, asymmetric fringes on the sheltered side of the rib. Preserve
     # the attachment itself and leave bare deadwood and far cards alone.
-    fringe = (.08 + .22*recipe.hang) * (.92 + .16*sin(key))
+    fringe = (0.12 + 0.37 * recipe.hang) * (0.93 + 0.27 * sin(key))
 
     def main(edge, t):
         x, h, z = _joint(y, reach, drop, angle, t)
         w = (0.365 + 0.19 * sin(pi * t)) * (1, 1.13, 1.26)[lod] * edge * reach
         if folded:
-            w *= (.89 + .075*sin(2*angle + t*4 + edge) - .09*t)
-            h -= abs(w) * fringe * (.36 + .64*sin(pi*t)) * (1 + .24*edge*cos(angle))
+            w *= (0.86 + 0.11 * sin(2 * angle + t * 4 + edge) - 0.08 * t)
+            h -= abs(w) * fringe * (0.36 + 0.64 * sin(pi * t)) * (1 + 0.35 * edge * cos(angle))
+            # One side trails the other. Keep the two woody joints
+            # (edge zero) and the stem fixed, even on a bent tree.
+            sweep = w * (0.28 * sin(key + 2.6 * t)) * t
+            x += d * sweep
+            z += k * sweep
         return (x - k * w, h + w * roll * (0.4 + 0.6 * t), z + d * w)
 
     spans = ((0.0, 0.31, 0.70, 1.0), (0.0, 0.47, 1.0), (0.0, 1.0))[lod]
     _spray(out, main, spans, cell, tint, (d, k), lift=recipe.normal_lift, shade_root=0.63,
-           folded=folded)
+           folded=folded, smooth=lod != 2)
     for tip, axes, uv, color, cuts in _shoots(recipe, arm, lod):
         _spray(out, tip, cuts, uv, color, axes, lift=recipe.normal_lift - 0.16, shade_root=0.66)
 
