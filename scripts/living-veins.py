@@ -56,8 +56,15 @@ def selected_grid(scene, form):
     """Existing authored bodies retain their physical profile on a normal re-bake."""
     if form is None:
         begin, end = body_span(scene)
-        if scene[begin:end] == holdfast(buttressed=True).hex():
-            form = "buttressed"
+        payload = scene[begin:end].lower()
+        if not payload or payload == "00" * (NX * NY * NZ):
+            return holdfast()  # First bake into a marked, empty Studio slot.
+        if payload == holdfast().hex():
+            return holdfast()
+        if payload != holdfast(buttressed=True).hex():
+            raise ValueError("Нестандартное тело Polypore в слоте 0. Файл не изменён. "
+                             "Для замены явно укажите --bake --form standard или --bake --form buttressed.")
+        form = "buttressed"
     return holdfast(buttressed=form == "buttressed")
 
 
@@ -65,8 +72,10 @@ def checked_body(scene, grid, bake=False):
     """Replace only body 0's hex payload. Keep the material mode and every other byte."""
     begin, end = body_span(scene)
     encoded = grid.hex()
-    if not bake and encoded != scene[begin:end]:
-        raise ValueError("Studio body differs; inspect or re-bake")
+    if not bake:
+        if encoded != scene[begin:end].lower():
+            raise ValueError("Studio body differs; inspect or re-bake")
+        return scene
     return scene[:begin] + encoded + scene[end:]
 
 
@@ -112,9 +121,12 @@ def main():
     if not __debug__:
         parser.error("run without -O so all recipe checks are enabled")
     scene = args.scene.read_bytes().decode("utf-8")
-    grid = selected_grid(scene, args.form)
-    audit_body(grid)
-    scene = checked_body(scene, grid, args.bake)
+    try:
+        grid = selected_grid(scene, args.form)
+        audit_body(grid)
+        scene = checked_body(scene, grid, args.bake)
+    except ValueError as error:
+        parser.error(str(error))
     if args.body_only:
         print("Body only. Field, stock and reach checks skipped.")
     else:

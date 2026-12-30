@@ -61,10 +61,10 @@ def holdfast(*, buttressed=False):
             for x in range(28, 35):
                 put(x, y, z, CORE)
     # Stagger the shoulders up the stipe. Every extra layer is actual tissue
-    # in front of the same core. Keep the existing contact ring at y=0,
-    # the shelf silhouettes and the 200 mm foundation contacts unchanged.
+    # in front of the same core. range_foundation::foot uses all three
+    # lowest local layers to choose and bind piles before rotating the body.
     if buttressed:
-        for y in range(1, 24):
+        for y in range(3, 24):
             t = y / 41
             cx, cz = 28 + 4 * sin(5 * t), 25 - 4 * t * t
             for x in range(NX):

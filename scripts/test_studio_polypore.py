@@ -61,12 +61,17 @@ class Polypore(unittest.TestCase):
         before = LIVING["holdfast"]()
         self.assertTrue(after == LIVING["holdfast"](buttressed=True))
         nx, ny = LIVING["NX"], LIVING["NY"]
+        # In range_foundation::foot two upper rows also rank candidate
+        # pile columns. Matching just the bottom silhouette is insufficient.
+        for z in range(LIVING["NZ"]):
+            start = z * ny * nx
+            self.assertEqual(before[start:start + 3*nx], after[start:start + 3*nx], z)
         added = []
         for i, (a, b) in enumerate(zip(before, after, strict=True)):
             if a != b:
                 self.assertEqual(a, 0)
                 self.assertEqual(b & 15, 1)
-                self.assertIn(i // nx % ny, range(1, 24))
+                self.assertIn(i // nx % ny, range(3, 24))
                 added.append(i)
         self.assertGreater(len(added), 3000)
         self.assertLess(len(added), 11000)
@@ -95,6 +100,30 @@ class Polypore(unittest.TestCase):
         self.assertEqual(STUDIO["body_ron"](asset, "Base", HERE),
                          "(size:(3,3,3),core_size:1,parts:[\n"
                          "        (min:(0,0,0),max:(3,3,3),role:Core),\n    ])")
+
+    def test_blank_polypore_bakes_but_custom_tissue_requires_a_profile(self):
+        standard = LIVING["holdfast"]()
+        reinforced = LIVING["holdfast"](buttressed=True)
+        select = LIVING["selected_grid"]
+        replace = LIVING["checked_body"]
+        header = "(unit_bodies:{0:(size:(58,54,52),core_size:7,cell_mm:Some(200),"
+        def slot(payload):
+            return header + TAG + ',voxels:Some("' + payload + '"))})'
+        for payload in ("", "00" * len(standard)):
+            blank = slot(payload)
+            self.assertTrue(select(blank, None) == standard)
+            self.assertTrue(replace(blank, standard, bake=True) == slot(standard.hex()))
+        for grid in (standard, reinforced):
+            scene = slot(grid.hex().upper())
+            self.assertTrue(select(scene, None) == grid)
+            self.assertTrue(replace(scene, grid) == scene)
+        custom = bytearray(reinforced)
+        custom[custom.index(0xF1)] = 0x81
+        scene = slot(custom.hex())
+        with self.assertRaisesRegex(ValueError, "--form"):
+            select(scene, None)
+        for form, expected in (("standard", standard), ("buttressed", reinforced)):
+            self.assertTrue(replace(scene, select(scene, form), bake=True) == slot(expected.hex()))
 
     def test_rebake_only_edits_the_selected_hex_and_preserves_crlf(self):
         grid = LIVING["holdfast"]()
