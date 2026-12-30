@@ -1,8 +1,12 @@
 //! Conservative fallback for non-planar damage in a closed Studio owner.
 //! Grid lines include every physical transition. Only an interior lattice
 //! node surrounded by live voxels can contribute a surface. A contour is
-//! triangulated *inside* its one live grid box, never across removed matter.
+//! triangulated inside its live grid box. A pristine bearing can replace
+//! the outermost layer only when its entire slab is live.
 use super::*;
+
+#[path = "bearing.rs"]
+mod bearing;
 
 const Q: usize = 32; // exact integer coordinates in 1/32 of a physical cell
 const MAX_NODES: usize = 20_000;
@@ -585,7 +589,8 @@ impl Shell {
         Some(())
     }
 
-    fn finish(self, cells: &Cells, size: Vec3, before: f64) -> Option<Mesh> {
+    fn finish(self, cells: &Cells, size: Vec3, before: f64, caps: &[Vertex]) -> Option<Mesh> {
+        let sides = self.triangles.len().checked_sub(caps.len() / 3)?;
         let mut smooth = vec![Vec3::ZERO; self.points.len()];
         let mut components = Components::new(self.points.len());
         let mut faces = Vec::with_capacity(self.triangles.len());
@@ -595,8 +600,12 @@ impl Shell {
             let normal = cross.try_normalize()?.as_vec3();
             // Preserve equal face weights after the owner's non-uniform scale.
             let face_dm = (normal / size).normalize();
-            for i in [a, b, c] {
-                smooth[i] += face_dm;
+            // A bearing carries its own per-corner normals. Including
+            // its flat faces in this fan would light the wall like a bevel.
+            if faces.len() < sides {
+                for i in [a, b, c] {
+                    smooth[i] += face_dm;
+                }
             }
             components.join(a, b);
             components.join(a, c);
@@ -617,7 +626,7 @@ impl Shell {
             *sum = mixed.normalize_or_zero();
         }
         let mut vertices = Vec::with_capacity(3 * self.triangles.len());
-        for ((tri, _), (face, _, _)) in self.triangles.into_iter().zip(faces) {
+        for ((tri, _), (face, _, _)) in self.triangles.into_iter().zip(faces).take(sides) {
             let mut axis = 0;
             for a in 1..3 {
                 if face[a].abs() > face[axis].abs() {
@@ -654,6 +663,7 @@ impl Shell {
                 });
             }
         }
+        vertices.extend_from_slice(caps);
         if volume(&vertices)? > before + 1e-5 {
             return None;
         }
@@ -754,7 +764,8 @@ pub(super) fn reconstruct(source: &Mesh, cells: &Cells, cuts: [Vec<usize>; 3]) -
         ray.intersections(&grid, cut, &mut shell)?;
     }
     shell.trace(&grid, cells)?;
-    shell.finish(cells, grid.scale, before)
+    bearing::restore(&shell, &grid, cells, &original, before)
+        .or_else(|| shell.finish(cells, grid.scale, before, &[]))
 }
 
 #[cfg(test)]
@@ -838,6 +849,58 @@ mod tests {
             }
         }
         vertices
+    }
+
+    fn check_plane(source: &Mesh, out: &[Vertex], y: f32) {
+        let original = expand(source).unwrap();
+        let flat = |t: &&[Vertex]| t.iter().all(|v| v.p.y == y);
+        let input: Vec<_> = original.chunks_exact(3).filter(flat).flatten().collect();
+        let copied: Vec<_> = out.chunks_exact(3).filter(flat).flatten().collect();
+        assert!(!input.is_empty());
+        assert_eq!(input.len(), copied.len());
+        for (a, b) in input.into_iter().zip(copied) {
+            assert_eq!(a.p, b.p);
+            assert_eq!(a.uv, b.uv);
+            assert_eq!(a.color, b.color);
+            assert!(a.n.dot(b.n) > 0.99999);
+            assert!(a.tangent.dot(b.tangent) > 1.99999);
+        }
+    }
+
+    #[test]
+    fn fracture_surface_bearings_keep_caps_and_wall_normals_separate() {
+        let source = fixture(0.);
+        for through in [false, true] {
+            let cells = crater([32, 28, 50], through);
+            let out = check(&source, &cells);
+            for y in [0., 1.] {
+                check_plane(&source, &out, y);
+                let sides: Vec<_> = out
+                    .chunks_exact(3)
+                    .filter(|t| t.iter().any(|v| v.p.y != y))
+                    .flatten()
+                    .filter(|v| v.p.y == y)
+                    .collect();
+                assert!(sides.len() > 4);
+                assert!(sides.iter().all(|v| v.n.y.abs() < 0.5));
+            }
+        }
+    }
+
+    #[test]
+    fn fracture_surface_damaged_bearing_never_covers_a_missing_cell() {
+        let source = fixture(0.);
+        for broken in [0, 27] {
+            let cells = Cells::sample([32, 28, 50], |[x, y, z]| {
+                let r2 = (y as i32 - 14).pow(2) + (z as i32 - 25).pow(2);
+                (x as i32 - 3).pow(2) + r2 > 27 && [x, y, z] != [1, broken, 20]
+            })
+            .unwrap();
+            let out = check(&source, &cells);
+            let hole = if broken == 0 { 0. } else { 1. };
+            assert!(out.iter().all(|v| v.p.y != hole));
+            check_plane(&source, &out, 1. - hole);
+        }
     }
 
     fn scan_corner(source: &[Vertex]) -> (Grid, Shell) {
@@ -1153,7 +1216,7 @@ mod tests {
                 .map(|tri| (tri, seed))
                 .to_vec(),
             };
-            let vertices = expand(&shell.finish(&cells, size, 1.).unwrap()).unwrap();
+            let vertices = expand(&shell.finish(&cells, size, 1., &[]).unwrap()).unwrap();
             // Read the actual mesh attributes using the vertex shader transforms.
             let at = |i: usize| {
                 let v = vertices[i];
@@ -1283,6 +1346,9 @@ mod tests {
             let dt = start.elapsed();
             let out = check(source, &cells);
             assert_eq!(expand(&selected).unwrap().len(), out.len());
+            for y in [0., 1.] {
+                check_plane(source, &out, y);
+            }
             eprintln!(
                 "crag_blade_q1 through={through} triangles={} elapsed={dt:?}",
                 out.len() / 3
