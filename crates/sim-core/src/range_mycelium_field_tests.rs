@@ -327,3 +327,75 @@ fn mycelium_saturated_active_trunks_keep_budding_away_from_the_root() {
     assert!(buds.len() >= 2, "renewed trunk origins {buds:?}");
     restore(&n);
 }
+
+// Count only forks whose *second* independent child has room to run.
+// Immediate crosslinks on a one-cell-wide carrier must not pass this test.
+fn distant_splits(n: &Network) -> (usize, usize) {
+    let mut order: Vec<_> = n
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.connected)
+        .map(|(i, _)| i)
+        .collect();
+    let costs = &n.field.as_ref().unwrap().costs;
+    order.sort_unstable_by_key(|&i| (Reverse(costs[i]), key(n.nodes[i].at)));
+    let mut longest = vec![[0u32; 2]; n.nodes.len()];
+    let mut nested = vec![false; n.nodes.len()];
+    let mut result = (0, 0);
+    for i in order {
+        let Some(parent) = n.nodes[i].parent else {
+            continue;
+        };
+        let p = parent as usize;
+        let [first, second] = longest[i];
+        if second >= 20 && distance(n.root(), n.nodes[i].at) >= 1000 {
+            result.0 += 1;
+            if nested[i] {
+                result.1 += 1;
+            }
+            nested[i] = true;
+        }
+        if nested[i] {
+            nested[p] = true;
+        }
+        let [a, b] = longest[p];
+        longest[p] = [a.max(first + 1), b.max(a.min(first + 1))];
+    }
+    result
+}
+
+#[test]
+fn mycelium_long_forked_side_branches_cover_unfed_ground() {
+    let w = World::new(640, 32, 640, 256, Box::new(Floor(Vec::new())));
+    let mut n = Network::foraging(
+        [320, 4, 320],
+        Config {
+            max_nodes: 8192,
+            growth_budget: 48,
+            ..network().config()
+        },
+        300,
+    )
+    .unwrap();
+    let mut peaks = (0, 0);
+    for t in 1..=216 {
+        let old = n.nodes.len();
+        n.grow(&w, &[]);
+        assert!(n.nodes.len() <= old + 48);
+        assert!(n.routes.is_empty() && n.request().is_none());
+        if t == 90 {
+            n = restore(&n);
+        }
+        if t >= 144 && t % 12 == 0 {
+            let (forks, inner) = distant_splits(&n);
+            peaks.0 = peaks.0.max(forks);
+            peaks.1 = peaks.1.max(inner);
+        }
+    }
+    assert!(
+        peaks.0 >= 8 && peaks.1 >= 2,
+        "long second arms and forks beyond them {peaks:?}"
+    );
+    restore(&n);
+}
