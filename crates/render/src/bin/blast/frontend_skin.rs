@@ -16,7 +16,7 @@ pub(super) const ITEMS: [(Action, &str, &str); 11] = [
     (Action::Resume, "ПРОДОЛЖИТЬ", "Вернуться к текущей сессии. Мир ждёт вашего приказа."),
     (Action::Start(Destination::Battle), "СХВАТКА", "Настройте сражение и начните бой с командиром."),
     (Action::Start(Destination::Range), "ПОЛИГОН", "Техника, оружие и готовые боевые испытания. Свободное управление."),
-    (Action::Factions, "БОРЬБА ЗА ЖИЛЫ", "Выберите фракцию и соперника. Добудьте минералы или уничтожьте командный центр противника."),
+    (Action::Factions, "БОРЬБА ЗА ЖИЛЫ", "Выполните квоту руды или уничтожьте цель врага — командира или базу грибницы."),
     (Action::Start(Destination::Expedition), "МИССИЯ «ЯНТАРЬ»", "Прорвите оборону. Защитите краулер на пять минут бурения и верните редкий керн на базу."),
     (Action::Start(Destination::Laboratory), "ЛАБОРАТОРИЯ", "Материалы, физика и разрушения. Собирайте и записывайте свои эксперименты."),
     (Action::Settings, "НАСТРОЙКИ", "Интерфейс, эффекты отображения и параметры стенда симуляции."),
@@ -33,7 +33,7 @@ pub(super) const FACTIONS: [MenuEntry; 5] = [
     (Action::Rivals(Terrans), "ЗЕМЛЯНЕ", "Краулеры добывают руду. Гребни направляют часть сырья на строительство соседних узлов."),
     (Action::Rivals(Cybers), "КИБЕРЫ", "Автономные станции быстрее расширяют сеть. Защищайте энергоснабжение и пути дронов."),
     (Action::Rivals(Aliens), "ПРИШЕЛЬЦЫ", "Фабрикаторы питаются энергией подпространства. Отправьте краулер за редкой рудой."),
-    (Action::Rivals(Mycelium), "ГРИБНИЦА", "Питайте корень и прикрывайте растущие каналы. Захваченная техника сражается на вашей стороне."),
+    (Action::Rivals(Mycelium), "ГРИБНИЦА", "Защитите базу. Квоту пополняет руда, доставленная в корень. Захватывайте вражескую технику."),
     (Action::Back, "НАЗАД", "Вернуться в главное меню."),
 ];
 
@@ -45,11 +45,11 @@ const fn duel(a: Faction, b: Faction) -> MenuEntry {
         Mycelium => "ГРИБНИЦА",
     };
     let location = if matches!(a, Mycelium) {
-        "Живые жилы. Удержите корень. Победите добычей или уничтожьте командира высадки."
+        "Живые жилы. Защитите базу. Доставьте квоту или уничтожьте командира врага."
     } else if matches!(b, Mycelium) {
-        "Живые жилы. Опередите растущую сеть в добыче или уничтожьте плодовое тело."
+        "Живые жилы. Защитите командира. Выполните квоту или уничтожьте базу грибницы."
     } else {
-        "Полигон v2. Два командира. Постройте Гребень и начните добычу с помощью краулеров."
+        "Полигон v2. Защитите командира. Выполните квоту или уничтожьте командира врага."
     };
     (Action::Start(Destination::Trial(Trial::Frontier(a, b))), label, location)
 }
@@ -882,4 +882,33 @@ pub fn sync(
             INK
         };
     }
+}
+
+#[test]
+fn frontier_descriptions_name_each_sides_real_objective_in_all_twelve_matchups() {
+    use modding::range::RangeUnitKind as Kind;
+    let mut count = 0;
+    for player in [Terrans, Cybers, Aliens, Mycelium] {
+        for &(action, _, description) in rivals(player) {
+            let Action::Start(Destination::Trial(Trial::Frontier(own, rival))) = action else {
+                continue;
+            };
+            assert_eq!(own, player);
+            assert_ne!(own, rival);
+            let defend = match own.objective_unit() {
+                Kind::Base => "Защитите базу",
+                Kind::Commander => "Защитите командира",
+                kind => panic!("missing objective description for {kind:?}"),
+            };
+            let attack = match rival.objective_unit() {
+                Kind::Base => "уничтожьте базу грибницы",
+                Kind::Commander => "уничтожьте командира врага",
+                kind => panic!("missing objective description for {kind:?}"),
+            };
+            assert!(description.contains(defend) && description.contains(attack));
+            assert!(description.contains("квоту"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 12);
 }
