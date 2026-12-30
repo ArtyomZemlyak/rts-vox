@@ -71,6 +71,81 @@ fn colony_growth_profile_limits_first_scent_and_survives_a_round_trip() {
     }
 }
 
+// Two recorded tangencies to the same thin lens, moved only in height.
+// Its procedural outline depends on XZ and the seed, not on the height.
+fn tangent_lens(root: Cell, radius: u16, covered: bool) -> BlastRange {
+    use modding::{range::OreLenses, range_colony::Growth};
+    let mut map = scene();
+    map.size[2] = 448;
+    let hf = map.heightfield.as_mut().unwrap();
+    hf.size = [4, 7];
+    hf.heights.resize(28, 16);
+    hf.materials.resize(28, 0);
+    map.ore_lenses = Some(OreLenses::new(39101));
+    map.blocks[0] = RangeBlock {
+        min: [107, 15, 313],
+        max: [135, 16, 363],
+        material: 18,
+    };
+    if covered {
+        map.blocks.push(RangeBlock {
+            min: [107, 16, 313],
+            max: [135, 17, 363],
+            material: 6,
+        });
+    }
+    let local = Growth { smell: radius, range_limit: radius, ..Growth::stock() };
+    map.colony = Some(Seed {
+        root,
+        reach: 120,
+        surveyed: false,
+        growth: Some(local),
+        ..map.colony.unwrap()
+    });
+    let mut r = BlastRange::with_layout(cfg(), map).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    r
+}
+
+#[test]
+fn colony_tangent_probe_finds_live_ore_when_the_inward_ray_misses() {
+    let mut r = tangent_lens([152, 16, 266], 60, false);
+    let map = r.layout.as_ref().unwrap();
+    let b = &map.blocks[0];
+    let c = r.colony.as_ref().unwrap();
+    let s = c.net.sensors()[0];
+    assert!(!s.contains(map.block_top_toward(b, 152, 266)));
+    assert!(s.contains([116, 15, 313]));
+    assert_eq!(raw(&r.world, [116, 15, 313]), 18);
+    assert_eq!(c.faces.len(), 1);
+    let p = c.faces[0];
+    assert!(s.contains(p) && s.contains([p[0], p[1] + 1, p[2]]));
+    assert!(face(&r.world, map.colony.unwrap(), p));
+    r.start_battle().unwrap();
+    let mut loaded = restore(&r);
+    step_pair(&mut r, &mut loaded);
+}
+
+#[test]
+fn colony_tangent_probe_respects_cover_and_the_actual_sphere() {
+    for (root, radius, covered) in [([107, 16, 290], 24, false), ([152, 16, 266], 60, true)] {
+        let r = tangent_lens(root, radius, covered);
+        let c = r.colony.as_ref().unwrap();
+        assert!(c.faces.is_empty());
+        let s = c.net.sensors()[0];
+        let map = r.layout.as_ref().unwrap();
+        let b = &map.blocks[0];
+        assert!(s.contains([root[0].min(134), 15, 313]));
+        for phase in 0..32 {
+            if let Some(p) = edge_probe(b, root, s.radius, phase) {
+                assert!(s.contains(p) && s.contains([p[0], p[1] + 1, p[2]]));
+                assert!(!face(&r.world, map.colony.unwrap(), p));
+            }
+        }
+    }
+}
+
 fn cfg() -> ExplosionConfig {
     ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap()
 }

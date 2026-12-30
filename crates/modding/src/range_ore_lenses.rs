@@ -236,30 +236,48 @@ impl RangeLayout {
     /// Candidate only. Callers must still check sensor reach, live material,
     /// cover and exposure. Probe at most six columns along the inward ray.
     pub fn block_top_toward(&self, b: &RangeBlock, x: i32, z: i32) -> [i32; 3] {
+        self.block_top_within(b, x, z, |_, _| true)
+            .expect("validated lens always covers its centre")
+    }
+
+    /// Clip a convex sensor footprint before evaluating any column. An
+    /// out-of-range midpoint shortens the ray, never proves an ore hit.
+    pub fn block_top_within(
+        &self,
+        b: &RangeBlock,
+        x: i32,
+        z: i32,
+        inside: impl Fn(i32, i32) -> bool,
+    ) -> Option<[i32; 3]> {
         let x = x.clamp(b.min[0], b.max[0] - 1);
         let z = z.clamp(b.min[2], b.max[2] - 1);
         if !self.is_ore_lens(b) {
-            return [x, b.max[1] - 1, z];
+            return inside(x, z).then_some([x, b.max[1] - 1, z]);
         }
         let cx = (b.min[0] + b.max[0]) / 2;
         let cz = (b.min[2] + b.max[2]) / 2;
         let probe = |step| {
             let i = x + (cx - x) * step / 16;
             let j = z + (cz - z) * step / 16;
-            self.block_span(b, i, j)
+            if !inside(i, j) {
+                return (true, None);
+            }
+            let hit = self.block_span(b, i, j)
                 .filter(|&(_, hi, _)| hi >= b.max[1].min(self.ground_level))
-                .map(|(_, hi, _)| [i, hi - 1, j])
+                .map(|(_, hi, _)| [i, hi - 1, j]);
+            (hit.is_some(), hit)
         };
-        if let Some(p) = probe(0) {
-            return p;
+        if let (true, hit) = probe(0) {
+            return hit;
         }
-        let mut hit = probe(16).expect("validated lens always covers its centre");
+        let mut hit = probe(16).1;
         let (mut lo, mut hi) = (0, 16);
         for _ in 0..4 {
             let mid = (lo + hi) / 2;
-            if let Some(p) = probe(mid) {
+            let (inward, sample) = probe(mid);
+            if inward {
                 hi = mid;
-                hit = p;
+                hit = sample.or(hit);
             } else {
                 lo = mid;
             }

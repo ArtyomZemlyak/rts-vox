@@ -139,9 +139,59 @@ fn cell(e: &Edit) -> Cell {
     [e.x as i32, e.y as i32, e.z as i32]
 }
 
+// One shared allowance per pass, independent of the number and volume of
+// intersecting lenses. Test a chord on the near edge, then one farther in.
+// Both the sampled cell and its open top must fit the local sphere.
+const EDGE_PROBES: usize = MAX_FACES.isqrt();
+
+fn edge_probe(
+    b: &modding::range::RangeBlock,
+    at: Cell,
+    radius: u32,
+    phase: usize,
+) -> Option<Cell> {
+    let axis = if phase % 2 == 0 { 0 } else { 2 };
+    let cross = 2 - axis;
+    let mut p = std::array::from_fn(|a| at[a].clamp(b.min[a], b.max[a] - 1));
+    p[1] = if phase / 16 % 2 == 0 {
+        b.max[1] - 1
+    } else {
+        (at[1] - 1).clamp(b.min[1], b.max[1] - 1)
+    };
+    let dy = p[1].abs_diff(at[1]).max((p[1] + 1).abs_diff(at[1]));
+    if dy > radius {
+        return None;
+    }
+    let room = radius * radius - dy * dy;
+    let span = |a: usize, off: u32| {
+        let r = room.checked_sub(off * off)?.isqrt() as i32;
+        let lo = b.min[a].max(at[a] - r);
+        let hi = (b.max[a] - 1).min(at[a] + r);
+        (lo <= hi).then_some((lo, hi))
+    };
+    if phase / 8 % 2 != 0 {
+        let (lo, hi) = span(cross, p[axis].abs_diff(at[axis]))?;
+        p[cross] = lo + (hi - lo) / 2;
+    }
+    let (lo, hi) = span(axis, p[cross].abs_diff(at[cross]))?;
+    p[axis] = match phase / 2 % 4 {
+        0 => lo,
+        1 => hi,
+        2 => lo + (hi - lo) / 4,
+        _ => hi - (hi - lo) / 4,
+    };
+    Some(p)
+}
+
 impl Colony {
     fn consider(&mut self, world: &World, seed: Seed, p: Cell) {
-        if !face(world, seed, p) || self.faces.contains(&p) {
+        if face(world, seed, p) {
+            self.remember(seed, p);
+        }
+    }
+
+    fn remember(&mut self, seed: Seed, p: Cell) {
+        if self.faces.contains(&p) {
             return;
         }
         if self.faces.len() < MAX_FACES {
@@ -196,29 +246,54 @@ impl Colony {
         if self.net.field_reach().is_some() {
             let sensors = self.net.sensors();
             let len = self.hints.len();
+            let mut misses = Vec::new();
             for k in 0..len.min(MAX_FACES) {
                 let i = self.hints[((sim.tick as usize).wrapping_mul(MAX_FACES) + k) % len];
                 let b = &map.blocks[i];
-                // The box only accelerates a range query. Pick one visible
-                // exposed face, never a waypoint or a remote block centre.
-                let candidate = sensors
-                    .iter()
-                    .filter_map(|s| {
-                        // Reject far sensors cheaply before resolving lens depth.
-                        // This test can only exclude the envelope. Authorise
-                        // the actual candidate separately in full 3D.
-                        let nearest = std::array::from_fn(|a| {
-                            s.at[a].clamp(b.min[a], b.max[a] - 1)
-                        });
-                        if !s.contains(nearest) {
-                            return None;
-                        }
-                        let p = map.block_top_toward(b, s.at[0], s.at[2]);
-                        s.contains(p).then_some(p)
-                    })
-                    .next();
-                if let Some(p) = candidate {
-                    self.consider(&sim.world, seed, p);
+                let mut edge = None;
+                let mut slack = 0;
+                let candidate = sensors.iter().find_map(|s| {
+                    let nearest = std::array::from_fn(|a| s.at[a].clamp(b.min[a], b.max[a] - 1));
+                    if !s.contains(nearest) {
+                        return None;
+                    }
+                    let spare = s.radius * s.radius
+                        - (0..3).map(|a| nearest[a].abs_diff(s.at[a]).pow(2)).sum::<u32>();
+                    if edge.is_none() || spare > slack {
+                        slack = spare;
+                        edge = Some(*s);
+                    }
+                    let p = map.block_top_within(b, s.at[0], s.at[2], |x, z| {
+                        s.contains([x, nearest[1], z])
+                    })?;
+                    (s.contains(p) && s.contains([p[0], p[1] + 1, p[2]])).then_some(p)
+                });
+                if let Some(p) = candidate.filter(|&p| face(&sim.world, seed, p)) {
+                    self.remember(seed, p);
+                } else if let Some(s) = edge {
+                    misses.push(Some((b, s)));
+                }
+            }
+            // An inward ray can miss an exposed tangential lobe. Rotate a
+            // bounded sweep across rejected boxes, including depleted ones.
+            if !misses.is_empty() {
+                let n = misses.len();
+                for j in 0..EDGE_PROBES {
+                    let turn = (sim.tick as u64 * EDGE_PROBES as u64 + j as u64) % (n as u64 * 32);
+                    let slot = &mut misses[turn as usize % n];
+                    let Some((b, s)) = *slot else {
+                        continue;
+                    };
+                    let Some(p) = edge_probe(b, s.at, s.radius, turn as usize / n) else {
+                        continue;
+                    };
+                    if s.contains(p)
+                        && s.contains([p[0], p[1] + 1, p[2]])
+                        && face(&sim.world, seed, p)
+                    {
+                        self.remember(seed, p);
+                        *slot = None;
+                    }
                 }
             }
             return;
@@ -262,7 +337,7 @@ impl Colony {
                     }
                     [x, w.column_ceiling(x as u32, z as u32) as i32 - 1, z]
                 };
-                if s.contains(p) {
+                if s.contains(p) && s.contains([p[0], p[1] + 1, p[2]]) {
                     self.consider(w, seed, p);
                 }
             }
