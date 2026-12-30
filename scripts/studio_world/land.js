@@ -120,7 +120,7 @@
   const sat=v=>clamp(v,0,1);
   const smooth=v=>{const t=sat(v);return t*t*(3-2*t);};
   const snap=v=>Math.floor(v*65536+.5)/65536;
-  function ridge(grid,points,field,radius,strength,delta,material,grade) {
+  function ridge(grid,points,field,radius,strength,delta,material,grade,profile) {
     const [tx,tz]=strike(points);
     const {left,top,right,bottom,dist}=field;
     const {cols,cell,half,ceiling,locked,base,materials,ox,oz}=grid;
@@ -148,15 +148,36 @@
         const lip=.28+.17*joint+.085*bed+.055*rib;
         const edge=smooth((q-lip)/(.16-.07*detail));
         const wall=detail*(.055+.185*face)*edge;
-        const core=crest*(1-.91*q)-wall+detail*(.073*bed+.067*rib);
+        let core=crest*(1-.91*q)-wall+detail*(.073*bed+.067*rib);
         const apron=(.96-q)*(.43+.11*joint+.05*bed);
         const fracture=sat(1-Math.abs(joint)*3.5);
         const gully=sat(1-Math.abs(rib)*(4.6-2*sat(q)));
         const fork=sat(1-Math.abs(rib+.42*bed+.18)*5.2);
         const cut=Math.max(gully,.65*fork)*smooth((q+.015)/.29);
         const erosionDepth=detail*erosion*(.26*(fracture*fracture)+.33*cut);
-        const rock=Math.max(core,apron)*(1-erosionDepth);
+        let rock=Math.max(core,apron)*(1-erosionDepth);
         const fan=detail*erosion*.068*cut*sat(1-Math.abs(q-.68)*4.5);
+        if(profile==="alpine") {
+          const phase=1.12*a+.29*plate+.17*joint+.51*cross;
+          const gap=Math.abs(phase-Math.floor(phase+.5));
+          const branch=phase-.87*Math.max(0,q-.23);
+          const forkGap=Math.abs(branch-Math.floor(branch+.5));
+          const distance=Math.min(gap,forkGap+.047);
+          const buttress=sat(1-4.35*distance);
+          const saddle=.69+.32*sat(1-2*gap)+.096*plate;
+          const crestline=saddle-(1.31+.51*face)*q;
+          const spur=.77-1.04*q-1.47*distance+.079*bed;
+          core=Math.max(crestline,spur)-.112*wall;
+          const bowl=smooth((q-.06)/.21)*smooth((.81-q)/.26)*(1-buttress);
+          rock=Math.max(core,apron*.76+.097*buttress);
+          rock*=1-detail*erosion*(.34*bowl+.19*cut+.091*fracture);
+        } else if(profile==="mesa") {
+          const split=q-.17*plate-.073*bed+.12*erosion*cut;
+          const cap=smooth((split-.22)/.105);
+          const bench=smooth((split-.51)/.126);
+          core=.91+.075*plate+.04*joint-.19*q-.34*cap-.31*bench;
+          rock=Math.max(core,apron*.74)*(1-erosionDepth*.52);
+        }
         const relief=sat((rock+fan)*smooth((1-d)/.31));
         const room=ceiling-base[n],detailY=grid.relief.length?offset(grid,x+ox,z+oz):0;
         const rawRise=Math.min(Math.floor(snap(relief)*delta+.5),room,Math.max(0,room-detailY));
@@ -265,11 +286,14 @@
   function stroke(a,cmd,basins) {
     const kind=cmd?.kind,riverbank=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"bank");
     const soft=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"edge");
+    const profile=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"profile");
+    if(profile) requireLand(kind==="ridge"&&["alpine","mesa"].includes(cmd.profile),
+                            "Проверьте профиль хребта.");
     if(soft) requireLand(["raise","lower","flatten","smooth","ridge"].includes(kind)&&cmd.edge==="soft",
                          "Проверьте режим сопряжения рельефа.");
     if(riverbank) requireLand(kind==="river"&&cmd.bank==="natural","Проверьте режим берегов реки.");
     if(kind==="place"||kind==="forest") return;
-    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)||(riverbank&&k==="bank")||(soft&&k==="edge")),
+    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)||(riverbank&&k==="bank")||(soft&&k==="edge")||(profile&&k==="profile")),
                 "Неизвестный инструмент или параметр кисти.");
     const water=kind==="pond"||kind==="river";
     const {cell:c,half,base,cols,rows,ceiling,materials,grass,locked}=a;
@@ -290,7 +314,7 @@
                                   "Нужны хотя бы две разные точки русла.");
     if(soft&&a.grade===undefined) a.grade=setback(a);
     const grade=soft&&a.grade;
-    if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material,grade);
+    if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material,grade,cmd.profile);
     const reach=riverbank?Math.ceil(165*radius/100)+4*c+Math.floor((radius+half)/c)*c:
       water?Math.ceil(12*radius/10)+4*c:radius;
     const field=distance(a,points,reach);

@@ -42,6 +42,7 @@
     const fields = ["kind","points","radius","strength","delta","level","material"];
     if (k === "forest") fields.push("model");
     if (["raise","lower","flatten","smooth","ridge"].includes(k) && c.edge === "soft") fields.push("edge");
+    if (k === "ridge" && ["alpine","mesa"].includes(c.profile)) fields.push("profile");
     if (k === "river" && c.bank === "natural") fields.push("bank");
     return keys(c,fields) && Array.isArray(c.points)
       && numeric(c.points.length,k === "river" ? 2 : 1,POINTS)
@@ -392,7 +393,7 @@
     }
     settings.river.natural=true;
     Object.assign(settings.ridge,{
-      radius:clamp(13*p.cell,160,radiusMax("ridge")),delta:Math.min(140,maxY(p)),strength:65
+      radius:clamp(13*p.cell,160,radiusMax("ridge")),delta:Math.min(140,maxY(p)),strength:65,profile:"alpine"
     });
     let group = model ? "kit" : "terrain", kind=model ? "place" : "raise";
     let scale=1,yaw=0,pan=false,space=false,busy=false;
@@ -776,7 +777,16 @@
         props.append(wipe);
       }
       if (kind==="ridge") {
-        props.append(make("p","","Щёлкните для утёса или проведите линию хребта. Эрозия добавляет ложбины и осыпи."));
+        const menu=make("select"), field=make("label","check");
+        for (const [id,name] of [["alpine","Острые пики"],["mesa","Столовые горы"],["","Скальный гребень"]]) {
+          const option=make("option","",name);
+          option.value=id;
+          menu.append(option);
+        }
+        menu.value=value().profile;
+        menu.onchange=()=>{ value().profile=menu.value; preview(); };
+        field.append(document.createTextNode("Профиль"),menu);
+        props.append(field,make("p","","Щёлкните для утёса или проведите линию хребта. Эрозия добавляет ложбины и осыпи."));
       }
       if (group==="terrain" || group==="paint") props.append(make("p","","Шаг сетки · "+metres(p.cell)+" м"));
     }
@@ -817,7 +827,10 @@
       const {radius,strength,delta,auto,level}=value();
       const c={kind,points,radius,strength,delta,level:adjustable(kind) && auto ? first : level,material};
       if (kind==="forest") c.model=tree;
-      if (kind==="ridge") c.material=6;
+      if (kind==="ridge") {
+        c.material=6;
+        if (value().profile) c.profile=value().profile;
+      }
       if (kind==="river" && value().natural) c.bank="natural";
       if (["raise","lower","flatten","smooth","ridge"].includes(kind)) c.edge="soft";
       return c;

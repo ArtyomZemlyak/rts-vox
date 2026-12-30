@@ -4705,16 +4705,25 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             let winter=smoothstep(-860.,970.,packed);
             let up=.745*n.y+.255*clamp(lit_n.y,0.,1.);
             let seat=up+.055*lee+.116*basin_lip+.024*winter;
-            let foot=seat+.176*(cleft-.5)-.12*crown-.073*rib;
-            let precip=winter+.52*foot+.183*(cleft-.5);
-            let cover=smoothstep(.555,.815,foot)*smoothstep(.877,1.29,precip);
-            let frost=smoothstep(.95,1.108,precip)*smoothstep(.626,.735,foot);
+            // Broad connected firn fields read from the tactical camera.
+            // High sheltered bowls carry snow farther up the headwall.
+            // Keep sheer rock and the windward side of each rib exposed.
+            let ice_cap=smoothstep(170.,2060.,above);
+            let seat_macro=n.y+.055*lee+.246*basin_lip+.024*winter-.09*crown;
+            let bed=mix(seat_macro,seat,.23)+.10*(cleft-.5)-.09*rib;
+            let firn=smoothstep(.335,.65,bed+.107*ice_cap);
+            let snow_load=smoothstep(.706,1.052,winter+.39*bed+.16*basin_lip);
+            let headwall=smoothstep(.18,.415,n.y);
+            let mantle=firn*snow_load*headwall;
+            // A broken ablation edge follows the existing grain. Keep
+            // clean interiors, even on coarse material mip levels.
+            let ice_edge=smoothstep(.27,.72,mantle+.19*(cleft-.5)-.11*rib);
             let freeze=smoothstep(1510.,3010.,altitude+reach*uplift*.42);
-            let snow=mix(cover,frost,.53)*smoothstep(-1570.,-550.,above);
+            let snow=mix(mantle,ice_edge,.66)*smoothstep(-1570.,-550.,above);
             let luma=dot(albedo,vec3(.2126,.7152,.0722));
             let granite=mix(albedo,vec3(.905,.98,1.094)*luma,.77);
-            let crust=mix(vec3(.48,.54,.60),vec3(.83,.861,.893),
-                smoothstep(.21,.98,.69*winter+.14*fold.x+.17*cleft));
+            let crust=mix(vec3(.46,.55,.66),vec3(.86,.894,.93),
+                smoothstep(.21,.98,.64*winter+.16*fold.x+.20*cleft-.39*basin_lip));
             albedo=mix(mix(albedo,granite,freeze),crust,snow);
             lit_n=safe_direction(mix(lit_n,n,snow*.62));
             ao=mix(ao,.98*(1.-.83*shelter),snow*.64);

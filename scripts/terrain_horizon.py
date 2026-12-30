@@ -154,12 +154,12 @@ class Surroundings:
             self.visible.append((i,ux,uz,distance.ravel()[i],new.ravel()[i]))
         return after
 
-    def reflect(self, planes, suns, *, snow_line=None):
+    def reflect(self, planes, suns, *, snow_line=None, alpine=False):
         """One exchange with exterior rock. The locals already contain
         their mutually visible exchanges. No light from behind a nearer
         object and no second albedo on the material receiving this light.
         """
-        outer, belt = exterior_emitters(planes,suns,snow_line=snow_line)
+        outer, belt = exterior_emitters(planes,suns,snow_line=snow_line,alpine=alpine)
         h = self.relief.inside
         senders = [Relief(np.zeros_like(h),outer[...,i],belt[...,i]) for i in range(4)]
         bounce = np.zeros((h.size,3,3), dtype="f")
@@ -331,7 +331,7 @@ def outgoing(normal, visibility, high, suns, *, material=None, wet=None, ice=Non
     return out
 
 
-def ice_share(normal, horizon, above):
+def ice_share(normal, horizon, above, *, alpine=False):
     """Late snow for diffuse transfer. Fine wind streaks belong to the shader."""
     nx, nz = np.moveaxis(normal.astype("f")*(2./255.)-1., 2, 0)
     up = np.sqrt(np.maximum(0.,1.-nx*nx-nz*nz))
@@ -345,11 +345,19 @@ def ice_share(normal, horizon, above):
     # floor of sheltered bowls below the regional snow line. The small
     # exposed discontinuities are evaluated when shading the actual face.
     foot = up+.055*lee+.116*drift+.024*winter
+    if alpine:
+        # Same broad snow lobes as gas_draw. The static diffuse pass
+        # omits surface-map drift and the normal map's fine scour marks.
+        high = smooth((above-170.)/1890.)
+        bed = foot+.13*drift-.09*crest
+        firn = smooth((bed+.107*high-.335)/.315)
+        load = smooth((winter+.39*bed+.16*drift-.706)/.346)
+        return firn*load*smooth((up-.18)/.235)*smooth((above+1570.)/1020.)
     base = smooth((foot-.539)/.329)
     return base*smooth((winter+.52*foot-.845)/.472)*smooth((above+1570.)/1020.)
 
 
-def exterior_emitters(planes, suns, *, snow_line=None):
+def exterior_emitters(planes, suns, *, snow_line=None, alpine=False):
     if snow_line is not None and not np.isfinite(snow_line):
         raise ValueError("Provide a finite snow line in decimetres")
     base_y = float(np.median(planes[0,...,2].astype("f")+256.*planes[0,...,3].astype("f")))
@@ -357,12 +365,12 @@ def exterior_emitters(planes, suns, *, snow_line=None):
         height = planes[grid,...,0].astype("f")+256.*planes[grid,...,1].astype("f")
         normal, light = planes[grid,...,2:], planes[horizon]
         high = smooth((height-base_y-710.)/1200.)
-        ice = None if snow_line is None else ice_share(normal,light,height-snow_line)
+        ice = None if snow_line is None else ice_share(normal,light,height-snow_line,alpine=alpine)
         return outgoing(normal,light[...,:3].astype("f")/255.,high,suns,ice=ice)
     return emitter(11,14), emitter(13,15)
 
 
-def bake_return(planes, pitch, suns, material, wet, *, snow_line=None, ridge=None):
+def bake_return(planes, pitch, suns, material, wet, *, snow_line=None, ridge=None, alpine=False):
     """Cosine-weighted light from static rock and earth, one diffuse bounce.
 
     Use the same coordinate transforms, interpolation and outgoing areas
@@ -376,7 +384,7 @@ def bake_return(planes, pitch, suns, material, wet, *, snow_line=None, ridge=Non
     sky = planes[8,...,3:4]
     incident = np.concatenate((planes[3,...,:2],sky),axis=-1).astype("f")/255.
     centre = outgoing(planes[0,...,:2], incident, None, suns, material=material, wet=wet)
-    outer, belt = exterior_emitters(planes,suns,snow_line=snow_line)
+    outer, belt = exterior_emitters(planes,suns,snow_line=snow_line,alpine=alpine)
     charts = [Relief(centre[...,k],outer[...,k],belt[...,k]) for k in range(4)]
 
     def senders(x,z):

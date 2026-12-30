@@ -78,14 +78,14 @@ def apply_masks(layers, masks):
 
 
 def select_recipe(scene, terrain, mode, local_sampler, *, lighting=None):
-    if mode == "landscape":
+    if mode in ("landscape", "alpine"):
         if __package__:
             from .world_recipes import landscape
         else:
             from world_recipes import landscape
-        return landscape.recipe(lighting=lighting)
+        return landscape.recipe(lighting=lighting, alpine=mode=="alpine")
     if lighting is not None:
-        raise ValueError("Explicit lighting requires --recipe landscape")
+        raise ValueError("Explicit lighting requires --recipe landscape or alpine")
     if mode == "auto":
         mode = "proving-ground" if scene == ws.ROOT / "data/range-proving-ground-v2.ron" else "generic"
         if mode == "generic" and scene.is_file():
@@ -230,8 +230,8 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sampler", type=Path)
-    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground", "seed", "landscape"), default="auto")
-    parser.add_argument("--lighting", choices=("range", "stock"), help="Sun pair for --recipe landscape")
+    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground", "seed", "landscape", "alpine"), default="auto")
+    parser.add_argument("--lighting", choices=("range", "stock"), help="Sun pair for landscape or alpine")
     parser.add_argument("--paint", type=Path)
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--verify", action="store_true")

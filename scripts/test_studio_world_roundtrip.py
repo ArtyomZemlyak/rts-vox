@@ -97,6 +97,16 @@ class Roundtrip(unittest.TestCase):
         cli.write(replacement, cli.encoded(cli.maps.wrap(project, [])))
         self.assertEqual(cli.identify(replacement, project), [])
 
+    def test_alpine_exterior_reopens_independently_of_brush_history(self):
+        surface = self.folder / "surface"
+        surface.mkdir()
+        cli.write(surface / "build.json", cli.encoded(dict(inputs=dict(recipe="alpine_fields"))))
+        self.publish()
+        _, layers = cli.source(self.scene,None)
+        self.assertEqual(layers[0]["mountains"], "alpine")
+        self.assertEqual(layers[0]["commands"], self.plan["commands"])
+        self.assertEqual(layers[0]["source"], self.plan["source"])
+
     def test_optional_spawn_reopens_without_changing_source_or_history(self):
         self.publish()
         self.assertNotIn("--drive", cli.args_for(self.folder))

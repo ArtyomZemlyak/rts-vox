@@ -10,10 +10,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
+    from . import range_orogeny as orogeny
     from .world_recipes import soil
     from . import terrain_runoff as drainage, range_floodplain as flood, range_buttresses as buttresses
     from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 else:
+    import range_orogeny as orogeny
     from world_recipes import soil
     import terrain_runoff as drainage, range_floodplain as flood, range_buttresses as buttresses
     import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
@@ -227,8 +229,10 @@ def hinterland(ground,x=None,z=None, *, mountain=None, section=None):
     return pg.GROUND+np.maximum(0.,relief)
 
 
-def weathered_backdrop(ground):
+def weathered_backdrop(ground, *, mountains="alpine"):
     """Address one continuous displacement from both survey resolutions."""
+    if mountains not in ("alpine","legacy"):
+        raise ValueError("Unknown mountain profile")
     divide = alpine.divide()
     section = highlands.face_depth()
     base = hinterland(ground, mountain=divide, section=section)
@@ -238,6 +242,8 @@ def weathered_backdrop(ground):
     # Limit formation of isolated pinnacles on already eroded spurs.
     former = np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.)
     sculpt += buttresses.weather(base+sculpt, pg.CELL*5, pg.SIDE, pg.GROUND)
+    if mountains == "alpine":
+        sculpt += orogeny.uplift(base+sculpt, pg.CELL*5, pg.SIDE, pg.GROUND)
     sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
     proposed = np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.)
     sculpt += buttresses.outlet_allowance(former, proposed, pg.CELL*5, pg.SIDE)
@@ -307,7 +313,8 @@ def road_cut(height, verge, wet, embankment):
     return soil.road_cut(height, verge, wet, embankment, pitch=pg.CELL, datum=pg.GROUND)
 
 
-def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None):
+def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None, mountains="legacy"):
+    # Existing world_seed callers retain their registered exterior.
     height = terrain.height
     if drainage_masks is None:
         _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
@@ -348,7 +355,7 @@ def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None):
     # Feather between basins on land so overspill has no hard optical seam.
     mineral = (1.-ease(3875.,4460.,x))*ease(3690.,3990.,z)*(1.-ease(4680.,5120.,z))
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
-    outer, detail = weathered_backdrop(height)
+    outer, detail = weathered_backdrop(height, mountains=mountains)
     litter = forest_floor(x,z,verge,scene=scene)
     shore = np.maximum(shore, base["shore"])
     zone = grassland(height, verge, shore, wash, litter, service, terrain.water > 0)
@@ -368,6 +375,7 @@ def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None):
 
     return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
                 surroundings=True, detailed_ridge=True, snow_line=pg.GROUND+3310.,
+                alpine_snow=mountains == "alpine",
                 finish_grassland=finish, floodplain=cover, scree_transport=True,
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
@@ -376,23 +384,30 @@ def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None):
                 oxidation=.31+.69*(1-ease(3950,4580,x)))
 
 
-def recipe():
+def alpine_fields(terrain, x, z, verge):
+    return art_fields(terrain, x, z, verge, mountains="alpine")
+
+
+def recipe(mountains="alpine"):
+    if mountains not in ("legacy", "alpine"):
+        raise ValueError("Unknown mountain profile")
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
-    return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
+    selected = alpine_fields if mountains == "alpine" else art_fields
+    return dict(suns=((.448, -1.18), (.245, -.75)), recipe=selected, apron=APRON,
                 inputs=(Path(__file__), Path(soil.__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
                         Path(pg.foreland.__file__), Path(pg.headland.__file__), Path(yard.__file__), Path(rock.__file__), Path(drainage.__file__),
                         Path(world.terrain_crags.__file__), Path(world.terrain_belt.__file__),
                         Path(world.terrain_scree.__file__),
                         Path(fan.__file__), fan.SOURCE,
-                        Path(alpine.__file__), Path(buttresses.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
+                        Path(alpine.__file__), Path(orogeny.__file__), Path(buttresses.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
                         alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, highlands.BENCHES, pg.HIGHLANDS,
                         Path(flood.__file__), flood.SOURCE,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 
-def bake(verify=False, report=None, exe=None):
-    return world.build(pg.MAP, DEST, exe=exe, verify=verify, report=report, **recipe())
+def bake(verify=False, report=None, exe=None, *, mountains="alpine", out=DEST):
+    return world.build(pg.MAP, out, exe=exe, verify=verify, report=report, **recipe(mountains))
 
 
 if __name__ == "__main__":
@@ -400,6 +415,8 @@ if __name__ == "__main__":
     parser.add_argument("--erode", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--sampler", type=Path)
+    parser.add_argument("--mountains", choices=("legacy","alpine"), default="alpine")
+    parser.add_argument("--out", type=Path, default=DEST, help="ground survey destination")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if args.erode:
@@ -411,4 +428,4 @@ if __name__ == "__main__":
             pg.EROSION.write_bytes(data)
         print(pg.EROSION.name, len(data))
     else:
-        bake(args.verify, args.report, args.sampler)
+        bake(args.verify, args.report, args.sampler, mountains=args.mountains, out=args.out)

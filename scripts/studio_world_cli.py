@@ -172,6 +172,11 @@ def source(scene, checker, owners=None, *, base=None):
                              "Studio catalogue or source format differs. Reopen with the original "
                              "Studio version and model library.")
         project["commands"] = maps.validate(history, project)
+        # The verified surface records which skyline was requested.
+        # Keep it when reopening, independent of the physical brush history.
+        inputs = world_build.previous(folder / "surface").get("inputs")
+        if isinstance(inputs, dict) and inputs.get("recipe") == "alpine_fields":
+            project["mountains"] = "alpine"
         if (folder / "source/spawn.json").is_file():
             if type(data.get("canSpawn")) is not bool:
                 raise ValueError("This map has a player tank. Rebuild asset-studio-check with "
@@ -530,7 +535,8 @@ def build(raw, layers, plan, out, checker, sampler):
         # Only the checked game survey and binding records travel with the map.
         # Builder diagnostics reference the temporary source tree.
         work = stage / "work"
-        world_build.compile_map(scene, work, exe=sampler, paint=paint, mode="landscape")
+        world_build.compile_map(scene, work, exe=sampler, paint=paint,
+                                mode=project.get("mountains", "landscape"))
         surveys.seal_source(work, scene)
         shipment = stage / "surface"
         shipment.mkdir()
@@ -688,6 +694,8 @@ def main(argv=None):
         if name == "river":
             studio_river.options(sub)
         if name == "build":
+            sub.add_argument("--mountains", choices=("alpine", "landscape"),
+                             help="Override the off-map terrain, retaining physical brush strokes")
             deployment = sub.add_mutually_exclusive_group()
             deployment.add_argument("--spawn", type=int, nargs=2, metavar=("X", "Z"),
                                     help="place the player tank on a flat dry pad after edits (dm)")
@@ -770,6 +778,8 @@ def main(argv=None):
                 layers[0]["spawn"] = args.spawn
             elif args.no_spawn:
                 layers[0].pop("spawn", None)
+            if args.mountains:
+                layers[0]["mountains"] = args.mountains
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])
         print(subprocess.list2cmdline(["target/release/blast.exe", *args_for(out, checker)]))

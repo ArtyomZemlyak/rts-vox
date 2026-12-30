@@ -482,9 +482,10 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     if not extra.get("bake_return", False):
         return lit
     line = extra.get('snow_line')
+    alpine = extra.get('alpine_snow', False)
     if surroundings is not None:
-        surroundings.reflect(lit,suns,snow_line=line)
-    bounce = terrain_horizon.bake_return(lit, PITCH, suns, mat, wet, snow_line=line, ridge=ridge)
+        surroundings.reflect(lit,suns,snow_line=line,alpine=alpine)
+    bounce = terrain_horizon.bake_return(lit, PITCH, suns, mat, wet, snow_line=line, ridge=ridge, alpine=alpine)
     parts = [lit,bounce]
     if quadrants is not None:
         parts.append(quadrants)

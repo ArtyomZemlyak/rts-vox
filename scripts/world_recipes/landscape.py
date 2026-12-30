@@ -10,28 +10,32 @@ from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 from . import soil
 if "." in __package__:
-    from .. import world_survey as world, range_floodplain as flood
+    from .. import world_survey as world, range_floodplain as flood, range_orogeny
 else:
     import world_survey as world
     import range_floodplain as flood
+    import range_orogeny
 
 
 RANGE_SUNS = ((.448, -1.18), (.245, -.75))
 ease, clip = soil.ease, soil.clip
 
 
-def recipe(*, lighting=None):
+def recipe(*, lighting=None, alpine=False):
     """The explicit landscape profile works on any sampled RangeLayout."""
     if lighting not in (None, "range", "stock"):
         raise ValueError("Expected range or stock lighting")
     inputs = (Path(__file__), *(Path(module.__file__) for module in (
         soil, soil.drainage, flood, world.terrain_horizon, world.terrain_crags,
         world.terrain_scree)))
+    if alpine:
+        inputs += (Path(range_orogeny.__file__),)
     return dict(suns=world.SUNS if lighting == "stock" else RANGE_SUNS,
-                recipe=landscape_fields, apron=world.NO_APRON, inputs=inputs)
+                recipe=alpine_fields if alpine else landscape_fields,
+                apron=world.NO_APRON, inputs=inputs)
 
 
-def _backdrop(height, datum):
+def _backdrop(height, datum, *, alpine=False):
     """Continue the actual border onto the 5x chart, strips and half-step grid.
 
     Extend the tangent briefly, let local shoulders merge into the broad edge
@@ -89,6 +93,26 @@ def _backdrop(height, datum):
     z, x = np.indices(h.shape, dtype="f")
     outer = relief(x, z)
     erosion = soil.drainage_sculpt(outer, 5*pitch, (nx*pitch, nz*pitch), datum)
+    if alpine:
+        # Shape a high divide above the existing drainage, outside the last
+        # 1.6 m ring. Use the short dimension to scale relief on long maps.
+        # Keep an open low saddle between the two upper drainage systems.
+        dist = np.maximum(abs(x-(nx-1)*.5)-.1*nx, abs(z-(nz-1)*.5)-.1*nz)*5.
+        guard = world.terrain_belt.rings(nz)+8.
+        onset = ease(guard, guard+.85*min(nx,nz), dist)
+        crest = divide(x+4.*warp(x,z), z-1.8*warp(x,z))
+        cross = rib(x+1.7*crest,z-1.9*crest)
+        rock = 1.-clip(.67*abs(crest+.29*cross))
+        joint = 1.-clip(1.21*abs(cross-.16*crest))
+        mass = (.19+.81*rock)*(.57+.43*joint)
+        relief_dm = min(6300., .61*extent)
+        rise = relief_dm*mass
+        # Same outer displacement on all projections. Avoid doubling
+        # the high-altitude amplitude on maps with large authored relief.
+        base = outer+erosion
+        proposed = np.maximum(base,datum+rise)
+        shape = range_orogeny.uplift(proposed, 5*pitch, max(nx,nz)*pitch, datum)
+        erosion += onset*(proposed-base+shape)
     def detail(a, b):
         change = map_coordinates(erosion, (b, a), order=1, mode="nearest")
         return np.clip(relief(a, b)+change, 1., 65535.)
@@ -110,7 +134,11 @@ def _optics(height, water, fines, wash):
     return dict(zip(world.LAYERS[6], (*extinction, mineral)))
 
 
-def landscape_fields(terrain, x, z, verge):
+def alpine_fields(terrain, x, z, verge):
+    return landscape_fields(terrain, x, z, verge, alpine=True)
+
+
+def landscape_fields(terrain, x, z, verge, *, alpine=False):
     h, mat = terrain.height, terrain.mat
     wet = terrain.water > 0
     pitch = world.PITCH
@@ -164,8 +192,8 @@ def landscape_fields(terrain, x, z, verge):
     # The engine cannot address an exterior strip below 12 rows per side.
     # Keep the richer interior, optics and grass in the standard V5 layout.
     if world.terrain_belt.rings(h.shape[0]):
-        outer, detail = _backdrop(h, datum)
+        outer, detail = _backdrop(h, datum, alpine=alpine)
         result.update(hinterland=outer, exterior_detail=detail, snow_line=datum+3310.,
-                      surroundings=True, bake_horizon=True, bake_return=True,
+                      surroundings=True, bake_horizon=True, bake_return=True, alpine_snow=alpine,
                       detailed_ridge=True, floodplain=guides, scree_transport=True)
     return result

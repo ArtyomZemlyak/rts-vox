@@ -238,6 +238,8 @@ def validate(plan, p):
         fields = FIELDS | {"model"} if kind == "forest" else FIELDS
         if kind in ("raise", "lower", "flatten", "smooth", "ridge") and cmd.get("edge") == "soft":
             fields = fields | {"edge"}
+        if kind == "ridge" and cmd.get("profile") in ("alpine", "mesa"):
+            fields = fields | {"profile"}
         if kind == "river" and cmd.get("bank") == "natural":
             fields = fields | {"bank"}
         if kind not in BRUSHES or set(cmd) != fields:

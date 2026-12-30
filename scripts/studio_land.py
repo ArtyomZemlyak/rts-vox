@@ -180,7 +180,7 @@ def _tie_in(grade, index, before, proposed):
 
 
 def _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
-           radius, strength, delta, material, top, grade=None):
+           radius, strength, delta, material, top, grade=None, profile=None):
     """A fractured divide with a steep scarp, dip slope and alluvial toes.
 
     Distances use a one-sample stencil. No layer is read from the partially
@@ -243,6 +243,30 @@ def _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
         erosion_depth = detail*erosion*(.26*break_**2+.33*cut)
         rock = np.maximum(core, apron)*(1-erosion_depth)
         fan = detail*erosion*.068*cut*sat(1-abs(q-.68)*4.5)
+        if profile == "alpine":
+            # A broken arête sheds lateral ridges. A second rib diverges
+            # from each shoulder. Keep the two joined above the cirque.
+            phase = 1.12*a+.29*plate+.17*joint+.51*cross
+            gap = abs(phase-np.floor(phase+.5))
+            branch = phase-.87*np.maximum(0.,q-.23)
+            fork_gap = abs(branch-np.floor(branch+.5))
+            distance = np.minimum(gap, fork_gap+.047)
+            buttress = sat(1.-4.35*distance)
+            saddle = .69+.32*sat(1.-2.*gap)+.096*plate
+            crestline = saddle-(1.31+.51*face)*q
+            spur = .77-1.04*q-1.47*distance+.079*bed
+            core = np.maximum(crestline,spur)-.112*wall
+            bowl = smooth((q-.06)/.21)*smooth((.81-q)/.26)*(1.-buttress)
+            rock = np.maximum(core,apron*.76+.097*buttress)
+            rock *= 1.-detail*erosion*(.34*bowl+.19*cut+.091*break_)
+        elif profile == "mesa":
+            # Resistant flat cap above two displaced beds. Cross-cutting
+            # gullies break through the outer lip, tapering into talus.
+            split = q-.17*plate-.073*bed+.12*erosion*cut
+            cap = smooth((split-.22)/.105)
+            bench = smooth((split-.51)/.126)
+            core = .91+.075*plate+.04*joint-.19*q-.34*cap-.31*bench
+            rock = np.maximum(core,apron*.74)*(1.-erosion_depth*.52)
         relief = sat((rock+fan)*smooth((1-d)/.31))
         rise = np.floor(snap(relief)*delta+.5).astype(np.int32)
         old = base[j, i]
@@ -654,12 +678,15 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
             if soft and (cmd.get("kind") not in ("ridge", "raise", "lower", "smooth", "flatten")
                          or cmd["edge"] != "soft"):
                 raise ValueError("edge='soft' requires a height brush")
+            if isinstance(cmd, dict) and "profile" in cmd and (
+                    cmd.get("kind") != "ridge" or cmd["profile"] not in ("alpine", "mesa")):
+                raise ValueError("Unknown profile or non-ridge brush")
             natural = isinstance(cmd, dict) and "bank" in cmd
             if natural and (cmd.get("kind") != "river" or cmd["bank"] != "natural"):
                 raise ValueError("bank='natural' is only valid on a river")
             if isinstance(cmd, dict) and cmd.get("kind") in ("forest", "place"):
                 continue
-            if (not isinstance(cmd, dict) or set(cmd)-(_FIELDS | {"edge", "bank"})
+            if (not isinstance(cmd, dict) or set(cmd)-(_FIELDS | {"edge", "bank", "profile"})
                     or not isinstance(cmd.get("kind"), str) or cmd["kind"] not in _KINDS):
                 raise ValueError("unknown terrain command or field")
             kind, points = cmd["kind"], cmd.get("points")
@@ -702,7 +729,7 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
                     grade = heights[window], setback[window]
             if kind == "ridge":
                 _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
-                       radius, strength, delta, material, top, grade)
+                       radius, strength, delta, material, top, grade, cmd.get('profile'))
             elif kind == "grass":
                 if density is None:
                     raise ValueError("grass needs a uint8 override grid")

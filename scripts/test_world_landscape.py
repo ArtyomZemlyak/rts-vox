@@ -7,9 +7,10 @@ from unittest.mock import patch
 import numpy as np
 
 if __package__:
-    from . import world_build as build, world_survey as ws
+    from . import check_range_mountains, world_build as build, world_survey as ws
     from .world_recipes import landscape
 else:
+    import check_range_mountains
     import world_build as build
     import world_survey as ws
     from world_recipes import landscape
@@ -90,6 +91,35 @@ class Landscape(unittest.TestCase):
         self.assertEqual(build.physical_digest(t), before)
         t.height[0, 0] += 1
         self.assertNotEqual(build.physical_digest(t), before)
+
+    def test_alpine_replaces_only_the_outer_relief_and_light_receivers(self):
+        t = field()
+        old = choose(t)
+        new = choose(t,"alpine")
+        self.assertNotEqual(old["recipe"].__name__,new["recipe"].__name__)
+        self.assertTrue(any(path.name=="range_orogeny.py" for path in new["inputs"]))
+        self.assertEqual(new["suns"],old["suns"])
+        original = build.physical_digest(t)
+        previous, candidate = bake(t,old), bake(t,new)
+        for k in (0,5,6,7,12,13):
+            np.testing.assert_array_equal(previous[k],candidate[k])
+        self.assertGreater(np.count_nonzero(previous[11]!=candidate[11]),500)
+        self.assertEqual(build.physical_digest(t),original)
+        ws.terrain_horizon.audit_seams(candidate)
+        packed = ws.encode(t,candidate,new["suns"],new["apron"])
+        self.assertEqual(struct.unpack_from("<Q",packed,32)[0],t.key)
+        self.assertEqual(struct.unpack_from("<Q",packed,40)[0],ws.checksum(packed[:40],packed[48:]))
+        baseline = ws.encode(t,previous,old["suns"],old["apron"])
+        report = check_range_mountains.compare(baseline,packed)
+        self.assertGreater(report["outer_changed"],100)
+        with self.assertRaisesRegex(ValueError,"No change"):
+            check_range_mountains.compare(baseline,baseline)
+        damaged = candidate.copy()
+        damaged[0,5,5,2] ^= 1
+        with self.assertRaisesRegex(ValueError,"layer 0"):
+            check_range_mountains.compare(baseline,ws.encode(t,damaged,new["suns"],new["apron"]))
+        short = field(16,24)
+        np.testing.assert_array_equal(bake(short,choose(short)),bake(short,choose(short,"alpine")))
 
     def test_exterior_continues_current_samples_and_shares_half_step_heights(self):
         h = field().height

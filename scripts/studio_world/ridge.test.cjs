@@ -4,6 +4,7 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {apply}=require("./land.js");
+const {history,validCommand}=require("./ui.js");
 
 function state({rows,cols}) {
   const n=rows*cols;
@@ -75,12 +76,35 @@ test("a 20 m step on a 20 cm grid rolls out without a cliff at the eighth sample
   }
 });
 
+test("round-trip and validate both physical mountain profiles",()=>{
+  const p={...project,source:"b".repeat(64),materials:[{id:6}]};
+  const edits=history(p,{set:list=>apply(state(p),p,list)});
+  const base={...cmd,material:6,edge:"soft"};
+  edits.add(base);
+  const old=edits.plan();
+  for(const profile of ["alpine","mesa"]) {
+    const next={...base,profile};
+    assert.ok(validCommand(next,p));
+    edits.add(next);
+    edits.undo();
+    edits.redo();
+    assert.deepEqual(edits.plan().commands,[base,next]);
+    edits.open(old);
+    assert.deepEqual(edits.plan().commands,[base]);
+  }
+  for(const data of [{profile:null},{profile:"cone"},{profile:"mesa",kind:"raise"}]) {
+    const bad={...base,...data};
+    assert.ok(!validCommand(bad,p));
+    assert.throws(()=>apply(state(p),p,[bad]),/№1/);
+  }
+});
+
 if(process.argv.includes("--vectors")) {
   const lines=require("node:fs").readFileSync(0,"utf8").trim().split(/\r?\n/);
-  assert.equal(lines.length,7,"incomplete Python fixture stream");
+  assert.equal(lines.length,21,"incomplete Python fixture stream");
   for(const line of lines) {
     const {project:p,commands,initial,expected}=JSON.parse(line);
-    test("packed and visible heights match Python: "+p.cols+"x"+p.rows+" at "+p.cell+" dm",()=>{
+    test("packed and visible heights match Python: "+(commands[0].profile||"classic")+" "+p.cols+"x"+p.rows+" at "+p.cell+" dm",()=>{
       const s=state(p);
       [s.base,s.materials,s.protected].forEach((grid,i)=>grid.set(initial[i]));
       apply(s,p,commands);

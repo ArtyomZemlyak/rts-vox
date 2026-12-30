@@ -34,6 +34,39 @@ class Ridge(unittest.TestCase):
         self.assertTrue((reference[0][:, 100:] == 80).all())
         self.assertTrue((reference[1][:, 100:] == 7).all())
 
+    def test_profiles_are_physical_distinct_and_respect_the_same_mask(self):
+        default = dict(ridge([[184,400],[1752,400]], r=320, height=220),edge="soft")
+        p = dict(source="c"*64, size=[2016,512,864], cell=16, maxLevel=510)
+        mask = np.zeros((54,126),bool)
+        mask[18:33,81:83] = True
+        shapes = []
+        for props in ({},{"profile":"alpine"},{"profile":"mesa"}):
+            cmd = dict(default,**props)
+            history = studio_map.wrap(p,[cmd])
+            self.assertEqual(studio_map.validate(history,p),[cmd])
+            h,m = flat(*mask.shape)
+            land.apply(h,m,16,[cmd],protected=mask)
+            self.assertTrue((h[mask]==80).all() and (m[mask]==7).all())
+            self.assertTrue((h>=80).all() and (h<=300).all())
+            self.assertTrue((m[h==80]==7).all())
+            h2,m2 = flat(*mask.shape)
+            land.apply(h2,m2,16,[dict(cmd,points=cmd["points"][::-1])],protected=mask)
+            np.testing.assert_array_equal(h,h2)
+            np.testing.assert_array_equal(m,m2)
+            shapes.append(h)
+        legacy,alpine,mesa = shapes
+        self.assertGreater(np.count_nonzero(abs(legacy-alpine)>30),400)
+        self.assertGreater(np.count_nonzero(mesa>200),1.45*np.count_nonzero(alpine>200))
+        self.assertGreater(np.max(abs(np.diff(mesa,axis=0))),60)
+        for extra in (dict(profile=None),dict(profile="cone"),dict(profile="mesa",kind="raise")):
+            invalid = dict(default,**extra)
+            with self.assertRaises(ValueError):
+                studio_map.validate(studio_map.wrap(p,[invalid]),p)
+            h,m = flat(*mask.shape)
+            with self.assertRaises(ValueError):
+                land.apply(h,m,16,[default,invalid],protected=mask)
+            self.assertTrue((h==80).all() and (m==7).all())
+
     def test_no_uniform_tube_and_real_erosion(self):
         # Horizontal trace through sample centres, many broad changes along strike.
         def sculpt(power):
@@ -130,7 +163,7 @@ class Ridge(unittest.TestCase):
                 np.testing.assert_array_equal(land._setback(mask, cell), expected)
 
 
-def vectors():
+def vectors(profile=None):
     # Every case has a shifted origin, mixed base materials, protected cells,
     # a real signed residual tile and a clipped final row/column. Coordinates
     # enter the JS API in world space and the Python brush in grid space.
@@ -166,6 +199,8 @@ def vectors():
             commands[0]["edge"] = commands[2]["edge"] = "soft"
             commands += [dict(commands[0], kind=kind, level=104, delta=12)
                          for kind in ("raise", "lower", "flatten")]
+        if profile:
+            commands[0]["profile"] = profile
         land.apply(h, m, cell, commands, protected=mask, offset=fn, ceiling=189,
                    extent=(width, depth))
         visible = h + np.array([[fn(x*cell+cell//2, z*cell+cell//2)
@@ -177,7 +212,8 @@ def vectors():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--vectors"]:
-        for row in vectors():
-            print(json.dumps(row, separators=(",", ":")))
+        for profile in (None, "alpine", "mesa"):
+            for row in vectors(profile):
+                print(json.dumps(row, separators=(",", ":")))
     else:
         unittest.main()
