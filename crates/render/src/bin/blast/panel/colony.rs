@@ -3,6 +3,8 @@
 use super::*;
 use sim_core::blast::colony::{AttackKind, ColonyView, ContactView};
 
+#[path = "colony/guide.rs"]
+pub mod guide;
 #[path = "colony/dock.rs"]
 pub mod dock;
 #[path = "colony/frontier.rs"]
@@ -612,6 +614,7 @@ fn draw(
             Field::Lost => (mass(data.lost), theme::AMBER),
             Field::Contacts if growth => (format!("РАЗВИЛКИ   {}", data.forks), theme::LAVENDER),
             Field::Contacts => (title.clone(), theme::LAVENDER),
+            Field::Cameras if quota.is_some() => (guide::minerals(view), theme::LAVENDER),
             Field::Cameras => (
                 if !cameras {
                     String::new()

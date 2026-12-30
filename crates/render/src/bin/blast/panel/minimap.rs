@@ -11,6 +11,9 @@ const TERRAIN_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
 const TERRAIN_ROWS_PER_FRAME: u32 = 8;
 
 const INITIAL_MARKER_POOL: usize = 96;
+const SURVEY_START: usize = modding::range::MAX_RANGE_UNITS + 2;
+#[derive(Component)]
+pub(crate) struct RadarLabel(usize);
 
 #[derive(Component, Default)]
 pub struct MiniMap {
@@ -202,7 +205,18 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
         ))
         .with_children(|p| {
             theme::corners_sized(p, 7.0, Color::srgba(0.72, 0.84, 0.90, 0.38));
-            p.spawn((Text::new("РАДАР"),TextFont {font_size:FontSize::Px(12.),..font.clone()},TextColor(theme::INSTRUMENT),bevy::text::LetterSpacing::Px(1.2),Node {position_type:PositionType::Absolute,left:px(5),top:px(-18),..default()},Pickable::IGNORE));
+            for (i,left) in [5., 51., 96.].into_iter().enumerate() {
+                p.spawn((
+                    RadarLabel(i),
+                    Text::new(if i==0 {"РАДАР"} else {""}),
+                    TextFont {font_size: FontSize::Px(12.),..font.clone()},
+                    TextColor(theme::INSTRUMENT),
+                    TextLayout::no_wrap(),
+                    bevy::text::LetterSpacing::Px(1.2),
+                    Node {position_type: PositionType::Absolute, left:px(left), top:px(-18),..default()},
+                    Pickable::IGNORE,
+                ));
+            }
             for i in 0..12 {
                 p.spawn((Node {position_type:PositionType::Absolute,left:px(6.+i as f32*12.),bottom:px(-3),width:px(1),height:px(if i%3==0 {4.} else {2.}),..default()},BackgroundColor(theme::INSTRUMENT.with_alpha(0.25)),Pickable::IGNORE));
             }
@@ -248,10 +262,10 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                     }
                 }
                 let initial = INITIAL_MARKER_POOL.min(modding::range::MAX_RANGE_UNITS);
-                for i in (0..initial).chain([
-                    modding::range::MAX_RANGE_UNITS,
-                    modding::range::MAX_RANGE_UNITS + 1,
-                ]) {
+                for i in (SURVEY_START..SURVEY_START + colony::guide::DOTS)
+                    .chain(0..initial)
+                    .chain([modding::range::MAX_RANGE_UNITS, modding::range::MAX_RANGE_UNITS + 1])
+                {
                     p.spawn((
                         Marker(i),
                         ZIndex(0),
@@ -686,6 +700,7 @@ pub fn input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     maps: Query<(&Interaction, &bevy::ui::RelativeCursorPosition), With<MiniMap>>,
     mut dragging: Local<bool>,
+    mut consumed: Local<bool>,
 ) {
     let size = scene.sim.size();
     let lmb_pressed = mouse.as_ref().is_some_and(|m| m.pressed(MouseButton::Left));
@@ -701,14 +716,36 @@ pub fn input(
     if !lmb_pressed && !maps.iter().any(|(i, _)| *i == Interaction::Pressed) {
         *dragging = false;
     }
+    // A point selected on the radar belongs to the armed Base. Swallow
+    // this press and its entire drag, but preserve ordinary camera panning.
+    if *consumed {
+        if lmb_pressed || maps.iter().any(|(hit,_)| *hit==Interaction::Pressed) {
+            return;
+        }
+        *consumed=false;
+    }
     for (interaction, cursor) in &maps {
+        if (lmb_just || rmb_just) && cursor.cursor_over() {
+            if let Some(p) = panel.as_deref_mut().filter(|p|p.ground_move && p.colony_aim.is_some()) {
+                let arm = p.colony_aim;
+                p.clear_ground_modes();
+                *dragging = false;
+                *consumed = lmb_just;
+                if let Some(m) = mouse.as_mut() {
+                    m.clear_just_pressed(MouseButton::Left);
+                    m.clear_just_pressed(MouseButton::Right);
+                }
+                if let (Some(uv),Some(id))=(cursor.normalized,colony::guide::selected(&scene,&edit)) {
+                    if arm==Some((scene.generation,id)) {
+                        workbench::issue_colony_direction(&mut scene,&[id],order_point(uv,size));
+                    }
+                }
+                return;
+            }
+        }
         if rmb_just && cursor.cursor_over() {
             if let Some(uv) = cursor.normalized {
-                let dest = destination(uv, size);
-                let goal = [
-                    (dest.x.round() as i32).clamp(0, size[0].saturating_sub(1) as i32),
-                    (dest.y.round() as i32).clamp(0, size[2].saturating_sub(1) as i32),
-                ];
+                let goal = order_point(uv,size);
                 workbench::issue_minimap_move_order(
                     &mut scene,
                     &edit,
@@ -742,6 +779,7 @@ pub fn refresh_markers(
     edit: Res<Workshop>,
     panel: Res<Panel>,
     mut maps: Query<(Entity, &mut MiniMap)>,
+    mut labels: Query<(&RadarLabel, &mut Text, &mut TextColor)>,
     mut markers: Query<(
         &Marker,
         &mut Node,
@@ -751,6 +789,17 @@ pub fn refresh_markers(
         Option<&mut ZIndex>,
     )>,
 ) {
+    for (label, mut text, mut color) in &mut labels {
+        let (caption,ink) = match (snapshot.survey.active(), label.0) {
+            (true,0) => ("РОСТ",theme::CYAN),
+            (true,1) => ("РУДА",theme::LAVENDER),
+            (true,_) if snapshot.survey.dots[colony::guide::DOTS-1].is_some() => ("МЕТКА",Color::WHITE),
+            (false,0) => ("РАДАР",theme::INSTRUMENT),
+            _ => ("",theme::INSTRUMENT),
+        };
+        if text.0 != caption {text.0=caption.into();}
+        if color.0 != ink {color.0=ink;}
+    }
     // Lazily grow the marker UI node pool only when live unit count exceeds initial pool.
     if let Some(view) = snapshot.view.as_ref() {
         let want = view.units.len().min(modding::range::MAX_RANGE_UNITS);
@@ -789,6 +838,18 @@ pub fn refresh_markers(
             let x = |v: f32| percent(100.0 * v / view.size[0] as f32);
             let z = |v: f32| percent(100.0 * v / view.size[2] as f32);
             let dark = Color::srgba(0.012, 0.028, 0.044, 0.92);
+            if *i >= SURVEY_START {
+                let index=*i-SURVEY_START;
+                let [a,b]=snapshot.survey.dots.get(index).copied().flatten()?;
+                let (width,round,fill,edge)=if index<colony::guide::SECTORS {
+                    (4.,true,theme::CYAN,dark)
+                } else if index+1==colony::guide::DOTS {
+                    (11.,true,Color::NONE,Color::WHITE)
+                } else {
+                    (5.,false,theme::LAVENDER,dark)
+                };
+                return Some((x(a as f32),z(b as f32),width,round,false,fill,edge));
+            }
             if *i == waypoint_id {
                 let p = snapshot.expedition.map(|e| e.goal)
                     .or_else(|| panel.mission.as_ref()?.waypoint().map(|(p, _)| p))?;
@@ -838,8 +899,21 @@ pub fn refresh_markers(
             let ink = if waypoint { theme::ACCENT } else { theme::CYAN };
             if outline.color != ink { outline.color = ink; }
         }
-        if let Some(mut z) = z_index { z.set_if_neq(ZIndex(if selected { 2 } else { i32::from(*i == waypoint_id) })); }
+        if let Some(mut z) = z_index {
+            let layer=if *i == SURVEY_START+colony::guide::DOTS-1 {3}
+                else if selected {2}
+                else {i32::from(*i == waypoint_id)};
+            z.set_if_neq(ZIndex(layer));
+        }
     }
+}
+
+fn order_point(uv: Vec2, size: [u32;3]) -> [i32;2] {
+    let dest=destination(uv,size);
+    [
+        (dest.x.round() as i32).clamp(0, size[0].saturating_sub(1) as i32),
+        (dest.y.round() as i32).clamp(0, size[2].saturating_sub(1) as i32),
+    ]
 }
 
 fn destination(cursor: Vec2, size: [u32; 3]) -> Vec2 {

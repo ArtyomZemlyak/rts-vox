@@ -308,7 +308,7 @@ pub fn input(
     state: Option<ResMut<State>>,
     scene: Option<ResMut<Scene>>,
     mut panel: Option<ResMut<panel::Panel>>,
-    edit: Option<Res<Workshop>>,
+    edit: Option<ResMut<Workshop>>,
     mut mouse: Option<ResMut<ButtonInput<MouseButton>>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     windows: Query<&Window>,
@@ -316,22 +316,27 @@ pub fn input(
     roots: Query<&RelativeCursorPosition, With<panel::PanelRoot>>,
     buttons: Query<(&Part, &Interaction), Changed<Interaction>>,
 ) {
-    let (Some(mut state), Some(mut scene), Some(edit)) = (state, scene, edit) else {
+    let (Some(mut state), Some(mut scene), Some(mut edit)) = (state, scene, edit) else {
         return;
     };
-    let base = edit.controlled.filter(|&id| scene.sim.local_colony_base(id));
+    let base = panel::colony::guide::selected(&scene, &edit);
     if buttons
         .iter()
         .any(|(part, interaction)| *part == Part::Rally && *interaction == Interaction::Pressed)
     {
         if let Some(id) = base {
-            if scene.sim.local_colony_marker(id).is_some() {
-                if scene.sim.battle_order(id, sim_core::blast::battle::Order::Hold, None) {
-                    scene.notice = "Метка снята. Грибница продолжает поиск".into();
-                }
-                state.rally_mode = false;
-                return;
+            state.rally_mode = false;
+            let Some(panel) = panel.as_deref_mut() else { return; };
+            if scene.sim.local_colony_marker(id).is_some() && panel.colony_aim.is_none() {
+                panel::colony::guide::clear(panel, &mut scene, id);
+            } else {
+                panel::colony::guide::toggle(panel, &mut scene, &mut edit, id);
             }
+            return;
+        }
+        if !edit.battle_selected_ids(&scene.sim).iter().any(|&i|is_factory_kind(scene.sim.units[i].kind)) {
+            state.rally_mode = false;
+            return;
         }
         state.rally_mode = !state.rally_mode;
         if state.rally_mode {
@@ -339,13 +344,7 @@ pub fn input(
                 p.ground_fire = false;
                 p.electric_support_target = false;
             }
-            scene.notice = if base.is_some() {
-                "Рост · укажите землю ЛКМ или ПКМ · Esc отменить".into()
-            } else {
-                "Точка сбора: укажите позицию на карте ЛКМ или ПКМ".into()
-            };
-        } else if base.is_some() {
-            scene.notice = "Выбор направления отменён".into();
+            scene.notice = "Точка сбора: укажите позицию на карте ЛКМ или ПКМ".into();
         } else {
             scene.notice = "Режим точки сбора отменён".into();
         }
@@ -364,7 +363,7 @@ pub fn input(
         .into_iter()
         .filter(|&id| is_factory_kind(scene.sim.units[id].kind))
         .collect();
-    if factories.is_empty() && base.is_none() {
+    if factories.is_empty() {
         state.rally_mode = false;
         return;
     }
@@ -386,12 +385,6 @@ pub fn input(
                     camera.viewport_to_world(&GlobalTransform::from(*transform), cursor)
                 {
                     if let Some((hit, _)) = workbench::pick(&scene.sim, ray) {
-                        if let Some(id) = base {
-                            workbench::issue_colony_direction(&mut scene, &[id], [hit[0], hit[2]]);
-                            state.rally_mode = false;
-                            mouse.reset(MouseButton::Left);
-                            return;
-                        }
                         let accepted = factories
                             .iter()
                             .filter(|&&id| scene.sim.set_factory_rally(id, [hit[0], hit[2]]))
@@ -1200,13 +1193,8 @@ pub fn update(
     state.inspect(selected_id.map(|id| (scene.generation, id)));
     let card_shown = selected_id.is_some() && !drawer_occlusion;
     state.visible = card_shown;
-    let base = selected_id.filter(|&id| {
-        scene.sim.local_colony_base(id)
-            && !scene.sim.local_colony_root_lost()
-            && matches!(scene.sim.battle.phase,
-                sim_core::blast::battle::Phase::Setup | sim_core::blast::battle::Phase::Fighting)
-            && edit.battle_selected_ids(&scene.sim).as_slice() == [id]
-    });
+    let base = selected_id.and_then(|_| panel::colony::guide::selected(&scene, &edit));
+    let aiming = base.is_some_and(|id| panel.ground_move && panel.colony_aim == Some((scene.generation,id)));
     let marked = base.and_then(|id| scene.sim.local_colony_marker(id)).is_some();
 
     // Ground selection brackets on the terrain for all selected allied units,
@@ -1322,8 +1310,9 @@ pub fn update(
     let tooltip = if state.hover_seconds >= 0.12 {
         hovered
             .map(|part| match part {
+                Part::Rally if aiming => "ЛКМ или ПКМ на поле или радаре · Esc отменить выбор.",
                 Part::Rally if marked => "Снять метку роста · S. ПКМ по земле переносит метку.",
-                Part::Rally if base.is_some() => "Рост · направить боковые ветви. ПКМ по земле задаёт направление.",
+                Part::Rally if base.is_some() => "Рост · M. Направить боковые ветви. ПКМ на поле или радаре.",
                 _ => part_hint(part),
             })
             .filter(|h| !h.is_empty())
@@ -1465,7 +1454,7 @@ pub fn update(
                 if let Some(id) = selected_id.filter(|_| card_shown) {
                     let shown = base.is_some() || is_factory_kind(scene.sim.units[id].kind);
                     node.display = if shown { Display::Flex } else { Display::None };
-                    let active = state.rally_mode || marked;
+                    let active = state.rally_mode || aiming || marked;
                     let i = interaction.copied().unwrap_or(Interaction::None);
                     if let Some(ref mut b) = background {
                         let next = match i {
@@ -1517,6 +1506,9 @@ pub fn update(
                     String::new()
                 }
             }
+            Caption::Status if card_shown && aiming => "Поле или радар · Esc отменить".into(),
+            Caption::Status if card_shown && marked => "ПКМ перенести · S снять".into(),
+            Caption::Status if card_shown && base.is_some() => "Рост ветвей · M или ПКМ".into(),
             Caption::Status => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format_local_status(
                     id,
@@ -1577,10 +1569,10 @@ pub fn update(
                 }
                 if ctrl == DeckControl::Rally {
                     if let Some(mut text) = label {
-                        let title = if marked {
-                            "Снять метку"
-                        } else if base.is_some() && state.rally_mode {
+                        let title = if aiming {
                             "Отмена"
+                        } else if marked {
+                            "Снять метку"
                         } else if base.is_some() {
                             "Рост"
                         } else {

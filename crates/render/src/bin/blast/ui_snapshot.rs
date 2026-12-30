@@ -6,6 +6,7 @@ use sim_core::blast::read_model::{Inspection, Parameters, View};
 #[derive(Resource, Default)]
 pub(super) struct UiSnapshot {
     pub view: Option<View>,
+    pub survey: panel::colony::guide::Survey,
     pub inspection: Option<Inspection>,
     pub parameters: Option<Parameters>,
     pub paused: bool,
@@ -88,6 +89,7 @@ pub(super) fn publish(
         Some(view) => view.update(&scene.sim, scene.generation),
         None => output.view = Some(View::new(&scene.sim, scene.generation)),
     }
+    output.survey.publish(&scene);
     // A queued replay binds after its layout commits. An unrelated load/reset
     // has no such launch and must not keep another world's goals or markers.
     if !panel.battle_launch

@@ -67,6 +67,7 @@ pub enum Key {
     Ore,
     Cargo,
     Army,
+    Guide,
 }
 
 const KEYS: [(Key, &str); 6] = [
@@ -90,6 +91,7 @@ enum Target {
     Pan([i32; 3]),
     Branch,
     Unit(usize),
+    Guide(usize),
     Missing,
 }
 
@@ -127,7 +129,7 @@ fn army(sim: &BlastRange, view: &ColonyView) -> Option<usize> {
 
 struct Links {
     attack: Attack,
-    targets: [(Target, &'static str); 6],
+    targets: [(Target, &'static str); 7],
 }
 
 impl Links {
@@ -169,6 +171,14 @@ impl Links {
                 .first()
                 .map_or((Missing, "Пусто"), |(p, _, _)| (Pan(*p), "В пути")),
             army(sim, view).map_or((Missing, "Нет"), |id| (Unit(id), "Выбрать")),
+            if sim.local_colony_root_lost() {
+                (Missing, "")
+            } else {
+                (0..sim.units.len()).find(|&id|sim.local_colony_base(id))
+                    .map_or((Missing,""), |id| (Guide(id), if sim.local_colony_marker(id).is_some() {
+                        "Рост · перенести метку"
+                    } else { "Рост · выбрать точку" }))
+            },
         ];
         Self { attack, targets }
     }
@@ -257,6 +267,20 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, f: &TextFont) {
                 .with_children(|p| {
                     line(p, f, 16., theme::CYAN, "ГРИБНИЦА", None);
                     label(p, f, Label::Mode);
+                    p.spawn((
+                        Button,
+                        Key::Guide,
+                        Node {
+                            display: Display::None,
+                            align_items: AlignItems::Center,
+                            height: px(29.),
+                            padding: UiRect::horizontal(px(6.)),
+                            border: UiRect::bottom(px(2.)),
+                            ..default()
+                        },
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(theme::FRAME),
+                    )).with_children(|p| label(p,f,Label::Hint(Key::Guide)));
                 });
             p.spawn(Node {
                 column_gap: px(GAP),
@@ -294,7 +318,7 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, f: &TextFont) {
 pub fn refresh(
     mut scene: ResMut<Scene>,
     mut edit: ResMut<Workshop>,
-    panel: Res<Panel>,
+    mut panel: ResMut<Panel>,
     (lab, pilot, menu, settings, planner): (
         Option<Res<laboratory::Laboratory>>,
         Option<Res<pilot::Pilot>>,
@@ -373,7 +397,11 @@ pub fn refresh(
     }
     let ready = shown.replace(scene.generation) == Some(scene.generation);
     for (&key, hit, mut node, mut background, mut border) in &mut buttons {
-        let visible = key != Key::Contact || links.attack != Attack::Off;
+        let visible = match key {
+            Key::Contact => links.attack != Attack::Off,
+            Key::Guide => links.get(key).0 != Target::Missing,
+            _ => true,
+        };
         display(&mut node, visible);
         let target = links.get(key).0;
         let enabled = visible && target != Target::Missing;
@@ -393,7 +421,12 @@ pub fn refresh(
             *border = edge;
         }
         if ready && hit.is_changed() && interaction == Interaction::Pressed {
-            activate(target, &mut scene, &mut edit);
+            if let Target::Guide(id) = target {
+                edit.select_battle_unit(&scene.sim, id, false);
+                guide::toggle(&mut panel,&mut scene,&mut edit,id);
+            } else {
+                activate(target, &mut scene, &mut edit);
+            }
             if edit.controlled.is_some() {
                 display(&mut root, false);
                 *shown = None;
@@ -403,6 +436,8 @@ pub fn refresh(
     }
     for (field, mut text, mut color) in &mut labels {
         let (caption, ink) = match *field {
+            Label::Mode if links.get(Key::Guide).0 != Target::Missing && width < 540. =>
+                ("Боковые ветви", theme::INSTRUMENT),
             Label::Mode => (mode(links.attack), theme::INSTRUMENT),
             Label::Hint(key) => {
                 let (target, hint) = links.get(key);

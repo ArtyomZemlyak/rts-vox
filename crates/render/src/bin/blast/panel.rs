@@ -362,6 +362,7 @@ pub struct Panel {
     pub demo: bool,
     pub ground_fire: bool,
     pub ground_move: bool,
+    pub colony_aim: Option<(u64, usize)>,
     pub ground_patrol: bool,
     pub crawler_mode: CrawlerMode,
     pub mining_region_toggle: bool,
@@ -405,6 +406,7 @@ impl Panel {
     pub fn clear_ground_modes(&mut self) {
         self.ground_fire = false;
         self.ground_move = false;
+        self.colony_aim = None;
         self.ground_patrol = false;
     }
     pub(super) fn needs_exclusive_sim(&self) -> bool {
@@ -421,6 +423,7 @@ impl Panel {
             demo,
             ground_fire: false,
             ground_move: false,
+            colony_aim: None,
             ground_patrol: false,
             crawler_mode: CrawlerMode::Move,
             mining_region_toggle: false,
@@ -1505,26 +1508,41 @@ pub fn actions(
     }
     let additive_selection = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
 
+    if let Some((generation,id)) = panel.colony_aim {
+        if !panel.ground_move
+            || generation != scene.generation
+            || colony::guide::selected(&scene,&edit) != Some(id)
+            || pilot.as_ref().is_some_and(|p| p.active())
+            || overrides.as_ref().is_some_and(|o| o.open)
+            || rail_planner.as_ref().is_some_and(|r| r.active)
+            || catalog.as_ref().is_some_and(|c| c.placing())
+        {
+            panel.ground_move = false;
+            panel.colony_aim = None;
+        }
+    }
     // Handle armed MoveOrder / Patrol map target selection before world selection consumes LMB.
     if !edit.editing && (panel.ground_move || panel.ground_patrol) {
         if keys.just_pressed(KeyCode::Escape) {
-            panel.ground_move = false;
-            panel.ground_patrol = false;
+            panel.clear_ground_modes();
             keys.clear_just_pressed(KeyCode::Escape);
         } else if !panel.blocked {
             let lmb = mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Left));
             let rmb = mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Right));
-            if panel.ground_move && rmb {
+            if panel.ground_move && rmb && panel.colony_aim.is_none() {
                 // RMB already executes ordinary move in workbench::input; disarm ground_move cleanly.
                 panel.ground_move = false;
-            } else if lmb || (panel.ground_patrol && rmb) {
+            } else if lmb || ((panel.ground_patrol || panel.colony_aim.is_some()) && rmb) {
                 if let (Some(cursor), Ok((camera, gt))) =
                     (windows.single().ok().and_then(|w| w.cursor_position()), cameras.single())
                 {
                     if let Ok(ray) = camera.viewport_to_world(gt, cursor) {
                         if let Some((hit, _)) = workbench::pick(&scene.sim, ray) {
                             let goal = [hit[0], hit[2]];
-                            if panel.ground_patrol && scene.sim.battle_mode() {
+                            if let Some((_,id)) = panel.colony_aim {
+                                panel.clear_ground_modes();
+                                workbench::issue_colony_direction(&mut scene, &[id], goal);
+                            } else if panel.ground_patrol && scene.sim.battle_mode() {
                                 let _ = issue_battle_patrol_order(&mut scene, &edit, &mut panel, goal);
                             } else {
                                 let _ = workbench::issue_minimap_move_order(
@@ -2239,6 +2257,10 @@ pub fn actions(
                 scene.notice = "Ядерный запуск: укажите точку ЛКМ. «Стоп» отменяет подготовку. Взрыв опасен и для своих.".into();
             }
             Action::MoveOrder => {
+                if let Some(id) = colony::guide::selected(&scene, &edit) {
+                    colony::guide::toggle(&mut panel, &mut scene, &mut edit, id);
+                    continue;
+                }
                 panel.ground_move = !panel.ground_move;
                 panel.ground_fire = false;
                 panel.ground_patrol = false;
@@ -2373,6 +2395,12 @@ pub fn actions(
             }
             Action::Stop => {
                 edit.clear_rmb_drag();
+                if let Some(id) = colony::guide::selected(&scene,&edit) {
+                    panel.script.retain(|order| order.actor != id);
+                    panel.electric_support_target = false;
+                    colony::guide::clear(&mut panel,&mut scene,id);
+                    continue;
+                }
                 if scene.sim.battle_mode() {
                     let selected = edit.battle_selected_ids(&scene.sim);
                     panel.script.retain(|order| !selected.contains(&order.actor));

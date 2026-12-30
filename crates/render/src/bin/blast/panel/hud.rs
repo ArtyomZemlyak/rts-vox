@@ -1286,6 +1286,10 @@ pub fn build_with_icons(
                     ));
                     if action == Action::AutoAttack {
                         lbl.insert(AutoFireLabel);
+                    } else if action == Action::MoveOrder {
+                        lbl.insert(HudText(93));
+                    } else if action == Action::Stop {
+                        lbl.insert(HudText(94));
                     }
                 });
             }
@@ -2612,7 +2616,21 @@ pub fn refresh(
         .iter()
         .any(|(hud_id, _, _, _, _)| hud_id.is_some_and(|id| id.0 == 11));
 
+    let guide = live_scene.as_deref()
+        .filter(|s| s.generation == view.generation)
+        .and_then(|s| colony::guide::selected(s, &edit));
     for (hud_id, group_badge, auto_fire, mut t, color) in &mut text {
+        if let Some(id) = hud_id.filter(|id| matches!(id.0, 93 | 94)) {
+            let caption = match (id.0, guide) {
+                (93, Some(base)) if panel.ground_move && panel.colony_aim == Some((view.generation, base)) => "Отмена",
+                (93, Some(_)) => "Рост",
+                (94, Some(_)) => "Снять",
+                (93, None) => "Ход",
+                _ => "Стоп",
+            };
+            if t.as_str() != caption { **t = caption.to_owned(); }
+            continue;
+        }
         if hud_id.is_some_and(|id| id.0 == 91) {
             let (state, ink) = if auto_fire_active {
                 ("ВКЛ", theme::CYAN)
