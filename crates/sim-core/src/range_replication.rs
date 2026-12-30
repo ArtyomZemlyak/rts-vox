@@ -584,15 +584,17 @@ impl BlastRange {
         }
         // Stay inside the commander's fabrication reach even on a modest slope.
         let span = reach - reach / 9;
+        // Keep the same horizontal margin when all cardinal pads are occupied.
+        let diagonal = span * 707 / 1000;
         let offsets = [
             [0, span],
             [0, -span],
             [-span, 0],
             [span, 0],
-            [span, span],
-            [-span, span],
-            [span, -span],
-            [-span, -span],
+            [diagonal, diagonal],
+            [-diagonal, diagonal],
+            [diagonal, -diagonal],
+            [-diagonal, -diagonal],
         ];
         for [dx, dz] in offsets {
             let (x, z) = (origin[0] + dx, origin[2] + dz);
@@ -600,7 +602,13 @@ impl BlastRange {
                 continue;
             }
             let at = [x, motion::floor(&self.world, x, z), z];
-            if self.near_allied_rail(at, side) || self.blocks_mining_face(x, z, 0) {
+            if self.near_allied_rail(at, side)
+                || self.blocks_mining_face(x, z, 0)
+                || self.industrial_pad_blocks_exit(side, K::GrebenStorage, at)
+                || (u.kind == K::Commander
+                    && (i64::from(dx).pow(2) + i64::from(dz).pow(2)
+                        + i64::from(at[1] - origin[1]).pow(2) > i64::from(reach).pow(2)))
+            {
                 continue;
             }
             if self.can_construct(K::GrebenStorage, side, at) {

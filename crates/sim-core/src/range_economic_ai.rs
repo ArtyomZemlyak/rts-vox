@@ -52,6 +52,37 @@ fn armed_hostile(range: &BlastRange, id: usize, side: bool, target: RangeUnitKin
 }
 
 impl BlastRange {
+    /// Share the exit reservation between both passes of the CPU planner
+    /// and the automatic depot builders. A pad's centre can clear a lane
+    /// while its foundation still closes the gate.
+    pub(super) fn industrial_pad_blocks_exit(
+        &self,
+        side: bool,
+        kind: RangeUnitKind,
+        at: [i32; 3],
+    ) -> bool {
+        let yaw = if self.battle_mode() && !side { 2 } else { 0 };
+        let (min, max) = crate::blast::placement::Validator::default()
+            .runtime_bounds(kind, at, yaw);
+        self.units.iter().enumerate().any(|(id, f)| {
+            if !f.status.alive || factory_tier_num(f.kind) == 0 || self.allied(id) != side {
+                return false;
+            }
+            let (lo, hi) = f.bounds();
+            let x = f.pose.x.x.raw();
+            let z = f.pose.x.z.raw();
+            let (along, across, facing) = if x.abs() >= z.abs() { (0, 2, x) } else { (2, 0, z) };
+            let (start, end) = if facing > 0 {
+                (lo[along] - 540, lo[along])
+            } else {
+                (hi[along], hi[along] + 540)
+            };
+            min[along] < end && max[along] > start
+                && min[across] < f.at[across] + 210
+                && max[across] > f.at[across] - 210
+        })
+    }
+
     fn economic_factories(&self, side: bool) -> Vec<usize> {
         let mut list: Vec<usize> = self
             .units
@@ -1220,13 +1251,19 @@ impl BlastRange {
         // Never strand an unfunded landing or override an active project.
         if !greben_exists
             && self.faction(side).is_some_and(|f| f != modding::range_frontier::Faction::Mycelium)
-            && available >= cost(RangeUnitKind::GrebenStorage)
-            && !self.construction_sites().iter().any(|s| {
+            && self.construction_cost(RangeUnitKind::GrebenStorage).is_some()
+        {
+            if available >= cost(RangeUnitKind::GrebenStorage) && !self.construction_sites().iter().any(|s| {
                 s.allied == side && s.kind == RangeUnitKind::GrebenStorage
                     && !s.complete && !s.destroyed && !s.cancelled
-            })
-        {
-            return Some(RangeUnitKind::GrebenStorage);
+            }) {
+                return Some(RangeUnitKind::GrebenStorage);
+            }
+            // The caller resumes eligible projects before consulting this
+            // planner. Leave a poor landing free to drill for its first hub.
+            if factory_count == 0 {
+                return None;
+            }
         }
 
         if factory_count == 0 {
@@ -1944,9 +1981,8 @@ impl BlastRange {
                         && self.faction(side).is_some() && factories.is_empty())
                         .then(|| self.suggested_greben_site(commander))
                         .flatten();
-                    // Pass 0 keeps buildings out of factory exit corridors and within
-                    // `commander_supply_reach` of `primary_factory`; Pass 1 relaxes
-                    // the hub-distance cap when inner pads are full.
+                    // Relax only hub distance when inner pads fill. Both passes
+                    // keep the full foundation outside active launch corridors.
                     let safe = if side { -1 } else { 1 };
                     let pads = [
                         // Original 12 inner-ring pads (30..44 m) preserved first.
@@ -1995,30 +2031,6 @@ impl BlastRange {
                                 continue;
                             }
                             if pass == 0 {
-                                let blocks_gate = factories.iter().any(|&fid| {
-                                    let f = &self.units[fid];
-                                    let (lo, hi) = f.bounds();
-                                    let fx = f.pose.x.x.raw();
-                                    let fz = f.pose.x.z.raw();
-                                    if fx.abs() >= fz.abs() {
-                                        let ahead = if fx > 0 {
-                                            x < lo[0] && x > lo[0] - 540
-                                        } else {
-                                            x > hi[0] && x < hi[0] + 540
-                                        };
-                                        ahead && (z - f.at[2]).abs() < 210
-                                    } else {
-                                        let ahead = if fz > 0 {
-                                            z < lo[2] && z > lo[2] - 540
-                                        } else {
-                                            z > hi[2] && z < hi[2] + 540
-                                        };
-                                        ahead && (x - f.at[0]).abs() < 210
-                                    }
-                                });
-                                if blocks_gate {
-                                    continue;
-                                }
                                 if let Some(pf) = primary_factory {
                                     let fp = self.units[pf].at;
                                     let hdx = i64::from(x - fp[0]);
@@ -2029,6 +2041,9 @@ impl BlastRange {
                                 }
                             }
                             let at = [x, motion::floor(&self.world, x, z), z];
+                            if self.industrial_pad_blocks_exit(side, kind, at) {
+                                continue;
+                            }
                             if let Some(id) = self.create_construction_site(kind, side, at) {
                                 self.set_construction_quota_inner(id, 0);
                                 site = Some(id);
@@ -2768,6 +2783,45 @@ mod tests {
     }
 
     #[test]
+    fn frontier_pads_keep_full_foundations_clear_on_each_gate_axis() {
+        for yaw in 0..4 {
+            let mut r = battle();
+            let hub = r.place_sandbox_unit(
+                RangeUnitKind::KilFactoryT1, true, [1340, 16, 1600], yaw
+            ).unwrap();
+            let f = &r.units[hub];
+            let (lo, hi) = f.bounds();
+            let x = f.pose.x.x.raw();
+            let z = f.pose.x.z.raw();
+            let (a, b, facing) = if x.abs() >= z.abs() { (0, 2, x) } else { (2, 0, z) };
+            let mut near = f.at;
+            near[a] = if facing > 0 { lo[a] - 150 } else { hi[a] + 150 };
+            // The centre of the proposed pad is outside the old lane test.
+            near[b] += 211;
+            assert!(r.industrial_pad_blocks_exit(true, RangeUnitKind::GrebenStorage, near));
+            assert!(!r.industrial_pad_blocks_exit(false, RangeUnitKind::GrebenStorage, near));
+            near[b] += 400;
+            assert!(!r.industrial_pad_blocks_exit(true, RangeUnitKind::GrebenStorage, near));
+        }
+    }
+
+    #[test]
+    fn frontier_pads_leave_a_diagonal_depot_in_print_range() {
+        let mut r = battle();
+        let origin = r.units[0].at;
+        let reach = r.mining().unwrap().data().kind(RangeUnitKind::Commander).unwrap().dig_reach as i32;
+        let span = reach - reach / 9;
+        for [dx, dz] in [[span, 0], [-span, 0], [0, span], [0, -span]] {
+            let at = [origin[0] + dx, origin[1], origin[2] + dz];
+            r.place_sandbox_unit(RangeUnitKind::TurretT1, true, at, 0).unwrap();
+        }
+        let pad = r.suggested_greben_site(0).expect("a diagonal pad remains legal");
+        assert!(pad[0] != origin[0] && pad[2] != origin[2]);
+        let d2 = (0..3).map(|axis| i64::from(pad[axis] - origin[axis]).pow(2)).sum::<i64>();
+        assert!(d2 <= i64::from(reach).pow(2));
+    }
+
+    #[test]
     fn frontier_cpu_opens_with_a_paid_hub_on_both_machine_seats() {
         use modding::range_frontier::{Contest, Faction::*};
         let stock = modding::range_economy::Balance::stock().initial_matter;
@@ -2790,6 +2844,11 @@ mod tests {
             for u in &mut r.units { u.status.weapon = false; }
             let cost = r.construction_cost(RangeUnitKind::GrebenStorage).unwrap();
             assert!((1..=stock).contains(&cost));
+            for (cmd, side) in [(0, true), (1, false)] {
+                assert_eq!(r.desired_ai_building(
+                    side, cmd, AiDoctrine::Adaptive, None, cost - 1, false
+                ), None, "an unfunded landing cannot reserve a factory");
+            }
             let initial = r.matter.economy.ledger.initial();
             r.economic_ai_phase();
             r.frontier_industry();
