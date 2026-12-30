@@ -8,7 +8,7 @@ from functools import lru_cache, partial
 from math import cos, sin, tau, hypot, pi
 from random import Random
 
-from . import habitat, nature
+from . import branches, habitat, nature
 from .geometry import quad, shade, triangle, weld_normals
 
 
@@ -140,6 +140,13 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=Fal
             up + 0.15 * abs(ny),
             dz * outward + dx * 0.43 * edge + 0.50 * z,
         )
+        if folded or daughter:
+            # A leaning face is lit differently from its opposite fringe.
+            # This varies only with the geometry of this one chart.
+            tilt = .13 * edge * (dx*z - dz*x + .42*sin(3.*y + dx - dz))
+            ny += tilt
+            nx += tilt*dz
+            nz -= tilt*dx
         if daughter:
             # The flexible young needles follow a little of the local bank.
             # Average the two triangles at the joint before bending the soft
@@ -166,8 +173,11 @@ def _shoot_point(base, axes, length, bank, droop, rise, width, twist, close, edg
         # then projects the two sides of a spray as long vertical strips.
         # Retain a shoulder across the rib and ease the outer twist.
         # Both adjustments vanish on the woody centre line (edge zero).
+        # Keep most of the projected area at the shoulder. Unlike
+        # scaling an entire card this clears the lane between new shoots.
+        a *= 1.14 - .53*f*f + .196*sin(pi*f)
         tilt = slope * slope
-        across = 0.78 + 0.15 * tilt
+        across = 0.87 + 0.11 * tilt
         slope *= 1.015 - 0.30 * f - 0.25 * tilt
     w = a * across + length * twist * 0.32 * f * f
     r = length * f * (1.0 - 0.18 * droop) - a * twist * 0.24 * f
@@ -178,6 +188,78 @@ def _shoot_point(base, axes, length, bank, droop, rise, width, twist, close, edg
     )
 
 
+def _folded_point(recipe, arm, edge, t):
+    _, _, key, _, y, angle, reach, drop, roll, _ = arm
+    x, h, z = _joint(y, reach, drop, angle, t)
+    d, k = cos(angle), sin(angle)
+    w = (.365 + .19*sin(pi*t)) * edge * reach
+    w *= .854 + .13*sin(2*angle + t*4 + edge*t) - .415*t*t
+    w *= 1. + .08*sin(key + 3.8*t + 1.4*edge*t)
+    fringe = (.12 + .37*recipe.hang) * (.93 + .27*sin(key))
+    h -= abs(w)*fringe*(.34*t + .82*sin(pi*t))*(1 + .35*edge*cos(angle))
+    sweep = w*.38*sin(key + 2.6*t)*t
+    return x + d*sweep - k*w, h + w*roll*(.4 + .6*t), z + k*sweep + d*w
+
+
+def _anchor(key, j):
+    if not j:
+        return .31
+    # Alternate sides with no two daughters sharing a stem socket.
+    return (.31, .47, .56, .20, .81, .718, .68, .35)[j] + .045*sin(key*1.37 + j*2.31)
+
+
+def _between(a, b, f=.5):
+    return tuple(x + f*(y-x) for x, y in zip(a[:3], b[:3]))
+
+
+def _spans(lod, recipe, j):
+    # The first split anchors the solid daughter in every detailed tree.
+    return (0., .54, 1.) if lod == 0 and j < min(recipe.forks, 3)-1 else (0., 1.)
+
+
+def _seat(rows, start, arm, recipe, transform, bounds):
+    """Repair chart centre lines after the asymmetric crown fit.
+
+    Scaling the two sides of X or Z independently need not preserve a
+    midpoint. Re-centre just the root edge, including its duplicate corners.
+    Return the first shoot spine so solid bark uses these exact vertices.
+    """
+    def align(i, repeats, target):
+        lo, hi = rows[i], rows[i+1]
+        half = []
+        for l, h, x, (lower, upper) in zip(lo, hi, target, bounds):
+            radius = min(x-lower, upper-x)
+            half.append(min(radius, max(-radius, .5*(h-l))))
+        rows[i] = (*branches.add(target, half, -1.), *lo[3:])
+        rows[i+1] = (*branches.add(target, half, 1.), *hi[3:])
+        for duplicate, original in repeats:
+            rows[i+duplicate] = rows[i+original]
+
+    # Folded chart in nature.folded_spray. Two internal vertices are
+    # actual rib joints, the base and terminal edge use UV midpoints.
+    root = transform(0., arm[4], 0.)
+    align(start, ((3, 1), (7, 0)), root)
+    fork, end = rows[start+2][:3], rows[start+11][:3]
+    tip = _between(rows[start+12], rows[start+13])
+    offset = start+24
+    daughter = None
+    for j in range(recipe.forks):
+        spans = _spans(0, recipe, j)
+        t = _anchor(arm[2], j)
+        p = (_between(root, fork, t/.31) if t < .31 else
+             _between(fork, end, (t-.31)/.39) if t < .70 else
+             _between(end, tip, (t-.70)/.30))
+        # Quads in geometry.quad are (a,b,c), (c,d,a).
+        align(offset, ((5, 0),), p)
+        if j == 0:
+            elbow = _between(rows[offset+2], rows[offset+4])
+            outer = _between(rows[offset+8], rows[offset+10])
+            f = (.88-spans[1])/(1.-spans[1])
+            daughter = (p, elbow, _between(elbow, outer, f))
+        offset += 6*(len(spans)-1)
+    return daughter
+
+
 def _shoots(recipe, arm, lod):
     """Root the primary daughter on the elbow shared by wood and needles."""
     tier, i, key, cell, y, angle, reach, drop, _, tint = arm
@@ -185,14 +267,16 @@ def _shoots(recipe, arm, lod):
         return
     rng = Random(key + 91)
     for j in range(recipe.forks if lod == 0 else 1):
-        t = (0.31 if lod == 0 else 0.47, 0.56, 0.70, 0.21, 0.83, 0.46, 0.64, 0.38)[j]
+        t = _anchor(key, j) if lod == 0 else .47
+        wave = sin(key*1.37 + j*2.31)
         base = _joint(y, reach, drop, angle, t)
         side = 1 if (tier + i + j) % 2 else -1
         turn = angle + side * rng.uniform(0.51, 1.37)
         if lod == 0 and j:
             # Lower shoots spread sideways, leaving the tip a clear path.
             # Keep the first fork direction shared with the intermediate LOD.
-            turn += .62 * (angle + side * (1.41 - .92 * t) - turn)
+            turn += .68 * (angle + side * (1.70 - 1.30 * t) - turn)
+            turn += side*.14*wave
         axes = cos(turn), sin(turn)
         length = reach * recipe.reach * rng.uniform(0.80, 1.26) * (1.16 - 0.46 * t)
         # Inner forks carry hanging secondary growth. The short outer
@@ -207,12 +291,14 @@ def _shoots(recipe, arm, lod):
         rise = 0.15 * y + rng.uniform(0.04, 0.19) + 0.19 * (t - 0.50)
         if lod == 0:
             # Fan the sprays above the main fold, still following the elbow.
-            # _frame samples this same path for the visible woody daughter.
-            rise += .18 * (1.14 - .55 * t)
-            bank *= .96
+            # _seat fits the accompanying wood to its final centre line.
+            rise += .215 * (1.14 - .55 * t) + .075*wave
+            bank *= .795
+            length *= 1.095 + .094*wave
+            twist += .12*wave
         tip = partial(
             _shoot_point, base, axes, length, bank, droop, rise,
-            0.48 if lod == 0 else 0.7, twist, lod == 0,
+            (.448 + .069*curl) if lod == 0 else .7, twist, lod == 0,
         )
         uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
         color = shade(tint, rng.uniform(0.86, 1.12))
@@ -221,20 +307,13 @@ def _shoots(recipe, arm, lod):
             # 1.69x that of fir at the cutout threshold. These tints are
             # packed in sRGB. Keep some contrast on the terminal needles.
             color = shade(color, .92 if cell == 0 else .84, -.48)
-        # Spend one secondary quad on the main rib. Keep the first fork
-        # split at .54 because its elbow also anchors the solid daughter.
-        cuts = (0.0, 0.54, 1.0) if lod == 0 and j < min(3, recipe.forks)-1 else (0.0, 1.0)
-        yield tip, axes, uv, color, cuts
+        yield tip, axes, uv, color, _spans(lod, recipe, j)
 
 
 def _bough(out, lod, recipe, arm):
     _, _, key, cell, y, angle, reach, drop, roll, tint = arm
     d, k = cos(angle), sin(angle)
     folded = lod == 0 and cell != 3
-    # Short, asymmetric fringes on the sheltered side of the rib. Preserve
-    # the attachment itself. Only the close live sprays use this fold.
-    fringe = (0.12 + 0.37 * recipe.hang) * (0.93 + 0.27 * sin(key))
-
     # Coarse sprays stand in for both the primary rib and the folded
     # underside. Roll them around the live branch axis, retaining its
     # attachment, daughter joint and direction of roll.
@@ -244,16 +323,10 @@ def _bough(out, lod, recipe, arm):
         bank = side * (0.13 if lod == 1 else 0.28) * (0.91 + 0.18 * y + 0.16 * sin(key))
 
     def main(edge, t):
+        if folded:
+            return _folded_point(recipe, arm, edge, t)
         x, h, z = _joint(y, reach, drop, angle, t)
         w = (0.365 + 0.19 * sin(pi * t)) * (1, 1.13, 1.26)[lod] * edge * reach
-        if folded:
-            w *= (0.86 + 0.11 * sin(2 * angle + t * 4 + edge) - 0.08 * t)
-            h -= abs(w) * fringe * (0.36 + 0.64 * sin(pi * t)) * (1 + 0.35 * edge * cos(angle))
-            # One side trails the other. Keep the two woody joints
-            # (edge zero) and the stem fixed, even on a bent tree.
-            sweep = w * (0.28 * sin(key + 2.6 * t)) * t
-            x += d * sweep
-            z += k * sweep
         h += w * bank
         return (x - k * w, h + w * roll * (0.4 + 0.6 * t), z + d * w)
 
@@ -339,21 +412,40 @@ def _radius(arm):
     return min(.018, .009 + .016*arm[6]) * (1 - .34*arm[4])
 
 
-def _frame(bark, arm, transform, recipe, sides):
-    tier, i, key, cell, y, angle, reach, drop, roll, tint = arm
-    if reach < 0.14:
-        return
-    x0, y0, z0 = transform(0.0, y, 0.0)
+def _allocation(arms, growth):
+    """Trade two fourth facets for one extra bend on a long exposed arm."""
+    def priority(a):
+        _, _, key, dry, y, _, reach, drop, *_ = a
+        weight = 1.18 if dry == 3 else 1.
+        visibility = (.55 + .45*(1-y)) * weight
+        return ((reach + .82*abs(drop))*visibility, key)
+
+    order = sorted((priority(a) for a in arms if a[6] >= .14), reverse=True)
+    # A three-sided path with two intervals costs nine triangles, a
+    # third interval costs six. Reserve the original collar and roots.
+    available = max(0, len(order) - sum(sides for _, _, _, sides in growth))
+    return {key: (5 if i < available//2 else 4 if i*2 < available else 3)
+            for i, (_, key) in enumerate(order)}
+
+
+def _frame(bark, arm, transform, daughter, cost):
+    _, _, key, cell, y, angle, reach, drop, *_ = arm
 
     def joint(t):
         return transform(*_joint(y, reach, drop, angle, t))
 
-    radius = _radius(arm)
-    _limb(bark, ((x0, y0, z0), joint(0.31), joint(0.70)), radius, 0xCEC8BD, sides)
+    radius = .81 * _radius(arm)
+    path = [joint(0.), joint(.31), joint(.70)]
+    widths = [radius, .63*radius, 0.]
+    if cost == 5:
+        # Resample the curved path between the two attachment sites.
+        path.insert(2, joint(.49 + .054*sin(key)))
+        widths.insert(2, .35*radius)
+    branches.sweep(bark, path, widths, 4 if cost == 4 else 3, 0xCEC8BD,
+                   angle + .71*sin(key), .46, 5.6, .22)
     if reach > 0.25 and cell != 3 and (key % 3 != 0):
-        daughter, *_ = next(_shoots(recipe, arm, 0))
-        points = [transform(*daughter(0.0, f)) for f in (0.0, 0.54, 0.88)]
-        _limb(bark, points, 0.52 * radius, 0xBCB7AB, 3)
+        branches.sweep(bark, daughter, [.255*radius, .15*radius, 0.], 3,
+                       0xBCB7AB, angle, .46, 5.6, .11)
 
 
 def _scale(out, envelope):
@@ -372,10 +464,13 @@ def _parts(lod, form, variant):
     recipe = habitat.library()[0][form]
     out = []
     arms = list(_arms(form, variant))
+    starts = {}
     for arm in arms:
         tier, i = arm[:2]
         if lod == 2 and (tier in (0, 3, 5, 8, 11) or i % 2 == 1):
             continue
+        if lod == 0 and arm[3] != 3:
+            starts[arm[2]] = len(out)
         _bough(out, lod, recipe, arm)
 
     leader = len(out)
@@ -409,24 +504,23 @@ def _parts(lod, form, variant):
         tuple(width * v for v in z),
     )
     transform = _scale(out, bounds)
-    leaves = tuple((*transform(*v[:3]), *v[3:]) for v in out)
+    leaves = [(*transform(*v[:3]), *v[3:]) for v in out]
     wood = []
     if lod == 0:
         wood = nature.pine_trunk()
         growth = list(_base_growth(recipe.seed, variant, form))
-        # _limb emits three triangles per radial side. Move one side from
-        # each of the thinnest primary twigs to the visible base. Every
-        # branch, daughter fork, shadow caster and triangle budget survives.
-        fine = sorted((_radius(arm), arm[2]) for arm in arms if arm[6] >= .14)
-        cost = sum(sides for _, _, _, sides in growth)
-        trim = {key for _, key in fine[:cost]}
+        costs = _allocation(arms, growth)
         first = len(wood)
         for points, radius, tint, sides in growth:
             _limb(wood, points, radius, tint, sides)
         weld_normals(wood, start=first, crease_cos=-.10)
         for arm in arms:
-            _frame(wood, arm, transform, recipe, 3 if arm[2] in trim else 4)
-    return leaves, tuple(wood)
+            key = arm[2]
+            daughter = (_seat(leaves, starts[key], arm, recipe, transform, bounds)
+                        if key in starts else None)
+            if key in costs:
+                _frame(wood, arm, transform, daughter, costs[key])
+    return tuple(leaves), tuple(wood)
 
 
 def pine(lod, form=0, variant=0):

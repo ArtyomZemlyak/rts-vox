@@ -8,8 +8,8 @@ from pathlib import Path
 from random import Random
 import struct
 
-from .geometry import box, quad, shade, triangle, weld_normals
-from . import conifers
+from .geometry import box, quad, shade, sub, triangle, weld_normals
+from . import branches, conifers
 
 DEST = Path(__file__).resolve().parents[2] / "data/asset-studio/world/range-industrial.bin"
 STEEL, SLATE, PALE = 0x7B8A8D, 0x39464E, 0xE5ECEA
@@ -238,7 +238,11 @@ def deciduous(seed, weeping):
     def along(a, b, t):
         return tuple(v + (w-v)*t for v,w in zip(a,b))
 
-    def branch(a, b, ra, rb, sides=6, twig=False):
+    stem = []
+    seam = None
+
+    def branch(a, b, ra, rb, sides, trunk=False, leader=False):
+        nonlocal seam
         # Bend in two planes and transport a common radial frame along
         # the local tangents. Arc length keeps bark off the UV singularity
         # that a horizontal branch would have with world-height mapping.
@@ -248,7 +252,7 @@ def deciduous(seed, weeping):
         side = normalized(cross(tangent, (0,0,1) if abs(tangent[2]) < .88 else (1,0,0)))
         back = cross(tangent, side)
         secondary = sides < 7 or ra < .029
-        n = 2 if twig or length < .1 else 4 if secondary else 3
+        n = 2 if length < .1 else 4 if secondary else 3
         bias = length * (.13 if secondary else .051)
         q = stem_rng.uniform(-1,1)*bias
         r = stem_rng.uniform(-1,1)*bias
@@ -264,7 +268,7 @@ def deciduous(seed, weeping):
             points.append(p)
         points.append(b)
         rings = []
-        distance = a[1]
+        distance = -seam[1]/7 if trunk and seam else a[1]
         cols = []
         base = 0xDDD9CF if weeping else 0xB49F92
         for j, p in enumerate(points):
@@ -277,22 +281,52 @@ def deciduous(seed, weeping):
             if j:
                 distance += hypot(*(v-u for u,v in zip(points[j-1],p)))
             ring = []
-            for i in range(sides):
-                angle = tau*i/sides
+            # 12 -> 10 -> 8 -> 7 -> 7 -> apex. One transitional side
+            # pays for the change from open pipes to one continuous stem.
+            count = sides + int(leader and j == 1)
+            for i in range(count):
+                angle = tau*i/count
                 swell = 1+.115*cos(angle*3+phase)+.055*cos(angle*5+phase*.6+t*.8)
                 limb = offset(p,side,radius*swell*cos(angle))
                 ring.append(offset(limb,back,radius*swell*sin(angle)))
             tone = .65 if p[1] < .05 else (.81 if j == 0 else .98)
             cols.append(shade(base,tone*stem_rng.uniform(.94,1.04)))
             rings.append((ring, -distance*7))
-        for j, ((one,v0),(two,v1)) in enumerate(zip(rings,rings[1:])):
+        if trunk:
+            stem.extend(points[1:] if stem else points)
+            if seam:
+                rings[0], cols[0] = seam[:2], seam[2]
+            seam = (*rings[-1], cols[-1])
+        for j, ((one, v0), (two, v1)) in enumerate(zip(rings, rings[1:])):
+            lo, hi = cols[j], cols[j+1]
+            if leader and j == n-1:
+                for i in range(len(one)):
+                    u = i/len(one)
+                    w = (i+1)/len(one)
+                    triangle(bark, one[i], one[(i+1)%len(one)], b, hi,
+                             uvs=((u,v0),(w,v0),((u+w)*.5,v1)), colors=(lo,lo,hi))
+                continue
+            if len(one) != len(two):
+                # Advance the side whose next azimuth comes first. Each
+                # shared rim edge is used exactly once in each direction.
+                m, k = len(one), len(two)
+                x = z = 0
+                while x < m or z < k:
+                    edge = ((x/m, v0), (z/k, v1))
+                    if (x+1)*k <= (z+1)*m:
+                        triangle(bark, one[x%m], one[(x+1)%m], two[z%k], hi,
+                                 uvs=(edge[0], ((x+1)/m,v0), edge[1]), colors=(lo,lo,hi))
+                        x += 1
+                    else:
+                        triangle(bark, one[x%m], two[(z+1)%k], two[z%k], hi,
+                                 uvs=(edge[0], ((z+1)/k,v1), edge[1]), colors=(lo,hi,hi))
+                        z += 1
+                continue
             for i in range(sides):
                 k = (i+1)%sides
                 u0,u1 = i/sides,(i+1)/sides
-                lo,hi = cols[j],cols[j+1]
                 quad(bark, one[i], one[k], two[k], two[i], hi,
                      uvs=((u0,v0),(u1,v0),(u1,v1),(u0,v1)), colors=(lo,lo,hi,hi))
-        return points[n//2]
 
     # Published local envelope. A long shoot may thin a cluster on the
     # exposed side, but may not move the branch tip or expand the bounds.
@@ -384,11 +418,11 @@ def deciduous(seed, weeping):
     middle, top = (-.03,.524,.048), (.06,.851,-.005)
     knee = (-.006,.082,.009)
     butt = (.003, .021, -.003)
-    branch(foot, butt, .082, .061, 12)
-    branch(butt, knee, .062, .043, 12)
-    branch(knee, fork, .044, .034, 12)
-    branch(fork, middle, .036, .026, 10)
-    branch(middle, top, .027, .009, 7)
+    branch(foot, butt, .082, .061, 12, trunk=True)
+    branch(butt, knee, .062, .043, 12, trunk=True)
+    branch(knee, fork, .044, .034, 12, trunk=True)
+    branch(fork, middle, .036, .026, 10, trunk=True)
+    branch(middle, top, .027, .009, 7, trunk=True, leader=True)
     # The first roots support the stem above the soil line. Each bends
     # once over the ground before diving beneath the heightfield.
     for i in range(7):
@@ -399,33 +433,93 @@ def deciduous(seed, weeping):
         branch(start, shoulder, .031, .016, 7)
         b = a + rng.uniform(-.26,.26)
         branch(shoulder, (end*cos(b),-.044,end*sin(b)), .018, .003, 7)
-    # Stagger the outside of each crown along a phyllotactic spiral.
+
+    # Evaluate attachments on the actual swept trunk, including its lean.
+    # A chord between control points can miss a bowed stem entirely.
+    def stem_at(y):
+        for a, b in zip(stem, stem[1:]):
+            if a[1] <= y <= b[1]:
+                return along(a, b, (y-a[1])/(b[1]-a[1]))
+        raise ValueError("attachment outside trunk")
+
+    def crown_limb(index, base, fork, tips, radius, angle):
+        # A continuous leader through the fork, a smaller lateral rooted
+        # inside it and two or three tapered twigs. This replaces the old
+        # three open pipes and their short, blunt offshoots.
+        minor, leader = tips
+        extra = index % 3 != 1
+        short = hypot(*sub(minor, fork)) < .10
+        rng = Random(seed * 9701 + 419 * index)
+
+        def heading(a, b):
+            return normalized(sub(b, a))
+
+        def curve(a, b, first, last, n):
+            return list(branches.growth(a, b, first, last, n,
+                        rng.uniform(-.054, .054), rng.uniform(-.045, .019)))
+
+        def shoot(path, widths, sides, wrap):
+            pigment = 0xDCD9D0 if weeping else 0xB49F92
+            branches.sweep(bark, path, widths, sides, shade(pigment, rng.uniform(.9, 1.03)),
+                           rng.uniform(0., tau), .53, 7., wrap)
+
+        def twig(path, j, turn, width, n=3):
+            p = path[j]
+            direction = heading(path[j-1], path[j+1])
+            az = angle + turn * rng.uniform(.48, 1.41)
+            reach = min(radius*.22, hypot(*sub(path[0], path[-1]))*.44)
+            end = offset(p, (cos(az), rng.uniform(-.12, .88), sin(az)), reach)
+            axis = heading(p, end)
+            points = curve(p, end, normalized(offset(axis, direction, .58)),
+                           normalized(offset(axis, (0,1,0), .27)), n)
+            shoot(points, [width*(1-i/n) for i in range(n+1)], 3, .085)
+
+        # Shared bisector at the fork. The side branch follows the parent
+        # briefly before diverging. A short side shoot releases two spans.
+        axis, stemward = heading(base, fork), heading(fork, leader)
+        bisector = normalized(offset(axis, stemward, 1.))
+        start = normalized(offset(axis, (0,1,0), rng.uniform(-.25, .32)))
+        lower = curve(base, fork, start, bisector, 5)
+        n = 4 if short and extra else 5
+        upwards = normalized(offset(stemward, (0,1,0), .40))
+        higher = curve(fork, leader, bisector, upwards, n)
+        root = .0138 - .0051*index/17
+        widths = [root*(1.15, .92, .81, .72, .64)[i] for i in range(5)]
+        widths += [root*.56*(1-i/n)**.81 for i in range(n+1)]
+        shoot(lower[:-1]+higher, widths, 5, .25)
+        side = heading(fork, minor)
+        m = (3 if extra else 2) if short else (5 if extra else 4)
+        lateral = curve(fork, minor, normalized(offset(side, bisector, .54)),
+                        normalized(offset(side, (0,1,0), .21)), m)
+        shoot(lateral, [root*.35*(1-i/m)**.86 for i in range(m+1)],
+              4 if extra else 5, .153)
+        # Leader + lateral + offshoots cost 160 triangles, +16 with
+        # a lower twig and -20 for a short lateral in the old budget.
+        if extra:
+            twig(lower, 2, 1, root*.28, 4 if short else 3)
+        twig(lateral, m//2, -1, root*.115)
+        twig(higher, n//2, 1, root*.16)
+
+    weld_normals(bark, crease_cos=.68)
+    # Preserve the crown stream. The separate wood stream no longer
+    # determines any leaf position, atlas coordinate or instance bound.
     for i in range(17):
         t = i/17
         a = i*2.39996 + rng.uniform(-.32,.32)
         radius = (.47 if weeping else .56)*(1.-.53*t*t)*rng.uniform(.82,1.09)
         start = .16+.45*t+rng.uniform(-.035,.035)
-        root, end = (knee,fork) if start < fork[1] else (fork,middle) if start < middle[1] else (middle,top)
-        base = along(root,end,(start-root[1])/(end[1]-root[1]))
         direction = a+rng.uniform(-.35,.24)
         node = (.54*radius*cos(direction), start+rng.uniform(.106,.212), .54*radius*sin(direction))
-        elbow = branch(base, node, .016-.007*t,.008)
-        if i%3 != 1:
-            heading = a+stem_rng.uniform(.44,1.17)
-            knot = offset(elbow,(cos(heading),stem_rng.uniform(.17,.95),sin(heading)),radius*.19)
-            branch(elbow,knot,.0058,.0016,4,True)
+        tips = []
         for sign in (-1,1):
             direction = a+sign*rng.uniform(.09,.39)
             length = radius*(1. if sign>0 else .71)
             height = .53+.35*t+rng.uniform(-.07,.04)
             tip = (length*cos(direction),height,length*sin(direction))
-            spur = branch(node, tip, .008,.0025, 5)
-            heading = direction+sign*stem_rng.uniform(.43,.86)
-            twig = offset(spur,(cos(heading),stem_rng.uniform(-.24,.84),sin(heading)),radius*.24)
-            branch(spur,twig,.0039,.001,4,True)
+            tips.append(tip)
             corymb(tip, rng.uniform(.125,.218), .42 if weeping and sign>0 else 0.)
+        crown_limb(i, stem_at(start), node, tips, radius, a)
     corymb(top, .185, -.34)
-    weld_normals(bark, crease_cos=.68)
     return bark, leaves
 
 
