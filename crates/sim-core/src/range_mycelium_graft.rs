@@ -189,6 +189,15 @@ impl Network {
         // One bud, one edge per tick. Neither packet IDs nor flow flags
         // are changed here. Only genuine passage can reinforce this edge.
         let p = seam.at(step + 1);
+        let depth = slots.prefix_mm(graft.tip) + edge_mm(seam.at(step), p);
+        if depth > FRONT_MM {
+            // A new base can be on a route completed earlier in this
+            // pass. Only an existing physical prefix is resumable.
+            if step > 0 {
+                self.field.as_mut().unwrap().graft = Some(graft);
+            }
+            return 0;
+        }
         let previous = self.index.get(&p).copied();
         let id = if previous.is_none() && self.nodes.len() < self.cfg.max_nodes as usize {
             self.nodes.len() as Id
@@ -198,6 +207,7 @@ impl Network {
             return 0;
         };
         self.append(ground, p, id);
+        slots.deposited.insert(id, depth);
         if step + 2 < seam.steps {
             graft.tip = id;
             self.field.as_mut().unwrap().graft = Some(graft);

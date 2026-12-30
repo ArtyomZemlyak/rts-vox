@@ -25,6 +25,10 @@ mod field_tests;
 #[path = "range_mycelium_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "range_mycelium_spread_tests.rs"]
+mod spread_tests;
+
 pub type Cell = [i32; 3];
 type Id = u32;
 
@@ -136,6 +140,18 @@ pub struct Network {
     last_source: Option<Cell>,
 }
 
+// Maximum newly deposited length of a single living front per tick.
+// Round each true 3D step up to mm, independent of pathfinding cost.
+const FRONT_MM: u32 = 16_000 / modding::clock::HZ;
+
+fn edge_mm(a: Cell, b: Cell) -> u32 {
+    match (a[0] != b[0]) as u8 + (a[1] != b[1]) as u8 + (a[2] != b[2]) as u8 {
+        1 => 100,
+        2 => 142,
+        _ => 174,
+    }
+}
+
 // Derived for one growth pass only. A dead ID may regrow on its original
 // support if ordinary routes fail. Only a saturated network can move it
 // elsewhere. A live but isolated node is never a vacancy.
@@ -145,9 +161,17 @@ struct Vacancies {
     first: usize,
     changed: bool,
     relocate: bool,
+    // Physical prefix from the previous live tissue, by newly occupied
+    // slot. A fork, fresh route or newly assigned bud inherits that depth.
+    // This small map lives for one pass, never for the whole network.
+    deposited: BTreeMap<Id, u32>,
 }
 
 impl Vacancies {
+    fn prefix_mm(&self, id: Id) -> u32 {
+        self.deposited.get(&id).copied().unwrap_or(0)
+    }
+
     fn for_pass(net: &Network) -> Self {
         let mut slots = Self {
             relocate: net.nodes.len() == net.cfg.max_nodes as usize,

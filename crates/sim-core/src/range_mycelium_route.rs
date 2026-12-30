@@ -5,19 +5,6 @@ use super::*;
 
 pub(super) const MAX_VISITED: usize = 16384;
 
-// A new collecting strand can deposit at most 16 m of tissue per second.
-// A route is extended once per tick. Charge the true 3-D edge length,
-// rounded up to millimetres. Neither the A* metric nor cargo speed changes.
-const FRONT_MM: u32 = 16_000 / modding::clock::HZ;
-
-fn edge_mm(a: Cell, b: Cell) -> u32 {
-    match (a[0] != b[0]) as u8 + (a[1] != b[1]) as u8 + (a[2] != b[2]) as u8 {
-        1 => 100,
-        2 => 142,
-        _ => 174,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Mark {
     pub cost: u32,
@@ -263,14 +250,21 @@ impl Route {
             let at = net.nodes[self.tip as usize].at;
             let previous = net.index.get(&p).copied();
             let live = previous.filter(|&i| net.nodes[i as usize].live);
-            if paced && live.is_none() {
+            // A second route may follow cells just deposited by the
+            // first. Walking them is free of deposition cost but cannot
+            // give the shared tip a second physical advance this tick.
+            let mut depth = 0;
+            if net.field.is_some() && live.is_none() {
                 let length = edge_mm(at, p);
-                if length > remaining {
+                depth = slots.prefix_mm(self.tip) + length;
+                if paced && (length > remaining || depth > FRONT_MM) {
                     // Keep the validated path in its saved queue. Return
                     // unused work to advance() and ultimately explore().
                     break;
                 }
-                remaining -= length;
+                if paced {
+                    remaining -= length;
+                }
             }
             self.path.pop_front();
             *budget -= 1;
@@ -307,6 +301,11 @@ impl Route {
                     return false;
                 };
                 net.append(w, p, self.tip);
+                // Repairs keep their prior priority and speed, but fresh
+                // repair tissue cannot accelerate an ordinary branch.
+                if depth != 0 {
+                    slots.deposited.insert(self.tip, depth);
+                }
             }
         }
         !self.path.is_empty() || !self.open.is_empty() || !self.deferred.is_empty()

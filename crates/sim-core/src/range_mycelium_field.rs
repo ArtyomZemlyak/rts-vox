@@ -1284,6 +1284,10 @@ impl Network {
             0
         };
         let mut inserted = fused != 0;
+        // Keep resting tips in their real queues. They still count
+        // towards fan capacity, can be retired by sprout, and resume
+        // next tick without a special phase or a new saved flag.
+        let mut resting = Vec::new();
         for _ in fused..budget {
             if self.nodes.len() >= self.cfg.max_nodes as usize && !slots.available() {
                 break;
@@ -1297,19 +1301,42 @@ impl Network {
                 f.steps.is_multiple_of(stride)
             };
             f.steps = f.steps.wrapping_add(1);
-            let tip =
-                if (side && !f.laterals.is_empty()) || f.leaders.is_empty() || leads >= leading {
-                    f.laterals.pop_front()
-                } else {
-                    leads += 1;
-                    f.leaders.pop_front()
-                };
-            let Some(mut tip) = tip else {
-                break;
+            // A newly split child shares its parent's physical prefix.
+            // Skip exhausted tips before spending a terrain probe. Keep
+            // the ordinary leading quota and share work among ready tips.
+            let take = |q: &mut VecDeque<Tip>| {
+                let i = q.iter().position(|t| {
+                    slots.prefix_mm(t.id) + 100 <= FRONT_MM && !resting.contains(t)
+                })?;
+                q.remove(i)
             };
+            let tip = if side || leads >= leading {
+                take(&mut f.laterals).or_else(|| {
+                    if leads < leading { take(&mut f.leaders) } else { None }
+                })
+            } else {
+                take(&mut f.leaders).or_else(|| take(&mut f.laterals))
+            };
+            let Some(mut tip) = tip else { break };
             let Some((p, error)) = self.sense(ground, tip, slots) else {
+                leads += u32::from(tip.depth == 0);
                 continue;
             };
+            let at = self.nodes[tip.id as usize].at;
+            let depth = slots.prefix_mm(tip.id) + edge_mm(at, p);
+            if depth > FRONT_MM {
+                // The best direction is diagonal or climbing. Do not
+                // force an axial detour to spend the last millimetres.
+                resting.push(tip);
+                let f = self.field.as_mut().unwrap();
+                if tip.depth == 0 {
+                    f.leaders.push_back(tip);
+                } else {
+                    f.laterals.push_back(tip);
+                }
+                continue;
+            }
+            leads += u32::from(tip.depth == 0);
             let previous = self.index.get(&p).copied();
             let id = if previous.is_none() && self.nodes.len() < self.cfg.max_nodes as usize {
                 self.nodes.len() as Id
@@ -1319,6 +1346,7 @@ impl Network {
                 continue;
             };
             self.append(ground, p, id);
+            slots.deposited.insert(id, depth);
             inserted = true;
             tip.id = id;
             tip.error = error;
