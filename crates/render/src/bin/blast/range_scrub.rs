@@ -345,6 +345,35 @@ fn runner(drift: Vec2, child: u32, seed: u32, forked: bool) -> (Vec2, f32) {
     (drift * along + drift.perp() * across, 1. - 0.13 * rank)
 }
 
+// Seeded group positions, the understory, and grass_floor share this
+// windrow. In decimetres its wavelengths are 144 along, 57.6 across.
+fn cohort_band(u: i32, v: i32, clump: f32) -> f32 {
+    let along = (3 * u + 4 * v).div_euclid(10);
+    let across = (4 * u - 3 * v).div_euclid(4) + ((clump - 0.5) * 54.).round() as i32;
+    range_fringes::patch(along, across, 72, [83, 137])
+}
+
+// Align colonies with the contour above a gentle grade. On a flat
+// meadow the long axis of the fertile band is the default. Preserve
+// seeded local deflection, so a flat pad never grows parallel rows.
+fn cohort_axis(grade: Vec2, drift: Vec2) -> Vec2 {
+    let line = if grade.length_squared() > 0.012 {
+        grade.normalize().perp()
+    } else {
+        Vec2::new(0.6, 0.8)
+    };
+    let axis = if line.dot(drift) < 0. { -line } else { line };
+    (axis + 0.66 * drift).normalize()
+}
+
+// A hooked runner with young tips. Bound the support radius by the old
+// colony extent so the site checks are still local to the same patch.
+fn cohort_offset(along: Vec2, angle: f32, distance: f32, bend: f32) -> Vec2 {
+    let (across, forward) = angle.sin_cos();
+    let arc = 0.32 * across + 0.36 * bend * distance * forward * forward;
+    (along * forward + along.perp() * arc).clamp_length_max(1.)
+}
+
 /// One site per survey cell. Bound dense sites per tile independently, so
 /// a fertile valley on one side of the map cannot starve the other side.
 const BUNCH_LIMIT: usize = 304;
@@ -382,10 +411,7 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 // An oblique 14 x 6 m band crosses several original colonies.
                 // Thin whole families before placing children so the same gaps
                 // survive in the near mesh and in the distant root shadow.
-                let along = (3 * u + 4 * v).div_euclid(10);
-                let across = (4 * u - 3 * v).div_euclid(4)
-                    + ((site.clump - 0.5) * 54.).round() as i32;
-                let band = range_fringes::patch(along, across, 72, [83, 137]);
+                let band = cohort_band(u, v, site.clump);
                 let shelter = 0.66 * band + 0.19 * site.clump + 0.10 * site.cover
                     + 0.05 * site.edge + 0.12 * (wet - 0.22);
                 let t = ((shelter - 0.26) / 0.40).clamp(0., 1.);
@@ -402,6 +428,11 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 let x = u - PITCH / 2 + (seed % PITCH as u32) as i32;
                 let z = v - PITCH / 2 + ((seed >> 8) % PITCH as u32) as i32;
                 let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
+                let drift = if fields.layers() == render::ground_survey::LAYERS {
+                    cohort_axis(plant_grade(fields, u, v), drift)
+                } else {
+                    drift
+                };
                 let count = 4 + (seed >> 22) % 3;
                 let adult = 3.3 + 4.2 * roll(seed, 14) + 1.6 * wet + 2.5 * mass;
                 for child in 0..count {
@@ -626,6 +657,15 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
                     - 0.39 * scree + rooting)
                     .clamp(0., 1.);
             let chance = 0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge + 0.26 * shelf;
+            // Redistribute the existing trials. Dry gaps stay open while
+            // low plants and bushes can share the same moist strips.
+            let chance = if !pg_authored && fields.layers() == render::ground_survey::LAYERS {
+                let band = cohort_band(x, z, habitat.clump);
+                let fill = ((band - 0.22) * 1.85 + 0.44 * (moisture - 0.25)).clamp(0., 1.);
+                chance * (0.30 + 1.22 * fill)
+            } else {
+                chance
+            };
             if roll(seed, 3) <= chance {
                 plant(Thicket {
                     x,
@@ -771,17 +811,34 @@ impl Understory {
                 } else {
                     3.6 + 8.6 * r(6).powi(2) + 1.4 * moisture + 2.8 * patch
                 };
-                let along = downhill(sim, x, z, 15)
-                    .try_normalize()
-                    .map(Vec2::perp)
-                    .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
+                let cohorts = !pg_authored && fields.layers() == render::ground_survey::LAYERS;
+                let drift = || Vec2::from_angle(r(11) * std::f32::consts::TAU);
+                let grade = downhill(sim, x, z, 15);
+                let along = if cohorts {
+                    cohort_axis(grade, drift())
+                } else {
+                    grade.try_normalize().map(Vec2::perp).unwrap_or_else(drift)
+                };
+                let bend = 2. * r(88) - 1.;
                 let count = 4 + seed % 5 + (6. * patch) as u32;
                 for i in 0..count {
                     let angle = r(12 + i) * std::f32::consts::TAU;
                     let radius = r(29 + i).powf(0.78) * extent;
-                    let radial = along * angle.cos() + along.perp() * angle.sin() * 0.54;
+                    let radial = if cohorts {
+                        cohort_offset(along, angle, radius / extent, bend)
+                    } else {
+                        along * angle.cos() + along.perp() * angle.sin() * 0.54
+                    };
                     let px = x + (radial.x * radius) as i32;
                     let pz = z + (radial.y * radius) as i32;
+                    if cohorts
+                        && (px as u32 >= fields.size[0]
+                            || pz as u32 >= fields.size[1]
+                            || fields.filtered(px, pz, 1, 0) < 0.49
+                            || fields.filtered(px, pz, 5, 2) > 0.09)
+                    {
+                        continue;
+                    }
                     if (bank && !disturbed_bank(px, pz)) || fields.service_wear(px, pz) > 0.16 {
                         continue;
                     }
@@ -1006,7 +1063,7 @@ pub(super) fn publish(
             Arc::make_mut(cover).repaint(&changed, |coord, bed| {
                 if let Some(t) = state.tiles.get(&coord) {
                     let mut stamp = |b: &Bush, woody: bool| {
-                        if !pg_authored && !floodplain {
+                        if !pg_authored && !floodplain && fields.layers() != render::ground_survey::LAYERS {
                             bed.root(b.base, b.radius, woody);
                             return;
                         }
@@ -1034,6 +1091,25 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cohort_follows_grade_and_keeps_the_original_radius() {
+        for i in 0..48 {
+            let a = (i as f32) * std::f32::consts::TAU / 48.;
+            let drift = Vec2::from_angle(a);
+            let line = cohort_axis(Vec2::X, drift);
+            assert!(line.y.abs() > 0.82);
+            let flat = cohort_axis(Vec2::ZERO, drift);
+            assert!(flat.dot(Vec2::new(0.6, 0.8)).abs() > 0.82);
+            for bend in [-1., 0., 1.] {
+                let p = cohort_offset(line, a, 1., bend);
+                assert!(p.is_finite() && p.length_squared() < 1.00001);
+            }
+        }
+        let left = cohort_offset(Vec2::Y, 0., 1., 1.);
+        let right = cohort_offset(Vec2::Y, 0., 1., -1.);
+        assert!(left.x < -0.3 && right.x > 0.3);
+    }
+
     #[test]
     fn one_water_source_cannot_spawn_three_colonies() {
         assert_eq!(bank_growth(true, 1., 1., 1., 1.), 1.);

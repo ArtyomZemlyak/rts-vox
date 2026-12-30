@@ -8,6 +8,7 @@
 //! sky openness, bent sky normals, diffuse valley bounce transfer, and clear
 //! water optical extinction in `< 100 ms` on `10000 x 10000` (`625 x 625`) maps.
 
+mod ecology;
 mod hinterland;
 
 use crate::ground_survey::{GroundSurvey, HEADER, LAYERS, MAX_BYTES};
@@ -1040,7 +1041,12 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
     let (p7_slice, rest) = rest.split_at_mut(plane_bytes);
     let (p8_slice, rest) = rest.split_at_mut(plane_bytes);
     let (p9_slice, rest) = rest.split_at_mut(plane_bytes);
-    let (p10_slice, _p11_to_13) = rest.split_at_mut(plane_bytes);
+    let (p10_slice, exterior) = rest.split_at_mut(plane_bytes);
+
+    // Borrow a quarter of the unfilled exterior plane during packing. No
+    // persistent layer, allocation or write to the physical height field.
+    let run = &mut exterior[..n];
+    ecology::runoff(run, nx, &cols, &normals, &rock_mask, &verge_signed);
 
     let datum = map.ground_level as f32;
     let sqrt_soil = Vec3::new(0.19f32.sqrt(), 0.16f32.sqrt(), 0.12f32.sqrt());
@@ -1091,7 +1097,11 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
                     }
                 }
                 let forest = (forest_sum / count).clamp(0.0, 1.0);
-                let scree = (upper_rock * smoothstep(0.58, 0.94, nrm.y) * (1.0 - sh_reach * 0.6))
+                // Coarse debris stops first. Finer soil stores moisture on
+                // flatter ground beyond it. Leave open water, bank reach,
+                // wash (also used by margin()), and road geometry alone.
+                let (grit, fines) = ecology::deposit(run[idx], nrm.y, sh_reach, conc, open);
+                let scree = (upper_rock.max(grit) * smoothstep(0.58, 0.94, nrm.y) * (1.0 - sh_reach * 0.6))
                     .clamp(0.0, 1.0);
 
                 let is_hard_pad = matches!(mat, 2 | 3 | 12);
@@ -1105,7 +1115,8 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
                 let moisture = if submerged {
                     1.0
                 } else {
-                    (0.18 + 0.56 * sh_reach + 0.24 * conc.max(0.0) + 0.12 * forest - 0.16 * rock)
+                    (0.18 + 0.56 * sh_reach + 0.24 * conc.max(0.0) + 0.12 * forest
+                        - 0.16 * rock + 0.30 * fines)
                         .clamp(0.04, 1.0)
                 };
                 let base_turf = match mat {
@@ -1118,7 +1129,8 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
                     0.0
                 } else {
                     (base_turf * (1.0 - 0.85 * rock) * (1.0 - 0.90 * on_road)
-                        + 0.16 * moisture * (1.0 - rock))
+                        + 0.16 * moisture * (1.0 - rock)
+                        + base_turf * (0.14 * fines - 0.40 * grit))
                         .clamp(0.0, 1.0)
                 };
 
@@ -1128,7 +1140,8 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
                 } else {
                     (sh_reach * nrm.y * 0.92).clamp(0.0, 1.0)
                 };
-                let wind_shelter = (0.5 + 0.36 * conc + 0.14 * forest).clamp(0.12, 0.96);
+                let wind_shelter =
+                    (0.5 + 0.36 * conc + 0.14 * forest + 0.13 * fines).clamp(0.12, 0.96);
 
                 let traffic = if is_hard_pad { 0.0 } else { 1.0 };
                 let bank = (smoothstep(0.05, 0.28, slope) * (1.0 - rock) * (1.0 - sh_reach * 0.5))
@@ -1257,6 +1270,7 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
         );
     }
 
+    run.fill(0);
     let bounds = (surroundings && map.ground_level > 0).then(|| {
         hinterland::pack(&mut pixels, &heights, nx, nz, map.ground_level as f32, key)
     });
@@ -1407,6 +1421,11 @@ mod tests {
         let decoded = GroundSurvey::decode(raw_header.into()).unwrap();
         decoded.validate_for(&map).unwrap();
         assert_eq!(pack.pixels(), decoded.pixels());
+        // No pending runoff data in a portable pack, even for the ridge above.
+        let [nx, nz] = pack.grid();
+        let n = (nx * nz) as usize;
+        assert_eq!(pack.pixels().len(), 14 * 4 * n);
+        assert!(pack.pixels()[11 * 4 * n..].iter().all(|&b| b == 0));
         assert_eq!(pack.layers(), decoded.layers());
         assert_eq!(pack.suns, decoded.suns);
         assert_eq!(pack.apron, decoded.apron);
