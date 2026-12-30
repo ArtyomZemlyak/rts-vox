@@ -1272,7 +1272,9 @@ fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<G
 
     run.fill(0);
     let bounds = (surroundings && map.ground_level > 0).then(|| {
-        hinterland::pack(&mut pixels, &heights, nx, nz, map.ground_level as f32, key)
+        hinterland::pack(
+            &mut pixels, &heights, &cols, nx, nz, map.ground_level as f32, key,
+        )
     });
     let mut survey = GroundSurvey::from_runtime_planes(pixels, key, size, suns);
     survey.exterior = bounds;

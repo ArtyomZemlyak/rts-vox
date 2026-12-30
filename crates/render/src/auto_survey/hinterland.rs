@@ -10,6 +10,7 @@ struct Shelf<'a> {
     datum: f32,
     seed: u32,
     scale: f32,
+    uplands: [Vec<f32>; 4],
 }
 
 #[inline]
@@ -38,7 +39,87 @@ fn field(p: Vec2, seed: u32) -> f32 {
     )
 }
 
+// The immediate rim can be flat even where a high range rises behind it.
+// Keep one broad elevation per edge sample. Require three consecutive
+// inland measurements of dry natural ground to reject props and needles.
+fn uplands(cols: &[[u16; 4]], nx: usize, nz: usize, datum: f32) -> [Vec<f32>; 4] {
+    let depth = (nx.min(nz) / 8).min(12);
+    std::array::from_fn(|side| {
+        if depth < 6 {
+            return Vec::new();
+        }
+        let count = if side < 2 { nx } else { nz };
+        let mut sustained = vec![0.0_f32; count];
+        for (i, peak) in sustained.iter_mut().enumerate() {
+            let (mut prev, mut before) = (0.0_f32, 0.0_f32);
+            for j in 0..depth {
+                let index = match side {
+                    0 => j * nx + i,
+                    1 => (nz - 1 - j) * nx + i,
+                    2 => i * nx + j,
+                    _ => i * nx + nx - 1 - j,
+                };
+                let [h, mat, water, flags] = cols[index];
+                let relief = if matches!(mat, 6 | 7) && water <= h && flags & 2 == 0 {
+                    (f32::from(h) - datum).max(0.)
+                } else {
+                    0.
+                };
+                *peak = (*peak).max(relief.min(prev).min(before));
+                (before, prev) = (prev, relief);
+            }
+        }
+        // Triangular filter over 14.4 m along the strike. Zero extension at
+        // corners is deliberate. Each side tapers out before the diagonal.
+        (0..count)
+            .map(|i| {
+                let mut sum = 0.;
+                for j in i.saturating_sub(4)..=(i + 4).min(count - 1) {
+                    sum += (5 - i.abs_diff(j)) as f32 * sustained[j];
+                }
+                sum / 25.
+            })
+            .collect()
+    })
+}
+
 impl Shelf<'_> {
+    // Transfer broad relief to an offset spur of the exterior fold.
+    // Keep the first survey step, subtract existing gullies and retain the
+    // sightline envelope. Do not mirror local peaks across the boundary.
+    fn spur(&self, q: Vec2, d: f32, rim: f32, bend: f32, signal: f32, rise: f32) -> f32 {
+        let pitch = PITCH as f32;
+        if d <= pitch || d >= self.scale * 0.52 {
+            return rise;
+        }
+        let (side, s, length) = if q.x == 0. || q.x == self.size.x {
+            (2 + usize::from(q.x > 0.), q.y, self.size.y)
+        } else {
+            (usize::from(q.y > 0.), q.x, self.size.x)
+        };
+        let line = &self.uplands[side];
+        if line.is_empty() || s <= 0. || s >= length {
+            return rise;
+        }
+        let direction = if self.seed & (1 << side) != 0 { 1. } else { -1. };
+        let along = s + direction * d * (0.21 + 0.34 * bend);
+        let i = (along / pitch - 0.5).clamp(0., (line.len() - 1) as f32);
+        let j = i as usize;
+        let relief = mix(line[j], line[(j + 1).min(line.len() - 1)], i - j as f32);
+        let mass = relief - (rim - self.datum).max(0.) - pitch;
+        if mass <= 6. {
+            return rise;
+        }
+        let reach = 6. * pitch;
+        let gain = smoothstep(0., reach, s.min(length - s))
+            * smoothstep(pitch, reach, d)
+            * (1. - smoothstep(0.24 * self.scale, 0.52 * self.scale, d))
+            * smoothstep(6., 55., mass);
+        let crest = (mass * (0.22 + 0.51 * signal)).min((0.105 + 0.13 * signal) * d);
+        let delta = crest - rise.max(0.);
+        rise + gain * delta.max(0.68 * delta)
+    }
+
     fn border(&self, p: Vec2) -> f32 {
         let q = (p / PITCH as f32 - Vec2::splat(0.5)).clamp(
             Vec2::ZERO,
@@ -82,7 +163,9 @@ impl Shelf<'_> {
         let rise = self.scale * shoulder * relief;
         // Preserve the camera's downhill sightline and keep the immediate
         // margin traversable by the eye even on a 100 m battlefield.
-        (seat + rise.clamp(-d * 0.14, d * 0.24)).clamp(1., u16::MAX as f32)
+        let rise = rise.clamp(-d * 0.14, d * 0.24);
+        let signal = smoothstep(0.04, 0.89, rib - 0.35 * fold + 0.24 * notch);
+        (seat + self.spur(q, d, rim, bend, signal, rise)).clamp(1., u16::MAX as f32)
     }
 }
 
@@ -134,6 +217,7 @@ fn plane(
 pub(super) fn pack(
     pixels: &mut [u8],
     heights: &[f32],
+    cols: &[[u16; 4]],
     nx: usize,
     nz: usize,
     datum: f32,
@@ -146,6 +230,7 @@ pub(super) fn pack(
         nx,
         nz,
         edge: heights,
+        uplands: uplands(cols, nx, nz, datum),
         datum,
         seed: (key ^ (key >> 32)) as u32,
         scale: (size.min_element() * 0.82).clamp(380., 3600.),
@@ -213,6 +298,61 @@ pub(super) fn pack(
 mod tests {
     use super::super::{STOCK_SUNS, landscape_with_suns, synthesize};
     use modding::range::RangeLayout;
+
+    #[test]
+    fn uplands_require_a_sustained_dry_rise_on_natural_ground() {
+        let (nx, nz) = (80, 56);
+        let mut cols = vec![[80, 7, 0, 0]; nx * nz];
+        let mut fill = |col: [u16; 4], rows: usize| {
+            for j in 2..2 + rows {
+                cols[j * nx + 20..j * nx + 60].fill(col);
+            }
+            super::uplands(&cols, nx, nz, 80.)
+        };
+        assert_eq!(fill([180, 6, 0, 0], 2)[0][40], 0.);
+        for col in [[180, 6, 181, 0], [180, 7, 0, 2], [180, 17, 0, 0], [180, 8, 0, 0]] {
+            assert_eq!(fill(col, 3)[0][40], 0.);
+        }
+        let a = fill([180, 6, 0, 0], 3);
+        assert_eq!(a[0][40], 100.);
+        assert_eq!(a[0][19], 40.);
+        assert!(a[1..].iter().flatten().all(|v| *v == 0.));
+        let tiny = super::uplands(&[[140, 6, 0, 0]; 64], 8, 8, 80.);
+        assert!(tiny.iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn spur_joins_the_rim_without_exceeding_the_sightline() {
+        use super::{Shelf, Vec2};
+        let shelf = Shelf {
+            size: Vec2::splat(1536.),
+            nx: 96,
+            nz: 96,
+            edge: &[],
+            datum: 112.,
+            seed: 4,
+            scale: 1260.,
+            uplands: std::array::from_fn(|_| vec![140.; 96]),
+        };
+        let width = shelf.size.x;
+        for q in [Vec2::new(0., 640.), Vec2::new(width, 640.),
+                  Vec2::new(640., 0.), Vec2::new(640., width)] {
+            assert!(shelf.spur(q, 200., 112., 0., 0.9, 0.) > 32.);
+            assert_eq!(shelf.spur(q, 200., 250., 0., 0.9, 5.), 5.);
+            for d in [0., 16., 32., 80., 200., 300., 490., 700.] {
+                for k in [-0.14, -0.08, 0., 0.12, 0.24] {
+                    for signal in [0., 0.5, 1.] {
+                        let h = shelf.spur(q, d, 112., -0.15, signal, d * k);
+                        assert!(h >= -0.14 * d - 1e-4 && h <= 0.24 * d + 1e-4);
+                        if d <= 16. || d >= 700. {
+                            assert_eq!(h, d * k);
+                        }
+                        assert_eq!(shelf.spur(Vec2::ZERO, d, 112., 0., signal, d * k), d * k);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn runtime_hinterland_keeps_the_interior_and_matches_all_four_sides() {
