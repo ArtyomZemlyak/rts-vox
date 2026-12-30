@@ -85,7 +85,7 @@ fn select_survey(map: &RangeLayout, custom: Option<&SurveyOverride>) -> Option<A
     } else {
         render::auto_survey::STOCK_SUNS
     };
-    let synthesized = Arc::new(render::auto_survey::synthesize_with_suns(map, suns).ok()?);
+    let synthesized = Arc::new(render::auto_survey::landscape_with_suns(map, suns).ok()?);
     if let Ok(mut guard) = cache.lock() {
         if let Some(pos) = guard.iter().position(|(k, _)| *k == cache_key) {
             let entry = guard.remove(pos).unwrap();
@@ -309,6 +309,8 @@ mod tests {
         let alpine_survey = select_survey(&alpine, None).unwrap();
         assert_eq!(alpine_survey.suns, render::auto_survey::STOCK_SUNS);
         alpine_survey.validate_for(&alpine).unwrap();
+        assert!(alpine_survey.exterior.is_some());
+        assert_eq!(surface_quality(true, true, Some(&alpine_survey)), render::gas::GasParams::SURFACE_STANDARD);
         alpine.units.clear();
         assert!(Arc::ptr_eq(
             &alpine_survey,

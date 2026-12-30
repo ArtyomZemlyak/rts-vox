@@ -8,6 +8,8 @@
 //! sky openness, bent sky normals, diffuse valley bounce transfer, and clear
 //! water optical extinction in `< 100 ms` on `10000 x 10000` (`625 x 625`) maps.
 
+mod hinterland;
+
 use crate::ground_survey::{GroundSurvey, HEADER, LAYERS, MAX_BYTES};
 use bevy::math::{Vec2, Vec3};
 use modding::{
@@ -877,6 +879,16 @@ pub fn synthesize(map: &RangeLayout) -> Result<GroundSurvey, String> {
 /// Synthesize a complete 14-layer `GroundSurvey` (`RTSVGS05`) for `map` with
 /// explicit `[elevation, azimuth]` sun directions (radians).
 pub fn synthesize_with_suns(map: &RangeLayout, suns: [[f32; 2]; 2]) -> Result<GroundSurvey, String> {
+    build(map, suns, false)
+}
+
+/// Display fallback for maps without a matching authored backdrop. Keep the
+/// interior-only sampler available to terrain tools and headless checks.
+pub fn landscape_with_suns(map: &RangeLayout, suns: [[f32; 2]; 2]) -> Result<GroundSurvey, String> {
+    build(map, suns, true)
+}
+
+fn build(map: &RangeLayout, suns: [[f32; 2]; 2], surroundings: bool) -> Result<GroundSurvey, String> {
     let size = [map.size[0], map.size[2]];
     if size
         .iter()
@@ -1245,7 +1257,12 @@ pub fn synthesize_with_suns(map: &RangeLayout, suns: [[f32; 2]; 2]) -> Result<Gr
         );
     }
 
-    Ok(GroundSurvey::from_runtime_planes(pixels, key, size, suns))
+    let bounds = (surroundings && map.ground_level > 0).then(|| {
+        hinterland::pack(&mut pixels, &heights, nx, nz, map.ground_level as f32, key)
+    });
+    let mut survey = GroundSurvey::from_runtime_planes(pixels, key, size, suns);
+    survey.exterior = bounds;
+    Ok(survey)
 }
 
 #[cfg(test)]

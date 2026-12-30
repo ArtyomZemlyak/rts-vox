@@ -169,7 +169,9 @@ impl Exterior {
             self.installed = None;
             return;
         };
-        if p.world_quality.z <= 1.5
+        // The exterior is also present on standard runtime surveys. Match
+        // range_fringes visibility without unlocking authored material layers.
+        if p.world_quality.x <= 0.5
             || p.survey_grid.x <= 0.
             || p.look.y != 0.
             || p.section.truncate().length_squared() > 0.5
