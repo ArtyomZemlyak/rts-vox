@@ -1207,7 +1207,8 @@ fn natural_ground(layout: Option<&RangeLayout>, x: i32, z: i32) -> i32 {
         layout
             .mounds
             .iter()
-            .filter_map(|mound| mound.height(x, z))
+            .enumerate()
+            .filter_map(|(i, _)| layout.mound_height(i, x, z))
             .chain(
                 layout
                     .peaks

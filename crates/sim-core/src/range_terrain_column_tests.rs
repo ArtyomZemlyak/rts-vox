@@ -697,3 +697,113 @@ fn geological_strata_columns_match_point_voxels_across_canyons_peaks_and_courses
         assert!(seen.contains(&stratum), "missing stratum {stratum}");
     }
 }
+
+#[test]
+fn ore_lenses_column_runs_and_points_keep_real_overlays_and_expose_the_substrate() {
+    let mut layout = modding::map_studio::plain(512,48).unwrap();
+    layout.authored_surface = true;
+    layout.blocks = vec![
+        RangeBlock { min: [70,18,82], max: [112,58,108], material: 3 },
+        RangeBlock { min: [70,18,82], max: [112,58,108], material: 17 },
+        RangeBlock { min: [85,23,93], max: [109,45,105], material: 19 },
+        RangeBlock { min: [87,32,94], max: [92,53,98], material: 0 },
+    ];
+    let mut shaped = layout.clone();
+    shaped.ore_lenses = Some(modding::range::OreLenses { seed: 39 });
+    assert!(!RangeTerrain::changed_areas(&layout, &shaped).is_empty());
+    let gen = RangeTerrain::new(true, Some(shaped.clone()));
+    let mut seen = [false; 20];
+    for z in 82..108 {
+        for x in 70..112 {
+            let c = gen.column_of(x, z);
+            let mut data = [u16::MAX; 40];
+            gen.column(x, z, 18, &mut data);
+            for (index,&m) in data.iter().enumerate() {
+                let y = 18+index as u32;
+                let expected = shaped.blocks.iter().rev().find_map(|b| {
+                    let (lo,hi,mat) = shaped.block_span(b,x as i32,z as i32)?;
+                    (lo..hi).contains(&(y as i32)).then_some(mat)
+                }).unwrap();
+                assert_eq!(m,expected);
+                assert_eq!(gen.at(&c,x,y,z),expected);
+                assert_eq!(gen.material(x,y,z),expected);
+                seen[expected as usize] = true;
+            }
+        }
+    }
+    assert!(seen[0] && seen[3] && seen[17] && seen[19]);
+}
+
+#[test]
+fn ore_lenses_snapshot_keeps_edited_voxel_and_collision() {
+    let mut map = modding::map_studio::plain(512,48).unwrap();
+    map.authored_surface = true;
+    map.ore_lenses = Some(modding::range::OreLenses { seed: 39 });
+    map.blocks.push(RangeBlock { min: [70,34,82], max: [112,48,108], material: 18 });
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut sim = BlastRange::with_layout(cfg,map).unwrap();
+    assert!(sim.world.solid(91,47,95));
+    assert_eq!(sim.world.material(91,47,95),18);
+    sim.world.queue_edit(voxel::Edit::dig_if(91,47,95,18));
+    sim.world.flush();
+    assert!(!sim.world.solid(91,47,95));
+    assert_eq!(sim.world.material(91,47,95),0);
+    let restored = BlastRange::restore(sim.config,&sim.snapshot()).unwrap();
+    assert_eq!(restored.state_hash(),sim.state_hash());
+    assert_eq!(restored.layout.as_ref().unwrap().ore_lenses,Some(modding::range::OreLenses { seed: 39 }));
+    assert_eq!(restored.world.material(91,47,95),0);
+    assert!(!restored.world.solid(91,47,95));
+    assert_eq!(restored.world.material(91,46,95),18);
+}
+
+#[test]
+fn rockbed_ore_lenses_survive_edits_resets_and_replay() {
+    use modding::range::{OreLenses, RangeMound, Rockbed};
+    let mut layout = modding::map_studio::plain(512,48).unwrap();
+    layout.authored_surface = true;
+    layout.mounds.push(RangeMound { min: [70,48,80], max: [211,135,183] });
+    layout.rock_mounds = vec![0];
+    layout.blocks.push(RangeBlock { min: [119,30,108], max: [161,48,154], material: 18 });
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let validator = placement::Validator::default();
+    let mut sim = BlastRange::with_layout(config, layout.clone()).unwrap();
+    let legacy = sim.state_hash();
+    let mut previous = layout.clone();
+    for (bed,ore) in [(Some(4101),Some(39101)),(Some(0),Some(39101)),(None,Some(39101)),(None,None)] {
+        layout.rockbed = bed.map(|seed| Rockbed {seed});
+        layout.ore_lenses = ore.map(|seed| OreLenses {seed});
+        assert!(!RangeTerrain::changed_areas(&previous,&layout).is_empty());
+        sim = sim.rebuilt_with_layout(config,layout.clone(),&validator).unwrap();
+        let fresh = BlastRange::with_layout(config,layout.clone()).unwrap();
+        assert_eq!(sim.state_hash(),fresh.state_hash());
+        if bed.is_none() && ore.is_none() {
+            assert_eq!(sim.state_hash(),legacy);
+        }
+        let gen = RangeTerrain::new(true,Some(layout.clone()));
+        for z in (85..183).step_by(7) {
+            for x in (72..211).step_by(9) {
+                let c = gen.column_of(x,z);
+                let y = layout.mound_height(0,x as i32,z as i32).unwrap() as u32;
+                assert_eq!(c.soil_height(),y);
+                let mut run = [0;112];
+                gen.column(x,z,29,&mut run);
+                for k in [47,y-1,y] {
+                    let value = gen.material(x,k,z);
+                    assert_eq!(value,gen.at(&c,x,k,z));
+                    assert_eq!(value,run[(k-29) as usize]);
+                    assert_eq!(value,sim.world.material(x,k,z));
+                    assert_eq!(sim.world.solid(x,k,z),k<y);
+                }
+                if y>48 { assert_eq!(sim.world.material(x,y-1,z),6); }
+            }
+        }
+        assert_eq!(sim.world.material(140,47,131),18);
+        sim.world.queue_edit(voxel::Edit::dig_if(140,47,131,18));
+        sim.world.flush();
+        let restored = BlastRange::restore(sim.config,&sim.snapshot()).unwrap();
+        assert_eq!(restored.state_hash(),sim.state_hash());
+        assert!(!restored.world.solid(140,47,131));
+        assert_eq!(restored.world.material(140,47,131),0);
+        previous = layout.clone();
+    }
+}

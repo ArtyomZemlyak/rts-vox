@@ -185,9 +185,16 @@ impl Colony {
                 let candidate = sensors
                     .iter()
                     .filter_map(|s| {
-                        let x = s.at[0].clamp(b.min[0], b.max[0] - 1);
-                        let z = s.at[2].clamp(b.min[2], b.max[2] - 1);
-                        let p = [x, b.max[1] - 1, z];
+                        // Reject far sensors cheaply before resolving lens depth.
+                        // This test can only exclude the envelope. Authorise
+                        // the actual candidate separately in full 3D.
+                        let nearest = std::array::from_fn(|a| {
+                            s.at[a].clamp(b.min[a], b.max[a] - 1)
+                        });
+                        if !s.contains(nearest) {
+                            return None;
+                        }
+                        let p = map.block_top_toward(b, s.at[0], s.at[2]);
                         s.contains(p).then_some(p)
                     })
                     .next();
@@ -201,9 +208,8 @@ impl Colony {
             if !mineral(b.material) {
                 continue;
             }
-            let x = seed.root[0].clamp(b.min[0], b.max[0] - 1);
-            let z = seed.root[2].clamp(b.min[2], b.max[2] - 1);
-            self.consider(&sim.world, seed, [x, b.max[1] - 1, z]);
+            let p = map.block_top_toward(b, seed.root[0], seed.root[2]);
+            self.consider(&sim.world, seed, p);
         }
     }
 

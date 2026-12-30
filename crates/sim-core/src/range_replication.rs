@@ -450,7 +450,8 @@ impl BlastRange {
             }
             let center = [0, 2].map(|axis| b.min[axis] + (b.max[axis] - b.min[axis]) / 2);
             consider(center);
-            consider([0, 2].map(|axis| u.at[axis].clamp(b.min[axis], b.max[axis] - 1)));
+            let [x, _, z] = map.block_top_toward(b, u.at[0], u.at[2]);
+            consider([x, z]);
             let sample = [0, 2].map(|axis| {
                 let width = (b.max[axis] - b.min[axis]) as usize;
                 let stride = if axis == 0 { 31 } else { 47 };

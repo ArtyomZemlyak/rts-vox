@@ -55,7 +55,18 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
     } else {
         b"surface/1\0".as_slice()
     };
-    checksum([domain, text.as_bytes()])
+    // Empty extra bytes preserve the original key exactly. Retain the
+    // lens-only byte order for layouts authored before structural beds.
+    let mut extra = Vec::new();
+    if let Some(lenses) = map.ore_lenses {
+        extra.extend_from_slice(b"ore-lenses/1\0");
+        extra.extend_from_slice(&lenses.seed.to_le_bytes());
+    }
+    if let Some(bed) = map.rockbed {
+        extra.extend_from_slice(b"rockbed/1\0");
+        extra.extend_from_slice(&bed.seed.to_le_bytes());
+    }
+    checksum([domain, extra.as_slice(), text.as_bytes()])
 }
 
 #[cfg(test)]
@@ -66,6 +77,13 @@ mod tests {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-alpine-pass.ron")).unwrap();
         let k = terrain_key(&map);
+        map.ore_lenses = Some(crate::range::OreLenses { seed: 0 });
+        let lenses = terrain_key(&map);
+        assert_ne!(k, lenses);
+        map.ore_lenses = Some(crate::range::OreLenses { seed: 1 });
+        assert_ne!(lenses, terrain_key(&map));
+        map.ore_lenses = None;
+        assert_eq!(k, terrain_key(&map));
         map.scattered_forest = true;
         assert_ne!(k, terrain_key(&map));
         map.scattered_forest = false;

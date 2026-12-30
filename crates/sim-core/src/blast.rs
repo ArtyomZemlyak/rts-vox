@@ -3225,7 +3225,7 @@ impl RangeTerrain {
                     .unwrap_or(self.ground_level());
                 bin.mounds
                     .iter()
-                    .filter_map(|&i| r.mounds[i].height(x as i32, z as i32))
+                    .filter_map(|&i| r.mound_height(i, x as i32, z as i32))
                     .chain(
                         bin.peaks
                             .iter()
@@ -3264,7 +3264,7 @@ impl RangeTerrain {
             ground > self.ground_level() as u32
                 && (bin.mounds.iter().any(|&i| {
                     r.rock_mounds.contains(&(i as u16))
-                        && r.mounds[i].height(x as i32, z as i32) == Some(ground as i32)
+                        && r.mound_height(i, x as i32, z as i32) == Some(ground as i32)
                 }) || bin.peaks.iter().any(|&i| {
                     r.peaks[i].height(x as i32, z as i32, self.ground_level())
                         == Some(ground as i32)
@@ -3355,6 +3355,11 @@ impl RangeTerrain {
                 areas.push((r.clear_min.map(|v| v - 28), r.clear_max.map(|v| v + 28)));
             }
         }
+        if old.ore_lenses != next.ore_lenses {
+            for b in old.blocks.iter().chain(&next.blocks).filter(|b| matches!(b.material, 17..=19)) {
+                areas.push(([b.min[0], b.min[2]], [b.max[0], b.max[2]]));
+            }
+        }
         let (old_blocks, next_blocks) = changed_span(&old.blocks, &next.blocks);
         for b in old.blocks[old_blocks]
             .iter()
@@ -3362,7 +3367,13 @@ impl RangeTerrain {
         {
             areas.push(([b.min[0], b.min[2]], [b.max[0], b.max[2]]));
         }
-        let (old_mounds, next_mounds) = changed_span(&old.mounds, &next.mounds);
+        // A profile change can affect equal ordered ends. Retain the same
+        // tree and shoulder margin as every other mound edit.
+        let (old_mounds, next_mounds) = if old.rockbed != next.rockbed && !old.rock_mounds.is_empty() {
+            (0..old.mounds.len(), 0..next.mounds.len())
+        } else {
+            changed_span(&old.mounds, &next.mounds)
+        };
         for m in old.mounds[old_mounds]
             .iter()
             .chain(&next.mounds[next_mounds])
@@ -3558,13 +3569,7 @@ impl RangeTerrain {
                     .rev()
                     .map(|&i| &r.blocks[i])
                     .filter(|b| b.material != modding::water::MATERIAL)
-                    .filter(|b| {
-                        x as i32 >= b.min[0]
-                            && (x as i32) < b.max[0]
-                            && z as i32 >= b.min[2]
-                            && (z as i32) < b.max[2]
-                    })
-                    .map(|b| (b.min[1], b.max[1], b.material)),
+                    .filter_map(|b| r.block_span(b, x as i32, z as i32)),
             );
         }
         let course = self
@@ -4024,13 +4029,10 @@ impl Generator for RangeTerrain {
         if let Some(r) = &self.layout {
             for &i in bin.blocks.iter().rev() {
                 let b = &r.blocks[i];
-                if b.material != modding::water::MATERIAL
-                    && xi >= b.min[0]
-                    && xi < b.max[0]
-                    && zi >= b.min[2]
-                    && zi < b.max[2]
-                {
-                    push_block((b.min[1], b.max[1], b.material));
+                if b.material != modding::water::MATERIAL {
+                    if let Some(span) = r.block_span(b, xi, zi) {
+                        push_block(span);
+                    }
                 }
             }
         }
@@ -4308,7 +4310,9 @@ impl Generator for RangeTerrain {
                 .map(|&i| &r.blocks[i])
                 .find(|b| {
                     b.material != modding::water::MATERIAL
-                        && b.contains([x as i32, y as i32, z as i32])
+                        && y as i32 >= b.min[1] && (y as i32) < b.max[1]
+                        && r.block_span(b, x as i32, z as i32)
+                            .is_some_and(|(lo, hi, _)| (lo..hi).contains(&(y as i32)))
                 })
             {
                 return b.material;
@@ -8787,6 +8791,24 @@ impl BlastRange {
                     || b.material == modding::water::MATERIAL
                     || result.granular.tuning.material(b.material).is_some()
                 {
+                    continue;
+                }
+                if l.is_ore_lens(b) {
+                    // The corners of the old bounding box may all be empty.
+                    // Wake actual side cells of a suspended lab outcrop.
+                    for x in [b.min[0], b.max[0] - 1] {
+                        for z in [b.min[2], b.max[2] - 1] {
+                            let [i, _, j] = l.block_top_toward(b, x, z);
+                            if let Some((lo, hi, _)) = l.block_span(b, i, j) {
+                                for y in [lo, hi - 1] {
+                                    let [x, y, z] = [i, y, j].map(|a| a as u32);
+                                    result.collapse_backlog.insert(voxel::Edit::put(
+                                        x, y, z, result.world.material(x, y, z),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 for k in 0..8 {

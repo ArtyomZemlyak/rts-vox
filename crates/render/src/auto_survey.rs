@@ -584,7 +584,7 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
                 // Highest rock-forming feature (rock mounds, peaks, ridges) at this column.
                 let mut rock_h = i32::MIN;
                 for &mi in &bin.mounds {
-                    if let Some(mh) = map.mounds[mi].height(wx, wz) {
+                    if let Some(mh) = map.mound_height(mi, wx, wz) {
                         mound_h = mound_h.max(mh);
                         if map.rock_mounds.contains(&(mi as u16)) {
                             rock_h = rock_h.max(mh);
@@ -656,7 +656,7 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
                             rock_h >= cg_i
                                 && (bin.mounds.iter().any(|&mi| {
                                     map.rock_mounds.contains(&(mi as u16))
-                                        && map.mounds[mi].height(wx, wz) == Some(cg_i)
+                                        && map.mound_height(mi, wx, wz) == Some(cg_i)
                                 }) || bin.peaks.iter().any(|&pi| {
                                     let (lo, hi) = peak_bounds[pi];
                                     wx >= lo[0]
@@ -768,14 +768,10 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
                 }
                 for &bi in bin.blocks.iter().rev() {
                     let b = &map.blocks[bi];
-                    if b.material != modding::water::MATERIAL
-                        && wx >= b.min[0]
-                        && wx < b.max[0]
-                        && wz >= b.min[2]
-                        && wz < b.max[2]
-                        && b.max[1] > b.min[1]
-                    {
-                        push_span((b.min[1], b.max[1], b.material));
+                    if b.material != modding::water::MATERIAL && b.max[1] > b.min[1] {
+                        if let Some(span) = map.block_span(b, wx, wz) {
+                            push_span(span);
+                        }
                     }
                 }
                 let spans: &[(i32, i32, u16)] = if spill_spans.is_empty() {
@@ -1644,6 +1640,40 @@ mod tests {
             assert_eq!(got, exp, "world ({wx}, {wz}) diverged: fast={got:?} sim={exp:?}");
         }
         assert!(compared * 2 > fast.len(), "too few comparable cells: {compared}");
+    }
+
+    #[test]
+    fn rockbed_and_ore_lenses_fast_survey_match_simulation() {
+        let mut map = modding::map_studio::plain(512,48).unwrap();
+        map.authored_surface = true;
+        map.rockbed = Some(modding::range::Rockbed { seed: 4101 });
+        map.ore_lenses = Some(modding::range::OreLenses { seed: 39101 });
+        map.mounds = vec![RangeMound { min: [64,48,64], max: [211,140,213] }];
+        map.rock_mounds = vec![0];
+        map.blocks = vec![RangeBlock { min: [268,47,250], max: [411,48,376], material: 17 }];
+        let fast = sample_columns_fast(&map,32,32);
+        assert!(fast.iter().any(|c| c[0]>100 && c[1]==6));
+        assert!(fast.iter().any(|c| c[1]==17));
+        assert_eq!(fast,RangeTerrain::survey_layout(map));
+    }
+
+    #[test]
+    fn ore_lenses_fast_survey_samples_the_physical_footprint() {
+        let mut map = modding::map_studio::plain(512,48).unwrap();
+        map.authored_surface = true;
+        map.ore_lenses = Some(modding::range::OreLenses { seed: 39101 });
+        map.blocks = vec![RangeBlock { min: [64,47,64], max: [224,48,224], material: 17 }];
+        let old = RangeTerrain::survey_layout(map.clone());
+        let fast = sample_columns_fast(&map,32,32);
+        let mut visible = 0;
+        for j in 4..14 {
+            for i in 4..14 {
+                let k = j*32+i;
+                assert_eq!(fast[k][..2],old[k][..2]);
+                visible += usize::from(old[k][1]==17);
+            }
+        }
+        assert!((30..80).contains(&visible));
     }
 
     #[test]

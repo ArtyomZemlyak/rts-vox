@@ -444,7 +444,7 @@ impl<'a> Watch<'a> {
                 layout
                     .blocks
                     .iter()
-                    .filter(|b| is_roof(b) || is_viaduct_deck(b)),
+                    .filter(|b| !layout.is_ore_lens(b) && (is_roof(b) || is_viaduct_deck(b))),
             );
         }
         for span in dynamic_spans {
@@ -546,8 +546,12 @@ pub(super) fn fracture_iter_budgeted_lazy_with_spans<C>(
     material: impl Fn(&C, u16) -> Option<(u32, u32, u32)>,
 ) -> usize {
     let mut torn = 0;
-    let has_roofs = layout.is_some_and(|l| l.blocks.iter().any(is_roof));
-    let has_viaducts = layout.is_some_and(|l| l.blocks.iter().any(is_viaduct_deck));
+    // A mineral envelope has no rectangular plate or bridge span. Ordinary
+    // connectivity and live support probes still see its actual voxels.
+    let has_roofs = layout.is_some_and(|l| l.blocks.iter().any(|b| is_roof(b) && !l.is_ore_lens(b)));
+    let has_viaducts = layout.is_some_and(|l| {
+        l.blocks.iter().any(|b| is_viaduct_deck(b) && !l.is_ore_lens(b))
+    });
     if !has_roofs && !has_viaducts && dynamic_spans.is_empty() {
         return torn;
     }
@@ -558,7 +562,7 @@ pub(super) fn fracture_iter_budgeted_lazy_with_spans<C>(
         let sx = roof.max[0] - roof.min[0];
         let sz = roof.max[2] - roof.min[2];
         let thick = roof.max[1] - roof.min[1];
-        if !is_roof(roof) {
+        if !is_roof(roof) || layout.is_ore_lens(roof) {
             continue;
         }
         let Some((strength, density, bend_span)) = material(ctx, roof.material) else {
@@ -810,7 +814,7 @@ pub(super) fn fracture_iter_budgeted_lazy_with_spans<C>(
     // Segmented viaduct decks from static layout blocks.
     if let Some(layout) = layout {
         for deck in &layout.blocks {
-            if !is_viaduct_deck(deck) || !near.may_reach(deck) {
+            if !is_viaduct_deck(deck) || layout.is_ore_lens(deck) || !near.may_reach(deck) {
                 continue;
             }
             let piers: Vec<&RangeBlock> = layout
@@ -2749,4 +2753,18 @@ mod tests {
             "severing the pier of a dynamic rail bridge must detach its span"
         );
     }
+}
+
+
+#[test]
+fn ore_lenses_skip_rectangular_plate_watches_only_when_enabled() {
+    let mut map = modding::map_studio::plain(1024, 48).unwrap();
+    map.blocks = vec![
+        RangeBlock { min: [64, 40, 64], max: [128, 48, 128], material: 18 },
+        RangeBlock { min: [64, 40, 164], max: [700, 48, 228], material: 19 },
+        RangeBlock { min: [64, 92, 64], max: [128, 99, 128], material: 3 },
+    ];
+    assert_eq!(Watch::of(&map).0.len(), 3);
+    map.ore_lenses = Some(modding::range::OreLenses { seed: 0 });
+    assert_eq!(Watch::of(&map).0, vec![&map.blocks[2]]);
 }

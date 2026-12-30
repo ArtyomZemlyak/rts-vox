@@ -11,6 +11,14 @@ const MAX_PACKED_HEIGHT_SAMPLES: u64 = 2_000_000;
 mod relief;
 pub use relief::ReliefPatch;
 
+#[path = "range_rockbed.rs"]
+mod rockbed;
+pub use rockbed::Rockbed;
+
+#[path = "range_ore_lenses.rs"]
+mod ore;
+pub use ore::OreLenses;
+
 #[path = "range_forest.rs"]
 mod forest;
 pub use forest::TreeSite;
@@ -1115,24 +1123,21 @@ impl RangeRidge {
         result
     }
 }
-impl RangeMound {
-    pub fn height(&self, x: i32, z: i32) -> Option<i32> {
-        if x < self.min[0] || x >= self.max[0] || z < self.min[2] || z >= self.max[2] {
-            return None;
-        }
-        // Fixed-point ellipse and squared falloff give a level foot and rounded crest.
-        // All intermediates fit i64 even at the catalogue's maximum dimensions.
-        const Q: i64 = 1024;
-        let norm = |v: i32, axis: usize| {
-            (2 * i64::from(v) - i64::from(self.min[axis]) - i64::from(self.max[axis])).abs() * Q
-                / i64::from(self.max[axis] - self.min[axis])
-        };
-        let nx = norm(x, 0);
-        let nz = norm(z, 2);
-        let t = (Q * Q - nx * nx - nz * nz).max(0);
-        Some(self.min[1] + (i64::from(self.max[1] - self.min[1]) * t * t / (Q * Q * Q * Q)) as i32)
-    }
+fn mix(mut n: u32) -> u32 {
+    n ^= n >> 16;
+    n = n.wrapping_mul(0x7feb352d);
+    n ^= n >> 15;
+    n = n.wrapping_mul(0x846ca68b);
+    n ^ (n >> 16)
 }
+
+// A change of datum or list order leaves the geology in place.
+fn feature_seed(seed: u32, at: [i32; 3]) -> u32 {
+    mix(seed
+        ^ (at[0] as u32).wrapping_mul(0x9e3779b9)
+        ^ (at[2] as u32).wrapping_mul(0x85ebca6b))
+}
+
 /// Ground-level track linking sectors. It follows the natural relief and
 /// clears trees, so vehicles can use it without a raised collision slab.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1279,6 +1284,9 @@ pub struct RangeLayout {
     pub unit_body_refs: BTreeMap<usize, usize>,
     /// Later blocks override earlier blocks, allowing cladding and cutouts.
     pub blocks: Vec<RangeBlock>,
+    /// Opt into physical lens-shaped deposits within mineral blocks only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ore_lenses: Option<OreLenses>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_debris: Vec<RangeDebris>,
     #[serde(default)]
@@ -1289,6 +1297,9 @@ pub struct RangeLayout {
     /// Indices into `mounds` whose uplift is rock rather than soil.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rock_mounds: Vec<u16>,
+    /// Optional structural profile for the selected rocky outcrops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rockbed: Option<Rockbed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub canyons: Vec<RangeCanyon>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

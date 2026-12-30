@@ -340,7 +340,8 @@ pub fn surface_height(layout: &RangeLayout, at: [i32; 2]) -> i32 {
     let raised = layout
         .mounds
         .iter()
-        .filter_map(|mound| mound.height(at[0], at[1]))
+        .enumerate()
+        .filter_map(|(i, _)| layout.mound_height(i, at[0], at[1]))
         .chain(
             layout
                 .peaks
