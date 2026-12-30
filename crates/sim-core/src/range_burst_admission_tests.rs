@@ -60,6 +60,7 @@ fn contention() -> BlastRange {
     // (ADR-649): these rounds fill exactly that half.
     for _ in 0..r.battle.tuning.max_waves / 2 {
         r.battle.rounds.push(Round {
+            switched: false,
             owner: 0,
             weapon: Weapon::Energy,
             pos: [Fx::from_int(220), Fx::from_int(80), Fx::from_int(336)],
@@ -204,6 +205,7 @@ fn round_capacity_wait_is_distinct_from_wave_capacity() {
     r.battle.rounds.clear();
     for _ in 0..r.battle.tuning.max_rounds - 1 {
         r.battle.rounds.push(Round {
+            switched: false,
             owner: 0,
             weapon: Weapon::Kinetic,
             pos: [Fx::from_int(220), Fx::from_int(80), Fx::from_int(336)],
@@ -247,4 +249,16 @@ fn a_side_waits_on_its_own_half_and_never_blocks_the_other() {
         r.battle.fire_gate(2)
     );
     assert_eq!(r.battle.fire_gate(2), Some(FireGate::Fired));
+}
+
+#[test]
+fn captured_rounds_still_occupy_the_shooting_sides_half_of_the_wave_budget() {
+    let mut r = contention();
+    // All allied slots are full of tank rounds. The tank changes hands,
+    // but its old shots must still block the allied artillery salvo.
+    assert!(r.transfer_colony_control(0, false));
+    assert!(r.battle.rounds.iter().all(|p| p.fired_by_allied(&r)));
+    orders(&mut r);
+    assert_eq!(r.battle.fire_gate(1), Some(FireGate::WaveCapacity));
+    assert_eq!(r.battle.actors[1].fired, 0);
 }

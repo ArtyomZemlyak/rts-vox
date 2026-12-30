@@ -305,6 +305,7 @@ fn razlom_wave_rounds_rotate_across_ticks_while_preserving_round_order() {
     t.razlom_wave.fracture_j_per_tick = 1_000_000_000;
     t.razlom_wave.cells_per_tick = 150;
     let mk_round = |owner: usize, z: i32| Round {
+        switched: false,
         owner,
         weapon: Weapon::Laser,
         pos: [Fx::from_int(393), Fx::from_int(wall_y), Fx::from_int(z)],
@@ -421,6 +422,7 @@ fn in_flight_razlom_front_preserves_launch_origin_and_width_across_restore() {
     r.start_battle().unwrap();
     let launch = [Fx::from_int(260), Fx::from_int(24), Fx::from_int(336)];
     r.battle.rounds.push(Round {
+        switched: false,
         owner: 0,
         weapon: Weapon::Laser,
         pos: launch,

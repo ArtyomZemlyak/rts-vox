@@ -21,6 +21,20 @@ impl BlastRange {
         };
         let Some(def) = def else { return false };
         def.allied = side;
+        // Old shots keep the faction of their launch. A later capture
+        // toggles only rounds still in flight, including the newer salvo.
+        for round in &mut self.battle.rounds {
+            if round.owner == id {
+                round.switched = !round.switched;
+            }
+        }
+        // A mobile dome belongs to the captured hull now. Damage, charge,
+        // position, overload and static shields are unaffected.
+        for shield in &mut self.shields {
+            if shield.owner_unit == Some(id) {
+                shield.allied = Some(side);
+            }
+        }
         // Published frames already carry both rosters. Revision invalidates
         // the renderer's team-dependent mesh while preserving the slot and COW body.
         self.units[id].revision = self.units[id].revision.wrapping_add(1);

@@ -899,7 +899,7 @@ fn exchange_inputs(world: &BlastRange, allied: bool) -> [u32; 12] {
     let mut explosive = [0; 2];
     let mut nearest = [DISTANCE_LIMIT; 2];
     for round in world.battle.rounds.iter().filter(|round| round.owner < world.units.len()) {
-        let side = relative_side(round.owner);
+        let side = usize::from(round.fired_by_allied(world) != allied);
         rounds[side] += 1;
         explosive[side] += u32::from(round.weapon.bursts());
         let at = round.pos.map(|component| component.to_int_trunc());

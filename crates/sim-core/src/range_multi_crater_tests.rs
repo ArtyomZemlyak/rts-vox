@@ -101,7 +101,7 @@ fn arena(edits:usize)->BlastRange {
 fn land(r:&mut BlastRange,weapon:battle::Weapon,x:i32,z:i32) {
     let y=top(&r.world,x as u32,z as u32) as i32+2;
     let pos=[x,y,z].map(Fx::from_int);
-    r.battle.rounds.push(battle::Round {owner:0,weapon,pos,previous:pos,
+    r.battle.rounds.push(battle::Round {switched: false,owner:0,weapon,pos,previous:pos,
         velocity:[Fx::ZERO,Fx::from_int(-240),Fx::ZERO],distance:Fx::from_int(1000)});
 }
 

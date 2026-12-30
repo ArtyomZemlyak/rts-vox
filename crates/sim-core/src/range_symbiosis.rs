@@ -689,7 +689,7 @@ impl Strand {
     }
 }
 
-fn eligible(k: RangeUnitKind) -> bool {
+pub(super) fn eligible(k: RangeUnitKind) -> bool {
     !k.emplacement()
         && !k.is_rail()
         && !matches!(

@@ -361,6 +361,7 @@ fn projectile_impact_events_keep_the_incident_side_of_a_tall_wall() {
         }
         let mut b = Battle::new(&r.units, 180);
         b.rounds.push(Round {
+            switched: false,
             owner: 0,
             weapon,
             pos: [Fx::from_int(299), Fx::from_int(80), Fx::from_int(336)],
@@ -566,6 +567,7 @@ fn autonomous_salvo_bypasses_saturated_round_and_wave_admission_and_restores() {
     while r.battle.rounds.len() < 66 {
         let round = &r.battle.rounds[0];
         let copy = Round {
+            switched: round.switched,
             owner: round.owner,
             weapon: round.weapon,
             pos: round.pos,
@@ -1419,6 +1421,7 @@ fn razlom_retries_a_full_fragment_pool_instead_of_losing_the_shot() {
     let mut b = Battle::new(&r.units, 180);
     let pos = [Fx::from_int(421), Fx::from_int(22), Fx::from_int(336)];
     b.rounds.push(Round {
+        switched: false,
         owner: 0,
         weapon: Weapon::Laser,
         pos,
@@ -2655,6 +2658,7 @@ fn destroying_a_command_base_wins_even_with_enemy_armour_alive() {
     battle.start_battle().unwrap();
     let in_flight = [Fx::from_int(300), Fx::from_int(150), Fx::from_int(300)];
     battle.battle.rounds.push(Round {
+        switched: false,
         owner: 0,
         weapon: Weapon::Kinetic,
         pos: in_flight,
@@ -4438,6 +4442,7 @@ fn simultaneous_impacts_keep_both_waves_and_replay() {
             ])
             .map(Fx::from_int);
         a.battle.rounds.push(Round {
+            switched: false,
             owner,
             weapon: Weapon::Blast,
             pos: p,
@@ -4512,6 +4517,7 @@ fn a_battle_armour_piercing_round_breaks_the_hull_without_a_wave() {
     let from = [core[0].sub(Fx::from_int(40)), core[1], core[2]];
     let speed = Fx::from_int(a.battle.kinetic_config.shell_speed);
     a.battle.rounds.push(Round {
+        switched: false,
         owner: 0,
         weapon: Weapon::Kinetic,
         pos: from,
@@ -4566,6 +4572,7 @@ fn a_battle_armour_piercing_round_glances_off_a_hull_side() {
         f.x.scale(Fx::from_int(280))
             .add(f.z.scale(Fx::from_int(40)));
     a.battle.rounds.push(Round {
+        switched: false,
         owner: 0,
         weapon: Weapon::Kinetic,
         pos: start,
@@ -5266,6 +5273,7 @@ fn mixed_annihilation_and_shell_waves_keep_their_material_accounting() {
     for (weapon, x) in [(Weapon::Annihilation, 280), (Weapon::Blast, 370)] {
         let at = [x, 25, 430].map(Fx::from_int);
         r.battle.rounds.push(Round {
+            switched: false,
             owner: 0,
             weapon,
             pos: at,
@@ -5975,7 +5983,7 @@ fn world_ai_armies_fire_standard_ammunition_without_annihilation() {
         sim.step();
         for round in &sim.battle.rounds {
             assert_ne!(round.weapon, Weapon::Annihilation);
-            observed.insert((sim.allied(round.owner), round.weapon as u8));
+            observed.insert((round.fired_by_allied(&sim), round.weapon as u8));
         }
     }
     for side in [true, false] {
@@ -6135,6 +6143,7 @@ fn t2_energy_round_preserves_class_power_after_owner_loss_and_save() {
     // An already emitted bolt will hit empty ground after its gun loses power.
     let p = [300, 20, 100].map(Fx::from_int);
     r.battle.rounds.push(Round {
+        switched: false,
         owner: 1,
         weapon: Weapon::Energy,
         pos: p,

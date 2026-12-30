@@ -21,7 +21,7 @@ fn salvo(r:&mut BlastRange,at:[i32;2]) {
         let [x,z]=[at[0]+dx,at[1]+dz];
         let y=r.world.column_ceiling(x as u32,z as u32).min(64) as i32+2;
         let pos=[x,y,z].map(Fx::from_int);
-        r.battle.rounds.push(battle::Round{owner:0,weapon:Weapon::Blast,pos,previous:pos,
+        r.battle.rounds.push(battle::Round{switched: false,owner:0,weapon:Weapon::Blast,pos,previous:pos,
             velocity:[Fx::ZERO,Fx::from_int(-240),Fx::ZERO],distance:Fx::from_int(1000)});
     }
 }
@@ -158,7 +158,7 @@ fn walking_blast_actual_incoming_sole_revalidates_lands_and_continues() {
     for scene in [&mut r,&mut copy] {
         for [dx,dz] in [[-2,0],[2,0],[0,2]] {
             let pos=[x+dx,61,z+dz].map(Fx::from_int);
-            scene.battle.rounds.push(battle::Round{owner:0,weapon:Weapon::Blast,pos,previous:pos,
+            scene.battle.rounds.push(battle::Round{switched: false,owner:0,weapon:Weapon::Blast,pos,previous:pos,
                 velocity:[Fx::ZERO,Fx::from_int(-240),Fx::ZERO],distance:Fx::from_int(1000)});
         }
     }

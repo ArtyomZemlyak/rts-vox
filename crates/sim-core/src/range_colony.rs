@@ -398,6 +398,26 @@ impl BlastRange {
         {
             return None;
         }
+        // A switched round is only possible for a capturable unit now
+        // owned by a colony that can seize it. Old unmarked saves retain
+        // their historical interpretation, including on unrelated maps.
+        let capture_side = self
+            .layout
+            .as_ref()
+            .and_then(|m| m.colony)
+            .filter(|seed| {
+                use modding::range_colony::Attack;
+                matches!(seed.attack, Attack::Seize | Attack::Mixed)
+            })
+            .map(|seed| seed.allied);
+        for shot in &self.battle.rounds {
+            if shot.switched
+                && (capture_side != Some(self.allied(shot.owner))
+                    || !super::symbiosis::eligible(self.units.get(shot.owner)?.kind))
+            {
+                return None;
+            }
+        }
         let Some(mut c) = saved else {
             return self.colony.is_none().then_some(());
         };

@@ -227,9 +227,18 @@ struct ProjectileLaunch {
     artillery_velocity: Option<[Fx; 3]>,
     ready: u32,
 }
+// Only the flight record uses this bit. A round launched before a
+// capture can share a physical shooter with a later, opposing round.
+// Ordinary saves retain the original byte sequence and record length.
+const ROUND_SWITCHED: u8 = 1 << 7;
+const _: () = assert!(Weapon::COUNT <= ROUND_SWITCHED as usize);
+
 #[derive(Clone, Copy)]
 pub struct Round {
     pub owner: usize,
+    // Parity of ownership changes since launch. Kept with the projectile
+    // through ricochets, admission deferrals and published frame copies.
+    pub(super) switched: bool,
     pub weapon: Weapon,
     pub pos: [Fx; 3],
     pub previous: [Fx; 3],
@@ -237,6 +246,12 @@ pub struct Round {
     distance: Fx,
 }
 impl Round {
+    /// Historical faction of this shot. The owner slot remains authoritative
+    /// for muzzle identity, collision exclusions and camera tracking.
+    pub fn fired_by_allied(&self, world: &BlastRange) -> bool {
+        world.allied(self.owner) ^ self.switched
+    }
+
     /// A high-explosive shell: its impact starts a wave, and waves are
     /// bounded with the shells still in flight.
     fn bursts(&self) -> bool {
@@ -918,7 +933,7 @@ impl Battle {
             b.usize(r.owner);
             // Earlier snapshots wrote a bool here: 0 and 1 keep their
             // meaning, 2 is the armour-piercing round (ADR-456).
-            b.u8(r.weapon as u8);
+            b.u8(r.weapon as u8 | if r.switched { ROUND_SWITCHED } else { 0 });
             for v in r.pos.into_iter().chain(r.velocity) {
                 b.fx(v);
             }
@@ -1059,7 +1074,11 @@ impl Battle {
         }
         for _ in 0..n {
             let owner = s.usize();
-            let weapon = Weapon::from_code(s.u8())?;
+            let code = s.u8();
+            let switched = code & ROUND_SWITCHED != 0;
+            // The host checks the capture mode, current side and chassis
+            // after restoring the complete roster and its colony.
+            let weapon = Weapon::from_code(code & !ROUND_SWITCHED)?;
             if (weapon == Weapon::Lightning
                 || (weapon == Weapon::Laser
                     && (owner >= units.len() || units[owner].kind != RangeUnitKind::RazlomT3)))
@@ -1090,6 +1109,7 @@ impl Battle {
                 return None;
             }
             self.rounds.push(Round {
+                switched,
                 owner,
                 weapon,
                 pos,
@@ -4895,6 +4915,7 @@ impl BlastRange {
                     direction.map(|v| v.div(length).mul(Fx::from_int(b.tuning.razlom_wave.speed)));
                 completed("orders_misc");
                 b.rounds.push(Round {
+                    switched: false,
                     owner: id,
                     weapon: Weapon::Laser,
                     pos: centre,
@@ -5181,7 +5202,7 @@ impl BlastRange {
                 }
             }
             for r in b.rounds.iter().filter(|r| r.bursts()) {
-                by_side[side_of(r.owner)] += 1;
+                by_side[usize::from(!r.fired_by_allied(self))] += 1;
             }
         }
         let mut blocked = [false; 2];
@@ -5328,6 +5349,7 @@ impl BlastRange {
                 );
             }
             b.rounds.push(Round {
+                switched: false,
                 owner: id,
                 weapon,
                 pos: muzzle,
@@ -5467,7 +5489,7 @@ impl BlastRange {
                 let q: [Fx; 3] =
                     std::array::from_fn(|k| r.pos[k].add(delta[k].mul(Fx::from_ratio(i, steps))));
                 let p = q.map(Fx::to_int_trunc);
-                if let Some(s) = self.dome_crossed_for(prev, p, Some(self.allied(r.owner))) {
+                if let Some(s) = self.dome_crossed_for(prev, p, Some(r.fired_by_allied(self))) {
                     shield = Some(s);
                     hit = Some(p);
                     contact = q;
@@ -5550,7 +5572,7 @@ impl BlastRange {
                     wave_config.material_energy_j = wave_config
                         .material_energy_j
                         .saturating_sub((reserved / 1000) as u32);
-                    let side = (r.owner < self.units.len()).then(|| self.allied(r.owner));
+                    let side = (r.owner < self.units.len()).then(|| r.fired_by_allied(self));
                     let mut wave = Explosion::begin_impact(
                         &self.world,
                         at,
@@ -5941,6 +5963,10 @@ mod wave_budget_tests;
 #[cfg(test)]
 #[path = "range_foundation_tests.rs"]
 mod foundation_tests;
+#[cfg(test)]
+#[path = "range_round_capture_tests.rs"]
+mod round_capture_tests;
+
 #[cfg(test)]
 #[path = "range_battle_tests.rs"]
 mod tests;

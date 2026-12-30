@@ -96,7 +96,7 @@ pub(super) fn proposals(
         let bounds = body.bounds();
         let ground = height(world, actor);
         for round in world.battle.rounds.iter().filter(|round| {
-            world.allied(round.owner) != allied && round.weapon != Weapon::MachineGun
+            round.fired_by_allied(world) != allied && round.weapon != Weapon::MachineGun
         }) {
             let step = std::array::from_fn(|i| round.pos[i].sub(round.previous[i]));
             let Some(incoming) = approach(round.pos, step, actor.position, bounds, span) else {

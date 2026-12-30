@@ -70,6 +70,7 @@ fn land(r: &mut BlastRange, weapon: Weapon, centre: [i32; 2], count: usize) {
         let y = ground(r, x, z) + 2;
         let pos = [Fx::from_int(x), Fx::from_int(y), Fx::from_int(z)];
         r.battle.rounds.push(Round {
+            switched: false,
             owner: 0,
             weapon,
             pos,
