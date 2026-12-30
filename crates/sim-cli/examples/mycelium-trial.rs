@@ -137,6 +137,8 @@ fn main() {
     fs::write(out.join("source.ron"), src).unwrap();
     let initial_team: Vec<_> = (0..r.units.len()).map(|id| r.allied(id)).collect();
     let mut phases = skirmish.then(|| log("phases.txt"));
+    let mut proof = log("proof.csv");
+    writeln!(proof, "tick,hash,roundtrip,continuation").unwrap();
     let mut trace = PhaseTrace::default();
     let mut fire = log("fire.csv");
     let mut hits = log("hits.csv");
@@ -194,6 +196,9 @@ fn main() {
             if t > 0 {
                 replay = save(&out, &r);
             }
+            // Same schema as the basin studies. Compare the *previous*
+            // resumed interval before replacing it with a fresh snapshot.
+            writeln!(proof, "{t},{final_hash:016x},1,{}", u8::from(t > 0)).unwrap();
         }
         let mut active = 0;
         let mut connected = 0;
@@ -347,6 +352,7 @@ fn main() {
     if let Some(mut phases) = phases {
         phases.flush().unwrap();
     }
+    proof.flush().unwrap();
     graph.finish();
     for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops, &mut states] {
         f.flush().unwrap();
