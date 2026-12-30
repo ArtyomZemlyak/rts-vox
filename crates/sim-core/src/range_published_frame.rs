@@ -297,7 +297,7 @@ pub struct PublishedSimFrame {
     battle_configs: Option<[ExplosionConfig; 9]>,
     battle_wave_progress: Vec<battle::WaveProgress>,
     battle_fire_trace: Option<Vec<battle::FireGate>>,
-    battle_shot_audit: Option<Vec<battle::ShotAudit>>,
+    battle_shot_audit: Option<Box<battle::ShotLog>>,
     fragments: Vec<Fragment>,
     chunk_cache: Vec<(u64, u64, Box<Chunk>)>,
     reusable_chunks: Vec<(u64, u64, Option<Box<Chunk>>)>,

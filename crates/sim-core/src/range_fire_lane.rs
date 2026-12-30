@@ -201,6 +201,36 @@ struct Flight {
     left: Fx,
 }
 
+// Diagnostic only. Reuse the exact sweep, including wrecks, shields and
+// terrain precedence. Truncation must never masquerade as a clear lane.
+pub(super) fn forecast(r: &BlastRange, shot: &Round, gravity: i32) -> Forecast {
+    let allied = shot.fired_by_allied(r);
+    let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
+    let start = shot.pos.map(Fx::to_int_trunc);
+    let end = horizon(shot.pos, shot.velocity.map(|v| v.mul(dt)), shot.distance);
+    let bodies: Vec<_> = r.units.iter().enumerate().filter_map(|(i, u)| {
+        if i == shot.owner {
+            return None;
+        }
+        let bounds = u.bounds();
+        overlaps(start, end, bounds).then_some((i, bounds))
+    }).collect();
+    let mut hit = None;
+    let lane = Flight {
+        pos: shot.pos,
+        velocity: shot.velocity,
+        gravity,
+        left: shot.distance,
+    }.observe(r, allied, &bodies, 128, |step, receiver| {
+        let alive = match receiver {
+            ContactReceiver::Body { id, .. } => Some(r.units[id].status.alive),
+            _ => None,
+        };
+        hit = Some(Forecast::Hit { step, receiver, alive });
+    });
+    hit.unwrap_or(if lane.is_some() { Forecast::Expired } else { Forecast::Limited })
+}
+
 impl Flight {
     // Same quantisation, gravity order, shield, cover and unit ordering as
     // battle_flight. None means an unobstructed but unfinished look-ahead.
@@ -211,6 +241,17 @@ impl Flight {
         bodies: &[(usize, Bounds)],
         ticks: u32,
     ) -> Option<Lane> {
+        self.observe(r, allied, bodies, ticks, |_, _| {})
+    }
+
+    fn observe(
+        self,
+        r: &BlastRange,
+        allied: bool,
+        bodies: &[(usize, Bounds)],
+        ticks: u32,
+        mut contact: impl FnMut(u32, ContactReceiver),
+    ) -> Option<Lane> {
         let Self {
             mut pos,
             mut velocity,
@@ -219,7 +260,7 @@ impl Flight {
         } = self;
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
         let protected = |i: usize| r.units[i].status.alive && r.allied(i) == allied;
-        for _ in 0..ticks {
+        for step in 0..ticks {
             velocity[1] = velocity[1].sub(Fx::from_int(gravity).mul(dt));
             let delta = velocity.map(|v| v.mul(dt));
             let steps = (delta
@@ -234,16 +275,21 @@ impl Flight {
                 let q: [Fx; 3] =
                     std::array::from_fn(|k| pos[k].add(delta[k].mul(Fx::from_ratio(i, steps))));
                 let cell = q.map(Fx::to_int_trunc);
-                if !r.shields.is_empty() && r.dome_crossed_for(prev, cell, Some(allied)).is_some() {
-                    return Some(Lane::Clear); // attacking a hostile shield is useful
+                if !r.shields.is_empty() {
+                    if let Some(id) = r.dome_crossed_for(prev, cell, Some(allied)) {
+                        contact(step + 1, ContactReceiver::Shield(id));
+                        return Some(Lane::Clear); // attacking a hostile shield is useful
+                    }
                 }
                 if material(&r.world, cell) != 0 {
+                    contact(step + 1, ContactReceiver::Terrain);
                     return Some(Lane::Cover);
                 }
                 for &(j, (lo, hi)) in bodies {
                     if (0..3).all(|k| cell[k] >= lo[k] && cell[k] <= hi[k])
                         && r.units[j].solid(cell)
                     {
+                        contact(step + 1, ContactReceiver::Body { id: j, allied: r.allied(j) });
                         return Some(if protected(j) {
                             Lane::Friendly
                         } else if !r.units[j].status.alive {

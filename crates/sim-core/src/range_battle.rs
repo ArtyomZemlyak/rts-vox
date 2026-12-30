@@ -270,6 +270,10 @@ pub struct Burst {
 }
 #[path = "range_fire_lane.rs"]
 mod fire_lane;
+#[path = "range_shot_log.rs"]
+mod shot_log;
+pub use shot_log::{Forecast, ShotLink};
+pub(super) use shot_log::ShotLog;
 #[path = "range_wave_energy.rs"]
 mod energy;
 /// Divide a phase quota without losing its remainder. `turn` is the offset
@@ -293,6 +297,13 @@ pub enum ShotAudit {
         target: Option<usize>,
         point: [i32; 3],
         count: usize,
+        first_ticket: u64,
+        kind: RangeUnitKind,
+        order: Order,
+        autonomous: bool,
+        mobile_guard: bool,
+        fired_allied: bool,
+        target_side: Option<bool>,
     },
     Contact {
         owner: usize,
@@ -300,6 +311,10 @@ pub enum ShotAudit {
         fired_allied: bool,
         at: [i32; 3],
         receiver: ContactReceiver,
+        owner_now: bool,
+        lock_now: Option<usize>,
+        alive_now: Option<bool>,
+        link: Option<ShotLink>,
     },
 }
 
@@ -337,7 +352,7 @@ pub struct Battle {
     pub autonomous: bool,
     // Derived diagnostics: absent in hashes/snapshots, never read by combat.
     pub(super) fire_trace: Option<Vec<FireGate>>,
-    pub(super) shot_audit: Option<Vec<ShotAudit>>,
+    pub(super) shot_audit: Option<Box<ShotLog>>,
     ai_trace: Option<Box<crate::battle_ai_ml::trace::DecisionFrame>>,
     command_capture: Option<Box<commands::Capture>>,
     // Transient phase handoff; the command owner retains the authoritative
@@ -706,10 +721,10 @@ impl Battle {
     }
     /// Local telemetry only. Re-enable after restoring a checkpoint.
     pub fn trace_shots(&mut self, enabled: bool) {
-        self.shot_audit = enabled.then(Vec::new);
+        self.shot_audit = enabled.then(Box::<ShotLog>::default);
     }
     pub fn shot_events(&self) -> &[ShotAudit] {
-        self.shot_audit.as_deref().unwrap_or(&[])
+        self.shot_audit.as_ref().map_or(&[], |log| log.events.as_slice())
     }
     pub fn trace_fire(&mut self, enabled: bool) {
         self.fire_trace = enabled.then(|| vec![FireGate::NoTarget; self.actors.len()]);
@@ -3495,8 +3510,8 @@ impl BlastRange {
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);
         battle.impacts.clear();
-        if let Some(events) = &mut battle.shot_audit {
-            events.clear();
+        if let Some(log) = &mut battle.shot_audit {
+            log.events.clear();
         }
         battle.traces.clear();
         battle.lasers.clear();
@@ -5464,13 +5479,26 @@ impl BlastRange {
             }
         }
         record_gate(&mut b.fire_trace, id, FireGate::Fired);
-        if let Some(events) = &mut b.shot_audit {
-            events.push(ShotAudit::Launch {
+        if let Some(log) = &mut b.shot_audit {
+            let gravity = if weapon == Weapon::MachineGun || weapon.energetic() {
+                0
+            } else {
+                config.gravity
+            };
+            let first_ticket = log.launch(self, first, &b.rounds[first..], gravity);
+            log.events.push(ShotAudit::Launch {
                 owner: id,
                 weapon,
                 target: a.target,
                 point: p,
                 count,
+                first_ticket,
+                kind,
+                order: a.order,
+                autonomous: b.autonomous,
+                mobile_guard: fire_lane::guard_mobile(kind, weapon, a.order, b.autonomous, self.allied(id)),
+                fired_allied: self.allied(id),
+                target_side: a.target.map(|i| self.allied(i)),
             });
         }
         a.fired = a.fired.wrapping_add(1);
@@ -5520,6 +5548,9 @@ impl BlastRange {
         let boxes: Vec<_> = self.units.iter().map(|u| u.bounds()).collect();
         let mut razlom_work = b.tuning.razlom_wave.cells_per_tick;
         let incoming = std::mem::take(&mut b.rounds);
+        if let Some(log) = &mut b.shot_audit {
+            log.begin_flight();
+        }
         let razlom_slots: Vec<usize> = incoming
             .iter()
             .enumerate()
@@ -5635,18 +5666,23 @@ impl BlastRange {
                 });
             }
             if let Some(at) = hit {
-                if let Some(events) = &mut b.shot_audit {
+                if let Some(log) = &mut b.shot_audit {
                     let receiver = match (shield, body) {
                         (Some(i), _) => ContactReceiver::Shield(i),
                         (_, Some(id)) => ContactReceiver::Body { id, allied: self.allied(id) },
                         _ => ContactReceiver::Terrain,
                     };
-                    events.push(ShotAudit::Contact {
+                    let link = log.link(idx, body);
+                    log.events.push(ShotAudit::Contact {
                         owner: r.owner,
                         weapon: r.weapon,
                         fired_allied: r.fired_by_allied(self),
                         at,
                         receiver,
+                        owner_now: self.allied(r.owner),
+                        lock_now: b.actors.get(r.owner).and_then(|a| a.target),
+                        alive_now: body.map(|i| self.units[i].status.alive),
+                        link,
                     });
                 }
                 if let Some(i) = shield {
@@ -5685,6 +5721,9 @@ impl BlastRange {
                         r.pos = last_free;
                         r.distance = r.distance.sub(travel);
                         if r.distance > Fx::ZERO {
+                            if let Some(log) = &mut b.shot_audit {
+                                log.keep(idx, b.rounds.len(), true);
+                            }
                             b.rounds.push(r);
                         }
                     } else {
@@ -5764,6 +5803,9 @@ impl BlastRange {
                 if r.distance > Fx::ZERO
                     && super::in_flight_bounds(to, self.size, r.velocity[1], gravity)
                 {
+                    if let Some(log) = &mut b.shot_audit {
+                        log.keep(idx, b.rounds.len(), false);
+                    }
                     b.rounds.push(r);
                 }
             }
