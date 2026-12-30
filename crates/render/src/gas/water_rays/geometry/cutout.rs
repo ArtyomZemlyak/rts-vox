@@ -1,32 +1,50 @@
-//! Software alpha masks for shared ray geometry. One build, material and
-//! sampler per cache. Positions and vertex tint remain per primitive.
+//! Reuse the alpha test only within one material and one mesh build.
+//! Store UVs canonically, but preserve the GPU's original primitive order.
 use super::{Coating, HashMap, Vec2, Vec3};
 
-// The eight far atlas islands have six ordered UV triangles each.
-// Bound scratch also for arbitrary meshes with no chart reuse.
 const MAX_CHARTS: usize = 64;
-pub(super) const MIN_REPEATS: usize = 4;
+const MIN_REPEATS: usize = 4;
 
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+fn bits(v: f32) -> u32 {
+    if v == 0. {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Chart([[u32; 3]; 3]);
 
 impl Chart {
-    pub(super) fn new(uv: [Vec2; 3], alpha: Vec3) -> Option<Self> {
+    pub(super) fn ordered(
+        uv: [Vec2; 3],
+        alpha: Vec3,
+        points: [Vec3; 3],
+    ) -> Option<(Self, [usize; 3])> {
         if !alpha.is_finite() || uv.iter().any(|p| !p.is_finite()) {
             return None;
         }
-        // Preserve corner order, including horizontal flips and reversed UV winding.
-        Some(Self(std::array::from_fn(|i| {
-            uv[i].extend(alpha[i]).to_array().map(f32::to_bits)
-        })))
+        let mut order = [0usize, 1, 2];
+        let keys = order.map(|i| uv[i].extend(alpha[i]).to_array().map(bits));
+        // Ties in UV and alpha are possible even on a valid triangle.
+        // Positions only break ties, never enter the shared material key.
+        order.sort_unstable_by(|&i, &j| {
+            keys[i].cmp(&keys[j]).then_with(|| {
+                points[i]
+                    .to_array()
+                    .map(bits)
+                    .cmp(&points[j].to_array().map(bits))
+            })
+        });
+        Some((Self(order.map(|i| keys[i])), order))
     }
 }
 
 #[derive(Default)]
 struct Slot {
     count: usize,
-    fine: bool,
-    ready: Option<Pattern>,
+    ready: Option<[Layer; 4]>,
 }
 
 #[derive(Default)]
@@ -38,83 +56,153 @@ impl Patterns {
             self.0.entry(chart).or_default().count += 1;
         } else if let Some(slot) = self.0.get_mut(&chart) {
             slot.count += 1;
-        }
-    }
-
-    // Each shared chart saves (count - 1) passes over its 64 cells.
-    // Three such passes pay for one upgrade. Even a rare branch can
-    // keep its mask after a cut if the rest of the page pays for it.
-    pub(super) fn allocate(&mut self) {
-        let savings: usize = self.0.values().map(|s| s.count - 1).sum();
-        let upgrades = savings / (MIN_REPEATS - 1);
-        if upgrades >= self.0.len() {
-            for slot in self.0.values_mut() {
-                slot.fine = true;
-            }
-        } else if upgrades > 0 {
-            let mut order: Vec<_> = self.0.iter_mut().collect();
-            // A complete tie-break keeps the decision independent of the
-            // hash table seed or declaration order of the same charts.
-            order.sort_unstable_by_key(|(key, s)| (std::cmp::Reverse(s.count), **key));
-            for (_, slot) in order.into_iter().take(upgrades) {
-                slot.fine = true;
-            }
+        } else {
+            // Misra-Gries. Cancellation spends 65 distinct observations.
+            // Counts can underestimate reuse but can never buy extra taps.
+            self.0.retain(|_, slot| {
+                slot.count -= 1;
+                slot.count != 0
+            });
         }
     }
 
     pub(super) fn resolve(
         &mut self,
         chart: Chart,
+        points: [Vec3; 3],
         cutoff: f32,
         alpha: &dyn Fn(Vec2) -> f32,
         sample: &impl Fn(Vec2) -> Coating,
-    ) -> Option<Pattern> {
-        let slot = self.0.get_mut(&chart);
-        if let Some(pattern) = slot.as_ref().and_then(|s| s.ready) {
-            return Some(pattern);
+    ) -> Option<Layer> {
+        let Some(slot) = self.0.get_mut(&chart) else {
+            return Some(bake(chart, cutoff, alpha, sample, false)?[0]);
+        };
+        // Four repeats of this exact chart fund four taps per cell.
+        // Never borrow sampling budget from an unrelated transparent sheet.
+        let fine = slot.count >= MIN_REPEATS;
+        if slot.ready.is_none() {
+            slot.ready = Some(bake(chart, cutoff, alpha, sample, fine)?);
         }
-        let fine = slot.as_ref().is_some_and(|s| s.fine);
-        let pattern = bake(chart, cutoff, alpha, sample, fine)?;
-        if let Some(slot) = slot {
-            slot.ready = Some(pattern);
-        }
-        Some(pattern)
+        let index = if fine { phase(points) } else { 0 };
+        Some(slot.ready.as_ref()?[index])
     }
 }
 
+// The shader numbers upright and inverted cells by row. Permute the
+// integer barycentric centroid of each cell in units of 1/24. The first
+// two entries of a permutation determine the remaining corner.
+const fn permutations() -> [[[u8; 64]; 3]; 3] {
+    let mut tables = [[[0u8; 64]; 3]; 3];
+    let mut y = 0;
+    while y < 8 {
+        let mut i = 0;
+        while i < 15 - 2 * y {
+            let bit = y * (16 - y) + i;
+            let d = 1 + (i & 1);
+            let u = 3 * (i / 2) + d;
+            let v = 3 * y + d;
+            let mut a = 0;
+            while a < 3 {
+                let mut b = 0;
+                while b < 3 {
+                    if a != b {
+                        let mut source = [0usize; 3];
+                        source[a] = 24 - u - v;
+                        source[b] = u;
+                        source[3 - a - b] = v;
+                        let row = source[2] / 3;
+                        tables[a][b][bit] = (row * (16 - row) + 2 * (source[1] / 3) + d - 1) as u8;
+                    }
+                    b += 1;
+                }
+                a += 1;
+            }
+            i += 1;
+        }
+        y += 1;
+    }
+    tables
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct Pattern {
-    masks: [u64; 4],
+pub(super) struct Layer {
+    pub(super) mask: u64,
     weights: [Vec3; 3],
     pub(super) coat: Coating,
 }
 
-impl Pattern {
+impl Layer {
     pub(super) fn tint(&self, [a, b, c]: [Vec3; 3]) -> Vec3 {
         let [x, y, z] = self.weights;
         a * x + b * y + c * z
     }
 
-    pub(super) fn mask(&self, triangle: [Vec3; 3]) -> [u32; 2] {
-        let m = self.masks[phase(triangle)];
+    pub(super) fn in_source_order(&self, order: [usize; 3]) -> [u32; 2] {
+        static TABLE: [[[u8; 64]; 3]; 3] = permutations();
+        let mut m = self.mask;
+        if order != [0, 1, 2] && m != u64::MAX {
+            let row = &TABLE[order[0]][order[1]];
+            let mut pending = m;
+            m = 0;
+            while pending != 0 {
+                m |= 1u64 << row[pending.trailing_zeros() as usize];
+                pending &= pending - 1;
+            }
+        }
         [m as u32, (m >> 32) as u32]
     }
 }
 
-// Rest-pose positions survive page rebuilds, vertex welds and instance
-// motion. Avoid a face index seed: felling a neighbour would reseed a page.
-fn phase(points: [Vec3; 3]) -> usize {
-    let mut h = 0u32;
-    for p in points {
-        for value in p.to_array() {
-            let bits = if value == 0. { 0 } else { value.to_bits() };
-            h = (h ^ bits).wrapping_mul(0x9e37_79b1).rotate_left(13);
-        }
-    }
+fn mix(mut h: u32) -> u32 {
     h ^= h >> 16;
     h = h.wrapping_mul(0x7feb_352d);
-    h ^= h >> 15;
-    (h & 3) as usize
+    h ^ (h >> 15)
+}
+
+fn hash(words: [[u32; 3]; 3]) -> u32 {
+    let mut h = 0u32;
+    for x in words.into_iter().flatten() {
+        h = (h ^ x).wrapping_mul(0x9e37_79b1).rotate_left(13);
+    }
+    mix(h)
+}
+
+// Use the rest pose, not the frame, primitive index or wind. Quantize
+// only the seed to reduce sensitivity to low-bit differences at rebuild.
+fn phase(points: [Vec3; 3]) -> usize {
+    let mut q = points.map(|p| {
+        p.to_array().map(|v| {
+            if v.abs() < 1e-7 {
+                0
+            } else {
+                (bits(v) + 32) & !63
+            }
+        })
+    });
+    q.sort_unstable();
+    (hash(q) & 3) as usize
+}
+
+// Select distinct phases with the fewest assigned bits. A different
+// tie-break per cell avoids pairing the same two masks on every half-hit.
+// A full cell contributes equally to every phase and preserves the ties.
+fn phases(low: &mut u32, covered: usize, seed: u32) -> u32 {
+    if covered == 4 {
+        return 15;
+    }
+    let mut chosen = 0u32;
+    let start = mix(seed) & 3;
+    for _ in 0..covered {
+        let eligible = *low & !chosen;
+        let first = eligible.rotate_right(start).trailing_zeros();
+        let flag = 1u32 << ((first + start) & 3);
+        chosen |= flag;
+        *low &= !flag;
+        if *low == 0 {
+            *low = 15;
+        }
+    }
+    chosen
 }
 
 fn bake(
@@ -123,20 +211,29 @@ fn bake(
     alpha: &dyn Fn(Vec2) -> f32,
     sample: &impl Fn(Vec2) -> Coating,
     fine: bool,
-) -> Option<Pattern> {
+) -> Option<[Layer; 4]> {
     let [a, b, c] = chart.0.map(|q| Vec3::from_array(q.map(f32::from_bits)));
-    let mut weights = [Vec3::ZERO; 3];
-    let mut properties = Vec3::ZERO;
-    let mut masks = [0u64; 4];
-    let mut hits = 0usize;
-    // In units of 1/48, an upright cell has corners (0,0),(6,0),(0,6).
-    // Take its centre and the centres of the three outer subtriangles.
-    // Reflection about (3,3) maps them to an inverted cell.
+    let mut layers = [Layer {
+        mask: 0,
+        weights: [Vec3::ZERO; 3],
+        coat: Coating {
+            rgb: Vec3::ONE,
+            roughness: 0.,
+            metallic: 0.,
+            emission: 0.,
+        },
+    }; 4];
+    let seed = hash(chart.0);
+    let mut low = 15u32;
+    // Cell corners (0,0),(6,0),(0,6) in units of 1/48. The centroid
+    // and the three outer subtriangle centres cover equal areas.
     let taps = [(2, 2), (1, 1), (4, 1), (1, 4)];
     for y in 0..8 {
         for i in 0..(15 - 2 * y) {
             let bit = y * (16 - y) + i;
             let mut covered = 0;
+            let mut rgb = [Vec3::ZERO; 3];
+            let mut properties = Vec3::ZERO;
             for &(du, dv) in &taps[..if fine { 4 } else { 1 }] {
                 let offset = |d| if i & 1 == 0 { d } else { 6 - d };
                 let u = (6 * (i / 2) + offset(du)) as f32;
@@ -165,215 +262,156 @@ fn bake(
                     mat.metallic.clamp(0., 1.),
                     mat.emission.clamp(0., 16.),
                 );
-                weights[0] += mat.rgb * w;
-                weights[1] += mat.rgb * u;
-                weights[2] += mat.rgb * v;
+                let color = mat.rgb.clamp(Vec3::ZERO, Vec3::ONE);
+                rgb[0] += color * w;
+                rgb[1] += color * u;
+                rgb[2] += color * v;
                 covered += 1;
             }
-            // Allocate passing taps cyclically to four binary masks.
-            // A cell with k hits appears in exactly k variants. The total
-            // coverage of each variant differs by less than a bit from
-            // the estimate. Tiny features can survive in just one phase.
-            if fine {
-                for j in hits..hits + covered {
-                    masks[j & 3] |= 1u64 << bit;
-                }
-            } else if covered != 0 {
-                for m in &mut masks {
-                    *m |= 1u64 << bit;
-                }
+            if covered == 0 {
+                continue;
             }
-            hits += covered;
+            // Every represented cell has equal area. Average within a
+            // cell first, then only over bits present in this phase.
+            let scale = 1. / covered as f32;
+            let cell = properties * scale;
+            let mut selected = if fine {
+                phases(&mut low, covered, seed ^ bit)
+            } else {
+                1
+            };
+            while selected != 0 {
+                let layer = &mut layers[selected.trailing_zeros() as usize];
+                selected &= selected - 1;
+                layer.mask |= 1u64 << bit;
+                for (dst, value) in layer.weights.iter_mut().zip(rgb) {
+                    *dst += value * scale;
+                }
+                layer.coat.roughness += cell.x;
+                layer.coat.metallic += cell.y;
+                layer.coat.emission += cell.z;
+            }
         }
     }
-    let divisor = hits.max(1) as f32;
-    let mean = properties / divisor;
-    Some(Pattern {
-        masks,
-        weights: weights.map(|v| v / (48. * divisor)),
-        coat: Coating {
-            rgb: Vec3::ONE,
-            roughness: mean.x.sqrt(),
-            metallic: mean.y,
-            emission: mean.z,
-        },
-    })
+    for layer in &mut layers[..if fine { 4 } else { 1 }] {
+        let n = layer.mask.count_ones().max(1) as f32;
+        layer.weights = layer.weights.map(|v| v / (48. * n));
+        layer.coat.roughness = (layer.coat.roughness / n).sqrt();
+        layer.coat.metallic /= n;
+        layer.coat.emission /= n;
+    }
+    Some(layers)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Mesh, PrimitiveTopology, Surface};
     use super::*;
+    use bevy::{asset::RenderAssetUsages, mesh::Indices};
     use std::cell::Cell;
 
+    const ABC: [Vec3; 3] = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    const UV: [Vec2; 3] = [Vec2::ZERO, Vec2::X, Vec2::Y];
+
     fn chart() -> Chart {
-        Chart::new([Vec2::ZERO, Vec2::X, Vec2::Y], Vec3::ONE).unwrap()
+        Chart::ordered(UV, Vec3::ONE, ABC).unwrap().0
     }
 
     fn white(_: Vec2) -> Coating {
         Coating::diffuse(Vec3::ONE)
     }
 
-    #[test]
-    fn tiny_feature_has_one_quarter_bit_and_no_transparent_material() {
-        let gap = |p: Vec2| if p.x + p.y < 0.06 { 1. } else { 0. };
-        let old = bake(chart(), 0.5, &gap, &white, false).unwrap();
-        assert_eq!(old.masks, [0; 4]);
-        let fine = bake(
-            chart(),
-            0.5,
-            &gap,
-            &|p| {
-                assert_eq!(gap(p), 1.);
-                Coating {
-                    metallic: 0.25,
-                    emission: 1.,
-                    ..white(p)
-                }
-            },
-            true,
-        )
-        .unwrap();
-        assert_eq!(fine.masks, [1, 0, 0, 0]);
-        assert_eq!(fine.coat.metallic, 0.25);
-        assert_eq!(fine.coat.emission, 1.);
-        let weights = fine.tint([Vec3::X, Vec3::Y, Vec3::Z]);
-        assert!((weights - Vec3::new(46., 1., 1.) / 48.).length() < 1e-6);
+    fn mesh(points: Vec<[f32; 3]>, uv: Vec<[f32; 2]>) -> Mesh {
+        let mut m = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, points);
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        m
     }
 
     #[test]
-    fn inverted_cells_and_mirrored_coordinates_keep_their_alpha_and_tint() {
-        let mirror = Chart::new([Vec2::ZERO, Vec2::Y, Vec2::X], Vec3::ONE).unwrap();
-        let fade = Chart::new([Vec2::ZERO, Vec2::X, Vec2::Y], Vec3::ZERO).unwrap();
-        let mut cache = Patterns::default();
-        for key in [chart(), mirror, fade] {
-            for _ in 0..8 {
-                cache.count(key);
+    fn collapsed_faces_cannot_buy_samples_displace_charts_or_poison_valid_uvs() {
+        for (empty, live, expected) in [(7, 1, 64), (64, 12, 256), (8, 0, 0)] {
+            let mut points = vec![[0.; 3]; 3 * empty];
+            let mut uv: Vec<_> = (0..3 * empty).map(|i| [i as f32, 0.]).collect();
+            uv[0][0] = f32::NAN;
+            let mut colors = vec![[1., 1., 1., f32::NAN]; 3 * empty];
+            for _ in 0..live {
+                points.extend(ABC.map(|v| v.to_array()));
+                uv.extend(UV.map(|v| v.to_array()));
+                colors.extend([[1.; 4]; 3]);
             }
-        }
-        cache.allocate();
-        let calls = Cell::new(0);
-        let alpha = |p: Vec2| {
-            calls.set(calls.get() + 1);
-            if p.x < 0.125 && p.y < 0.25 {
+            let mut m = mesh(points, uv);
+            m.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+            let calls = Cell::new(0);
+            let surface = Surface::read_cutout(&m, 0.5, white, |_| {
+                calls.set(calls.get() + 1);
                 1.
-            } else {
-                0.
-            }
-        };
-        for _ in 0..8 {
-            let a = cache.resolve(chart(), 0.5, &alpha, &white).unwrap();
-            let b = cache.resolve(mirror, 0.5, &alpha, &white).unwrap();
-            let c = cache.resolve(fade, 0.5, &alpha, &white).unwrap();
-            // Upright and inverted cells in the first rectangle, then
-            // the next row (or the adjacent column after mirroring).
-            assert_eq!(a.masks, [3 | (3 << 15); 4]);
-            assert_eq!(b.masks, [15; 4]);
-            assert_eq!(c.masks, [0; 4]);
-            assert!((a.tint([Vec3::Z; 3]) - Vec3::Z).length() < 1e-6);
-            assert!((b.tint([Vec3::Y; 3]) - Vec3::Y).length() < 1e-6);
+            })
+            .unwrap();
+            assert_eq!(surface.len(), live);
+            assert_eq!(surface.masks, vec![[u32::MAX; 2]; live]);
+            assert_eq!(calls.get(), expected);
+            assert!(calls.get() <= 64 * live);
         }
-        assert_eq!(calls.get(), 3 * 256);
-        assert!(Chart::new([Vec2::ZERO; 3], Vec3::splat(f32::NAN)).is_none());
-        assert!(bake(
-            chart(),
-            0.5,
-            &|_| 1.,
-            &|p| Coating {
-                roughness: f32::NAN,
-                ..white(p)
-            },
-            true
-        )
-        .is_none());
+        let mut bad = UV.map(|p| p.to_array()).to_vec();
+        bad[1][0] = f32::NAN;
+        let m = mesh(ABC.map(|v| v.to_array()).to_vec(), bad);
+        assert!(Surface::read_cutout(&m, 0.5, white, |_| 1.).is_none());
     }
 
     #[test]
-    fn mask_area_is_bounded_and_positions_survive_removal_of_a_neighbour() {
-        let hits = Cell::new(0usize);
-        let alpha = |p: Vec2| {
-            let pass = p.x * 0.7 + p.y > 0.39;
-            hits.set(hits.get() + usize::from(pass));
-            if pass {
-                1.
-            } else {
-                0.
-            }
-        };
-        let pattern = bake(chart(), 0.5, &alpha, &white, true).unwrap();
-        let counts = pattern.masks.map(|m| m.count_ones() as usize);
-        assert_eq!(counts.iter().sum::<usize>(), hits.get());
-        assert!(counts.iter().all(|&n| (4 * n).abs_diff(hits.get()) < 4));
-        let plane = |z: usize| {
-            let p = Vec3::Z * z as f32;
-            [p, p + Vec3::X, p + Vec3::Y]
-        };
-        let mut bins = [0; 4];
-        for i in 0..1024 {
-            bins[phase(plane(i))] += 1;
+    fn empty_cutout_is_valid_but_never_a_blas_or_an_opaque_surface() {
+        for m in [
+            mesh(Vec::new(), Vec::new()),
+            mesh(vec![[0.; 3]; 3], Vec::new()),
+        ] {
+            let s = Surface::read_cutout(&m, 0.5, white, |_| unreachable!()).unwrap();
+            assert!(s.is_empty());
+            assert!(s.masks.is_empty());
+            assert_eq!(s.payload_bytes(), 0);
+            assert!(Surface::read(&m).is_none());
         }
-        assert!(bins.iter().all(|&n| (185..330).contains(&n)));
-        let build = |start| {
-            let mut cache = Patterns::default();
-            for _ in start..9 {
-                cache.count(chart());
-            }
-            cache.allocate();
-            (start..9)
-                .map(|i| {
-                    cache
-                        .resolve(chart(), 0.5, &alpha, &white)
-                        .unwrap()
-                        .mask(plane(i))
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(&build(0)[1..], build(1).as_slice());
+        let mut m = mesh(
+            ABC.map(|v| v.to_array()).to_vec(),
+            UV.map(|v| v.to_array()).to_vec(),
+        );
+        m.insert_indices(Indices::U16(Vec::new()));
+        assert_eq!(Surface::face_capacity(&m), Some(0));
+        assert!(Surface::read_cutout(&m, 0.5, white, |_| unreachable!())
+            .unwrap()
+            .is_empty());
+        m.insert_indices(Indices::U16(vec![0, 0, 17]));
+        assert!(Surface::read_cutout(&m, 0.5, white, |_| unreachable!()).is_none());
     }
 
     #[test]
-    fn sparse_chart_keeps_quality_after_four_to_three_repeats_on_a_busy_page() {
-        let other = Chart::new([Vec2::Y, Vec2::X, Vec2::ZERO], Vec3::ONE).unwrap();
-        for repeats in [4, 3, 2, 1] {
-            let mut cache = Patterns::default();
-            for _ in 0..repeats {
-                cache.count(chart());
-            }
-            for _ in 0..7 {
-                cache.count(other);
-            }
-            cache.allocate();
-            assert!(cache.0.values().all(|slot| slot.fine));
-        }
-        // Two equally frequent triples can afford only one upgrade.
-        let selection = |order: [Chart; 2]| {
-            let mut cache = Patterns::default();
-            for key in order {
-                for _ in 0..3 {
-                    cache.count(key);
-                }
-            }
-            cache.allocate();
-            assert_eq!(cache.0.values().filter(|s| s.fine).count(), 1);
-            cache.0.get(&chart()).unwrap().fine
-        };
-        assert_eq!(selection([chart(), other]), selection([other, chart()]));
-    }
-
-    #[test]
-    fn unique_sheets_limit_temporary_cache_and_do_not_multiply_samples() {
+    fn frequent_charts_survive_a_unique_prefix_and_signed_zero_shares_a_slot() {
+        let signed = Chart::ordered([Vec2::new(-0., 0.), Vec2::X, Vec2::Y], Vec3::ONE, ABC)
+            .unwrap()
+            .0;
+        assert_eq!(signed, chart());
         let mut cache = Patterns::default();
-        let key = |i| Chart::new([Vec2::splat(i as f32); 3], Vec3::ONE).unwrap();
-        for i in 0..512 {
-            cache.count(key(i));
+        for i in 0..64 {
+            cache.count(
+                Chart::ordered([Vec2::splat(i as f32); 3], Vec3::ONE, ABC)
+                    .unwrap()
+                    .0,
+            );
         }
-        assert_eq!(cache.0.len(), MAX_CHARTS);
-        cache.allocate();
-        let calls = Cell::new(0);
-        for i in 0..512 {
+        for _ in 0..100 {
+            cache.count(chart());
+        }
+        assert!(cache.0.len() <= MAX_CHARTS);
+        let calls = Cell::new(0usize);
+        for _ in 0..100 {
             cache
                 .resolve(
-                    key(i),
-                    1.,
+                    chart(),
+                    ABC,
+                    0.5,
                     &|_| {
                         calls.set(calls.get() + 1);
                         1.
@@ -382,6 +420,207 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(calls.get(), 512 * 64);
+        assert_eq!(calls.get(), 256);
+    }
+
+    #[test]
+    fn isolated_chart_never_borrows_from_transparent_neighbours() {
+        for repeats in [0, 7] {
+            let mut points = Vec::new();
+            let mut uv = Vec::new();
+            for _ in 0..repeats {
+                points.extend(ABC.map(|p| p.to_array()));
+                uv.extend([[0.; 2]; 3]);
+            }
+            points.extend(ABC.map(|p| p.to_array()));
+            uv.extend([[1.; 2]; 3]);
+            let m = mesh(points, uv);
+            let calls = Cell::new(0);
+            let s = Surface::read_cutout(
+                &m,
+                0.5,
+                |p| {
+                    calls.set(calls.get() + 1);
+                    white(p)
+                },
+                |p| p.x,
+            )
+            .unwrap();
+            assert_eq!(s.len(), 1);
+            assert_eq!(calls.get(), 64);
+        }
+        for (n, expected) in [(2, 64), (3, 64), (4, 256)] {
+            let mut m = mesh(
+                ABC.map(|v| v.to_array()).to_vec(),
+                UV.map(|v| v.to_array()).to_vec(),
+            );
+            m.insert_indices(Indices::U16([0u16, 1, 2].repeat(n)));
+            let calls = Cell::new(0);
+            Surface::read_cutout(&m, 0.5, white, |_| {
+                calls.set(calls.get() + 1);
+                1.
+            })
+            .unwrap();
+            assert_eq!(calls.get(), expected);
+        }
+    }
+
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    fn cell([_, u, v]: [usize; 3]) -> usize {
+        let row = v / 3;
+        row * (16 - row) + 2 * (u / 3) + usize::from(u % 3 + v % 3 > 3)
+    }
+
+    #[test]
+    fn all_windings_restore_the_same_physical_mask_color_and_word_boundary() {
+        let mut cache = Patterns::default();
+        for _ in ORDERS {
+            cache.count(chart());
+        }
+        let mut colors = Vec::new();
+        let mut masks = Vec::new();
+        for perm in ORDERS {
+            let points = perm.map(|i| ABC[i]);
+            let (key, order) = Chart::ordered(perm.map(|i| UV[i]), Vec3::ONE, points).unwrap();
+            assert_eq!(key, chart());
+            assert_eq!(phase(points), phase(ABC));
+            let layer = cache
+                .resolve(
+                    key,
+                    points,
+                    0.5,
+                    &|p| {
+                        if p.x * 0.7 + p.y > 0.39 {
+                            1.
+                        } else {
+                            0.
+                        }
+                    },
+                    &white,
+                )
+                .unwrap();
+            let color = perm.map(|i| [Vec3::X, Vec3::Y, Vec3::Z][i]);
+            colors.push(layer.tint(order.map(|i| color[i])));
+            let mask = layer.in_source_order(order);
+            let mut restored = 0u64;
+            let mut seen = 0u64;
+            for y in 0..8 {
+                for i in 0..15 - 2 * y {
+                    let d = 1 + (i & 1);
+                    let u = 3 * (i / 2) + d;
+                    let v = 3 * y + d;
+                    let original = [24 - u - v, u, v];
+                    let target = cell(perm.map(|j| original[j]));
+                    let bit = cell(original);
+                    seen |= 1 << target;
+                    if mask[target / 32] & (1 << (target & 31)) != 0 {
+                        restored |= 1 << bit;
+                    }
+                    let one = Layer {
+                        mask: 1u64 << cell(order.map(|j| original[perm[j]])),
+                        ..layer
+                    };
+                    let single = one.in_source_order(order);
+                    assert_eq!(single[target / 32], 1u32 << (target & 31));
+                    assert_eq!(single[1 - target / 32], 0);
+                }
+            }
+            assert_eq!(seen, u64::MAX);
+            masks.push(restored);
+        }
+        assert!(masks[0] != 0 && masks[0] != u64::MAX);
+        assert!(masks.iter().all(|&m| m == masks[0]));
+        assert!(colors.iter().all(|&c| c == colors[0]));
+    }
+
+    #[test]
+    fn tiny_features_keep_their_own_material_and_integrated_energy() {
+        // Two disjoint one-tap features in the canonical chart.
+        let alpha = |p: Vec2| {
+            if p.min_element() < 0.03 && (p.max_element() - 7. / 48.).abs() < 0.001 {
+                1.
+            } else {
+                0.
+            }
+        };
+        let layers = bake(
+            chart(),
+            0.5,
+            &alpha,
+            &|p| {
+                if p.x < p.y {
+                    Coating {
+                        rgb: Vec3::new(-5., 4., 0.),
+                        roughness: 0.5,
+                        metallic: 1.,
+                        emission: 3.,
+                    }
+                } else {
+                    Coating {
+                        rgb: Vec3::X,
+                        roughness: 0.25,
+                        metallic: 0.,
+                        emission: 0.,
+                    }
+                }
+            },
+            true,
+        )
+        .unwrap();
+        let mut total = Vec3::ZERO;
+        let mut occupied = 0;
+        for layer in layers {
+            if layer.mask == 0 {
+                continue;
+            }
+            assert_eq!(layer.mask.count_ones(), 1);
+            occupied += 1;
+            let rgb = layer.tint([Vec3::ONE; 3]);
+            total += rgb;
+            if layer.coat.emission > 0. {
+                assert!((rgb - Vec3::Y).length() < 1e-6);
+                assert_eq!(layer.coat.roughness, 0.5);
+                assert_eq!(layer.coat.metallic, 1.);
+            } else {
+                assert!((rgb - Vec3::X).length() < 1e-6);
+                assert_eq!(layer.coat.roughness, 0.25);
+                assert_eq!(layer.coat.metallic, 0.);
+            }
+        }
+        assert_eq!(occupied, 2);
+        assert!((total - Vec3::X - Vec3::Y).length() < 1e-6);
+    }
+
+    #[test]
+    fn balanced_variants_break_fixed_pairs_and_tolerate_small_rest_noise() {
+        let mut low = 15;
+        let mut masks = [0u64; 4];
+        for bit in 0..64 {
+            let chosen = phases(&mut low, 2, hash(chart().0) ^ bit);
+            assert_eq!(chosen.count_ones(), 2);
+            for (i, mask) in masks.iter_mut().enumerate() {
+                if chosen & (1 << i) != 0 {
+                    *mask |= 1u64 << bit;
+                }
+            }
+        }
+        assert!(masks.iter().all(|m| m.count_ones() == 32));
+        assert_ne!(masks[0], masks[1]);
+        let mut noisy = ABC;
+        noisy[1].x = f32::from_bits(1f32.to_bits() + 1);
+        assert_eq!(phase(noisy), phase(ABC));
+        let mut bins = [0usize; 4];
+        for z in 0..4096 {
+            bins[phase(ABC.map(|p| p + Vec3::Z * z as f32))] += 1;
+        }
+        assert!(bins.iter().all(|&n| (900..1150).contains(&n)));
     }
 }

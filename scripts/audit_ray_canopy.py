@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 import struct
+from itertools import permutations
 
 
 def charts(file):
@@ -18,7 +19,16 @@ def charts(file):
         end = p + n*36
         if name.startswith(("pine", "range_fir", "range_veteran")) and not name.endswith(("_stump", "_limbs", "_trunk")):
             rows = list(struct.iter_unpack("<8fI", src[p:end]))
-            yield [tuple(x[6:8] for x in rows[i:i+3]) for i in range(0, n, 3)]
+            seen = set()
+            for i in range(0, n, 3):
+                a, b, c = sorted(x[:3] for x in rows[i:i+3])
+                assert (a, b, c) not in seen
+                seen.add((a, b, c))
+                x, y, z = [v-u for u,v in zip(a,b)]
+                r, s, t = [v-u for u,v in zip(a,c)]
+                assert any((y*t-z*s, z*r-x*t, x*s-y*r))
+            assert all(min(row[6:8]) >= 0 for row in rows)
+            yield [tuple(sorted(x[6:8] for x in rows[i:i+3])) for i in range(0, n, 3)]
         p = end
     assert p == len(src)
 
@@ -112,6 +122,114 @@ def estimate(triangle, pixels, grid):
     return n/len(grid), (r/max(n, 1), g/max(n, 1), b/max(n, 1))
 
 
+def chart_key(triangle):
+    return sorted((bits(x), bits(y), bits(1.)) for x, y in triangle)
+
+
+def choose(low, covered, seed):
+    if covered == 4:
+        return low, 15
+    chosen = 0
+    start = mix(seed) & 3
+    for _ in range(covered):
+        eligible = low & ~chosen
+        assert eligible
+        flag = next(1 << ((start+j) & 3) for j in range(4) if eligible & (1 << ((start+j) & 3)))
+        chosen |= flag
+        low = (low & ~flag) or 15
+    assert chosen.bit_count() == covered
+    return low, chosen
+
+
+def cells():
+    for y in range(8):
+        for i in range(15-2*y):
+            d = 1 + i % 2
+            u, v = 3*(i//2)+d, 3*y+d
+            yield 24-u-v, u, v
+
+
+def variant_means(triangle, pixels):
+    seed = hash_words(chart_key(triangle))
+    low = 15
+    totals = [[0., 0., 0.] for _ in range(4)]
+    n = [0]*4
+    for bit, (_, u, v) in enumerate(cells()):
+        sign = 1 if u % 3 == 1 else -1
+        hits = []
+        for du, dv in ((0, 0), (-1, -1), (2, -1), (-1, 2)):
+            x, y = 2*u + sign*du, 2*v + sign*dv
+            weights = 48-x-y, x, y
+            px, py = (min(127, max(0, int(128*sum(p[j]*w for p, w in zip(triangle, weights))/48))) for j in (0, 1))
+            rgb = pixels[py*128+px]
+            if rgb:
+                hits.append(rgb)
+        if not hits:
+            continue
+        low, selected = choose(low, len(hits), seed ^ bit)
+        color = [sum(c)/len(hits) for c in zip(*hits)]
+        for i in range(4):
+            if selected & (1 << i):
+                n[i] += 1
+                for j in range(3):
+                    totals[i][j] += color[j]
+    assert max(n)-min(n) <= 1
+    return [(k/64, tuple(x/max(k, 1) for x in rgb)) for k, rgb in zip(n, totals)]
+
+
+def estimated_taps(keys):
+    counts = {}
+    for key in keys:
+        if key is None:
+            continue  # failed geometric normal before UV access
+        if key in counts or len(counts) < 64:
+            counts[key] = counts.get(key, 0)+1
+        else:
+            counts = {k: n-1 for k, n in counts.items() if n > 1}
+    actual = Counter(k for k in keys if k is not None)
+    assert all(0 < n <= actual[k] for k, n in counts.items())
+    cost = 64*sum(n if k not in counts else 4 if counts[k] >= 4 else 1 for k, n in actual.items())
+    assert cost <= 64*sum(actual.values())
+    return cost
+
+
+def sanity():
+    assert estimated_taps([None]*7 + [1]) == 64
+    assert estimated_taps([None]*64 + [1]*100) == 256
+    assert estimated_taps(list(range(64)) + [64]*100) == 64*64+256
+    assert estimated_taps(list(range(1024))) == 1024*64
+    assert estimated_taps([1]*7 + [2]) == 320
+    assert estimated_taps([1]*2) == 64
+    assert estimated_taps([1]*3) == 64
+    assert estimated_taps([1]*4) == 256
+    print("Valid-face budgets, unique prefixes and repetition thresholds OK")
+    for order in permutations(range(3)):
+        for bit, bary in enumerate(cells()):
+            dst = [0, 0, 0]
+            for i in range(3):
+                dst[order[i]] = bary[i]
+            y = dst[2]//3
+            mapped = y*(16-y) + 2*(dst[1]//3) + bary[1] % 3 - 1
+            assert list(cells())[mapped] == tuple(dst)
+    # Exhaust all nonempty low-phase sets and all possible hit counts.
+    for low in range(1, 16):
+        for covered in range(5):
+            for seed in range(16):
+                _, selected = choose(low, covered, seed)
+                heights = [int(not low & (1 << j)) + int(bool(selected & (1 << j))) for j in range(4)]
+                assert max(heights)-min(heights) <= 1
+    low = 15
+    masks = [0]*4
+    seed = hash_words(chart_key(((0., 0.), (1., 0.), (0., 1.))))
+    for bit in range(64):
+        low, selected = choose(low, 2, seed ^ bit)
+        for i in range(4):
+            if selected & (1 << i):
+                masks[i] |= 1 << bit
+    assert len(set(masks)) == 4 and all(m.bit_count() == 32 for m in masks)
+    print("6 x 64 cell permutations, 1200 balancing cases and half-hit masks OK")
+
+
 def compare(title, triangles, pixels):
     grids = [list(taps(side)) for side in (8, 16, 65)]
     errors = [[0., 0., 0.] for _ in range(2)]
@@ -119,17 +237,28 @@ def compare(title, triangles, pixels):
     sparse = [0., 0.]
     low = 0
     binary_error = 0.
+    binary_color = 0.
+    binary_premul = 0.
+    flux_error = 0.
     for tri in triangles:
-        old, fine, ref = [estimate(tri, pixels, grid) for grid in grids]
+        old, ref = [estimate(tri, pixels, grid) for grid in (grids[0], grids[2])]
+        variants = variant_means(tri, pixels)
+        coverage = sum(q for q, _ in variants)/4
+        flux = tuple(sum(q*c[j] for q, c in variants)/4 for j in range(3))
+        fine = (coverage, tuple(x/coverage if coverage else 0. for x in flux))
+        # Recompute the integrated energy directly from the 256 accepted
+        # taps, without averaging per-cell or per-variant material first.
+        direct = estimate(tri, pixels, grids[1])
+        flux_error = max(flux_error, abs(coverage-direct[0]), *(abs(x-direct[0]*y) for x,y in zip(flux,direct[1])))
         for result, (coverage, rgb) in zip(errors, (old, fine)):
             result[0] += abs(coverage-ref[0])
             result[1] += sum(abs(a-b) for a, b in zip(rgb, ref[1]))/3
             result[2] += sum(abs(coverage*a-ref[0]*b) for a, b in zip(rgb, ref[1]))/3
         delta.append(abs(old[0]-fine[0]))
-        # A cyclic allocator puts one extra bit in each of the first
-        # remainder phases. Report the mean error over all four variants.
-        whole, rem = divmod(round(fine[0]*256), 4)
-        binary_error += sum(abs((whole+(k < rem))/64-ref[0]) for k in range(4))/4
+        for q, c in variants:
+            binary_error += abs(q-ref[0])/4
+            binary_color += sum(abs(x-y) for x,y in zip(c,ref[1]))/12
+            binary_premul += sum(abs(q*x-ref[0]*y) for x,y in zip(c,ref[1]))/12
         if ref[0] < .25:
             low += 1
             for k, (fraction, rgb) in enumerate((old, fine)):
@@ -139,31 +268,41 @@ def compare(title, triangles, pixels):
         print(name, *(round(x/len(triangles), 6) for x in row))
     print("dense vs coarse, absolute coverage delta mean/max",
           round(sum(delta)/len(delta), 5), round(max(delta), 5))
-    print("mean binary coverage error across phases", round(binary_error/len(triangles), 6))
+    print("mean binary errors across phases", *(round(x/len(triangles), 6) for x in (binary_error,binary_color,binary_premul)))
+    print("max direct vs distributed coverage and RGB integral error", flux_error)
     print("charts <25% coverage", low, "coverage*RGB", *(round(x/max(low, 1), 6) for x in sparse))
     assert errors[1][0] < errors[0][0] and errors[1][2] < errors[0][2]
-    assert binary_error < errors[0][0]
+    assert binary_error < errors[0][0] and binary_premul < errors[0][2]
+    assert flux_error < 1e-12
+
+
+def bits(v):
+    return struct.unpack("<I", struct.pack("<f", v))[0] if v else 0
+
+
+def mix(h):
+    h ^= h >> 16
+    h = h*0x7feb352d & 0xffffffff
+    return h ^ (h >> 15)
+
+
+def hash_words(words):
+    h = 0
+    for row in words:
+        for x in row:
+            h = ((h ^ x)*0x9e3779b1) & 0xffffffff
+            h = ((h << 13) | (h >> 19)) & 0xffffffff
+    return mix(h)
 
 
 def phase(points):
-    h = 0
-    for p in points:
-        for v in p:
-            bits = struct.unpack("<I", struct.pack("<f", v))[0] if v else 0
-            h = ((h ^ bits)*0x9e3779b1) & 0xffffffff
-            h = ((h << 13) | (h >> 19)) & 0xffffffff
-    h ^= h >> 16
-    h = h*0x7feb352d & 0xffffffff
-    h ^= h >> 15
-    return h & 3
+    quantized = sorted(tuple(0 if abs(v) < 1e-7 else (bits(v)+32) & ~63 for v in p) for p in points)
+    return hash_words(quantized) & 3
 
 
 def upgraded(counts):
-    # All measured coordinates are non-negative. Positive f32 bit ordering
-    # agrees with their numeric order. Each vertex alpha is one.
     assert len(counts) <= 64
-    budget = sum(n-1 for n in counts.values())//3
-    return set(sorted(counts, key=lambda key: (-counts[key], key))[:budget])
+    return {k for k, n in counts.items() if n >= 4}
 
 
 def page(uvs, trees):
@@ -176,26 +315,27 @@ def page(uvs, trees):
 
 
 def audit(world):
+    sanity()
     models = list(charts(world/"range-industrial.bin"))
     counts = [Counter(m) for m in models]
     assert max(map(len, counts)) <= 64
     old = sum(map(len, models))*64
-    new = sum(64*(len(c)+3*len(upgraded(c))) for c in counts)
-    print("WKM3 models, triangles, ordered UVs", len(models), old//64, sum(map(len, counts)))
+    new = sum(estimated_taps(model) for model in models)
+    print("WKM3 models, triangles, canonical UVs", len(models), old//64, sum(map(len, counts)))
     print("modeled alpha calls", old, new, f"{old/new:.2f}x")
     assert new <= old
     _, needles = atlas(world/"range-needles.rgba", 2)
     compare("Repeated WKM3 UVs", sorted(set.union(*(upgraded(c) for c in counts))), needles)
     raw, pines = atlas(world/"range-pines.rgba", 4)
-    uvs = list(cards(raw))
+    uvs = [tuple(sorted(tri)) for tri in cards(raw)]
     compare("Far page UVs", uvs, pines)
     for trees in ((4,), (3,), (2,), (4,)*8, (3,)*8):
         after = (trees[0]-1, *trees[1:])
         change = page(uvs, trees) ^ page(uvs, after)
         print("page", sum(trees), "->", sum(after), "trees, changed UV qualities", len(change))
-        if trees[0] == 4:
-            assert not change
-    print("all 48 charts have 4 taps at >=20 full trees per page")
+        assert all(c in uvs[:6] for c in change)
+        assert len(change) == {4: 4, 3: 0, 2: 2}[trees[0]]
+    print("full quality after 4 cards per island, 2 cards for upright sheets")
     phases = [phase(((0, 0, z), (1, 0, z), (0, 1, z))) for z in range(4096)]
     pairs = Counter(zip(phases, phases[1:]))
     print("Aligned sheets, bins", sorted(Counter(phases).items()), "pair min/max", min(pairs.values()), max(pairs.values()))

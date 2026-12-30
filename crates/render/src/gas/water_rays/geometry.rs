@@ -172,7 +172,9 @@ impl Surface {
         } else {
             mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()?.len()
         };
-        (count > 0 && count.is_multiple_of(3) && count <= 3 * MAX_FACES).then_some(count / 3)
+        // A trimmed cutout may explicitly draw zero corners. Let the
+        // decoder distinguish it from unsupported or malformed geometry.
+        (count.is_multiple_of(3) && count <= 3 * MAX_FACES).then_some(count / 3)
     }
 
     pub fn read(mesh: &Mesh) -> Option<Arc<Self>> {
@@ -249,39 +251,10 @@ impl Surface {
                 _ => 1.,
             })
         };
-        if cut.is_some() && uv.is_none() {
-            return None;
-        }
         let indices = mesh.try_indices_option().ok()?;
-        let chart = |uv: &[[f32; 2]], [a, b, c]: [usize; 3]| {
-            cutout::Chart::new(
-                [
-                    Vec2::from(*uv.get(a)?),
-                    Vec2::from(*uv.get(b)?),
-                    Vec2::from(*uv.get(c)?),
-                ],
-                Vec3::new(opacity(a)?, opacity(b)?, opacity(c)?),
-            )
-        };
-        // Count before sampling, so all occurrences including the first
-        // use a single coverage estimate. No page or asset survives the call.
-        let mut patterns = cutout::Patterns::default();
-        if let (Some(uv), Some(_)) = (uv, cut) {
-            if n >= 3 * cutout::MIN_REPEATS {
-                visit_triangles(n, indices, |ids| {
-                    patterns.count(chart(uv, ids)?);
-                    Some(())
-                })?;
-                patterns.allocate();
-            }
-        }
-        let mut vertices = Vec::with_capacity(v.len().min(n / 3));
-        let mut corners = Vec::with_capacity(n);
-        let mut weld = HashMap::<[u32; 3], u32>::with_capacity(v.len().min(n / 3));
-        let mut faces = Vec::with_capacity(n / 3);
-        let mut masks = Vec::new();
-        let mut sampled_cutout = false;
-        visit_triangles(n, indices, |[a, b, c]| {
+        // Use the same position validation and degeneracy test on both
+        // passes. A discarded face neither buys taps nor needs valid UVs.
+        let geometry = |[a, b, c]: [usize; 3]| {
             let p = Vec3::from(*v.get(a)?);
             let q = Vec3::from(*v.get(b)?);
             let r = Vec3::from(*v.get(c)?);
@@ -291,24 +264,61 @@ impl Surface {
             {
                 return None;
             }
-            let Some(norm) = (q - p).cross(r - p).try_normalize() else {
-                // Compact both streams together. primitive_index must stay aligned.
+            Some(
+                (q - p)
+                    .cross(r - p)
+                    .try_normalize()
+                    .map(|normal| ([p, q, r], normal)),
+            )
+        };
+        let chart = |uv: &[[f32; 2]], [a, b, c]: [usize; 3], points| {
+            cutout::Chart::ordered(
+                [
+                    Vec2::from(*uv.get(a)?),
+                    Vec2::from(*uv.get(b)?),
+                    Vec2::from(*uv.get(c)?),
+                ],
+                Vec3::new(opacity(a)?, opacity(b)?, opacity(c)?),
+                points,
+            )
+        };
+        let mut patterns = cutout::Patterns::default();
+        if let (Some(uv), Some(_)) = (uv, cut) {
+            if n >= 6 {
+                visit_triangles(n, indices, |ids| {
+                    if let Some((points, _)) = geometry(ids)? {
+                        patterns.count(chart(uv, ids, points)?.0);
+                    }
+                    Some(())
+                })?;
+            }
+        }
+        let mut vertices = Vec::with_capacity(v.len().min(n / 3));
+        let mut corners = Vec::with_capacity(n);
+        let mut weld = HashMap::<[u32; 3], u32>::with_capacity(v.len().min(n / 3));
+        let mut faces = Vec::with_capacity(n / 3);
+        let mut masks = Vec::new();
+        visit_triangles(n, indices, |ids| {
+            let [a, b, c] = ids;
+            let Some((points, norm)) = geometry(ids)? else {
                 return Some(());
             };
+            if cut.is_some() && uv.is_none() {
+                return None;
+            }
             let mut rgb = (color(a)? + color(b)? + color(c)?) / 3.;
             let mut coat = constant;
             if let Some(uv) = uv {
                 if let Some((threshold, alpha)) = cut {
-                    let key = chart(uv, [a, b, c])?;
-                    let pattern = patterns.resolve(key, threshold, alpha, &sample)?;
-                    sampled_cutout = true;
-                    let mask = pattern.mask([p, q, r]);
-                    if mask == [0; 2] {
+                    let (key, order) = chart(uv, ids, points)?;
+                    let layer = patterns.resolve(key, points, threshold, alpha, &sample)?;
+                    if layer.mask == 0 {
                         return Some(());
                     }
-                    masks.push(mask);
-                    rgb = pattern.tint([color(a)?, color(b)?, color(c)?]);
-                    coat = pattern.coat;
+                    masks.push(layer.in_source_order(order));
+                    let colors = [color(a)?, color(b)?, color(c)?];
+                    rgb = layer.tint(order.map(|i| colors[i]));
+                    coat = layer.coat;
                 } else {
                     let ua = Vec2::from(*uv.get(a)?);
                     let ub = Vec2::from(*uv.get(b)?);
@@ -332,7 +342,7 @@ impl Surface {
             if !rgb.is_finite() {
                 return None;
             }
-            for pt in [p, q, r] {
+            for pt in points {
                 let xyz = pt.to_array();
                 let key = xyz.map(|x| if x == 0. { 0 } else { x.to_bits() });
                 let id = *weld.entry(key).or_insert_with(|| {
@@ -345,9 +355,9 @@ impl Surface {
             faces.push(coat.encode(norm, rgb)?);
             Some(())
         })?;
-        // A fully transparent, valid image has no geometry. Keep it
-        // distinct from a missing texture or malformed triangle stream.
-        (sampled_cutout || !faces.is_empty()).then(|| {
+        // Empty masked fragments can be fully transparent or collapsed.
+        // Both are valid empty surfaces. Invalid indices still fail above.
+        (cut.is_some() || !faces.is_empty()).then(|| {
             drop(weld);
             let corners = Corners::compact(&mut vertices, corners);
             vertices.shrink_to_fit();
