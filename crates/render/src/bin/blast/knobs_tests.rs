@@ -722,6 +722,37 @@ fn detached_refresh_keeps_all_groups_editing_and_marks_but_rejects_stale_paramet
     assert_eq!(ui.world().get::<Node>(root).unwrap().display, Display::None);
 }
 
+#[test]
+fn player_settings_hide_bench_tabs_unless_dev_knobs_enabled() {
+    let mut o = Overrides::new(true, true);
+    assert!(o.allows_group(Group::Weapon));
+    o.cli_dev_knobs = false;
+    o.group = 0; // Weapon (bench tab)
+    o.editing = Some((0, "12".into()));
+    o.sync_dev_knobs(false);
+    assert!(!o.dev_knobs);
+    assert_eq!(o.effective_group(), Group::Interface);
+    assert!(o.editing.is_none());
+    assert!(o.allows_group(Group::Interface));
+    assert!(o.allows_group(Group::Picture));
+    for g in [
+        Group::Weapon,
+        Group::Tank,
+        Group::Walker,
+        Group::Debris,
+        Group::Density,
+        Group::Strength,
+    ] {
+        assert!(!o.allows_group(g), "{g:?} must be hidden without --dev-knobs");
+    }
+    // Entering Laboratory exposes bench tabs; returning to gameplay hides them again.
+    o.sync_dev_knobs(true);
+    assert!(o.dev_knobs && o.allows_group(Group::Weapon));
+    o.group = 0;
+    o.sync_dev_knobs(false);
+    assert!(!o.dev_knobs && o.effective_group() == Group::Interface);
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "isolated diagnostic, not a timing assertion"]

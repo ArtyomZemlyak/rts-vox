@@ -290,11 +290,12 @@ pub struct PublishedSimFrame {
     battle_rounds: Vec<battle::Round>,
     battle_impacts: Vec<battle::Impact>,
     battle_traces: Vec<weapons::Trace>,
+    battle_flame_traces: Vec<weapons::Trace>,
     battle_lasers: Vec<weapons::Trace>,
     battle_walker_lasers: Vec<weapons::Trace>,
     battle_razlom_lasers: Vec<weapons::WaveTrace>,
     battle_lightning: Vec<weapons::Trace>,
-    battle_configs: Option<[ExplosionConfig; 9]>,
+    battle_configs: Option<[ExplosionConfig; 10]>,
     battle_wave_progress: Vec<battle::WaveProgress>,
     battle_fire_trace: Option<Vec<battle::FireGate>>,
     battle_shot_audit: Option<Box<battle::ShotLog>>,
@@ -608,6 +609,7 @@ impl BlastRange {
         out.battle_rounds.clone_from(&self.battle.rounds);
         out.battle_impacts.clone_from(&self.battle.impacts);
         out.battle_traces.clone_from(&self.battle.traces);
+        out.battle_flame_traces.clone_from(&self.battle.flame_traces);
         out.battle_lasers.clone_from(&self.battle.lasers);
         out.battle_walker_lasers
             .clone_from(&self.battle.walker_lasers);
@@ -619,6 +621,7 @@ impl BlastRange {
             self.battle.shell_config,
             self.battle.kinetic_config,
             self.battle.bullet_config,
+            self.battle.flame_config,
             self.battle.canister_config,
             self.battle.siege_config,
             self.battle.nuclear_config,
@@ -1112,6 +1115,7 @@ impl BlastRange {
         self.battle.rounds.clone_from(&frame.battle_rounds);
         self.battle.impacts.clone_from(&frame.battle_impacts);
         self.battle.traces.clone_from(&frame.battle_traces);
+        self.battle.flame_traces.clone_from(&frame.battle_flame_traces);
         self.battle.lasers.clone_from(&frame.battle_lasers);
         self.battle
             .walker_lasers
@@ -1125,11 +1129,18 @@ impl BlastRange {
             self.battle.shell_config = cfgs[1];
             self.battle.kinetic_config = cfgs[2];
             self.battle.bullet_config = cfgs[3];
-            self.battle.canister_config = cfgs[4];
-            self.battle.siege_config = cfgs[5];
-            self.battle.nuclear_config = cfgs[6];
-            self.battle.energy_config = cfgs[7];
-            self.battle.anni_config = cfgs[8];
+            self.battle.flame_config = cfgs[4];
+            self.battle.canister_config = cfgs[5];
+            self.battle.siege_config = cfgs[6];
+            self.battle.nuclear_config = cfgs[7];
+            self.battle.energy_config = cfgs[8];
+            self.battle.anni_config = cfgs[9];
+        }
+        if !bootstrap {
+            // Bump on every applied worker frame (including non-advancing `!done.advanced`
+            // frames carrying deferred rail/build/order updates) so cached `UiSnapshot`
+            // rosters never stay stale on the same tick.
+            self.battle.ui_command_epoch = self.battle.ui_command_epoch.wrapping_add(1);
         }
         let published_waves = self
             .battle

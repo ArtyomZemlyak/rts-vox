@@ -6024,12 +6024,109 @@ fn battle_weapon_codes_fit_diagnostic_counters() {
         Weapon::Siege,
         Weapon::Nuclear,
         Weapon::Lightning,
+        Weapon::Flame,
     ] {
         assert_eq!(Weapon::from_code(weapon as u8), Some(weapon));
         counts[weapon as usize] += 1;
     }
     assert!(counts.into_iter().all(|n| n == 1));
     assert!(Weapon::from_code(Weapon::COUNT as u8).is_none());
+}
+
+#[test]
+fn battle_tank_flame_stream_fires_heats_and_round_trips() {
+    let mut r = arena(RangeUnitKind::Tank);
+    r.units[1].motion.pos[0] = r.units[0].motion.pos[0].add(Fx::from_int(140));
+    r.units[1].at[0] = r.units[1].motion.pos[0].to_int_trunc();
+    r.start_battle().unwrap();
+    r.battle.actors[1].order = Order::Hold;
+    assert!(r.set_battle_weapon(0, Some(Weapon::Flame)));
+    assert_eq!(r.battle_weapon(0), Some(Weapon::Flame));
+    assert_eq!(r.battle.config(Weapon::Flame).shell_speed, 360);
+    assert_eq!(r.battle_attack_range(0), Some(r.streams.tuning.flame.range));
+    assert!(r.battle_order(0, Order::Attack(1), None));
+
+    // Artillery must reject Flame loadout.
+    let mut art = arena(RangeUnitKind::Artillery);
+    art.start_battle().unwrap();
+    assert!(!art.set_battle_weapon(0, Some(Weapon::Flame)));
+
+    let mut fired_traces = 0usize;
+    let mut body_hot = 0usize;
+    let mut snap_checked = false;
+    for _ in 0..80 {
+        r.step();
+        fired_traces += r.battle.flame_traces.len();
+        body_hot = body_hot.max(r.thermals.hot());
+        if !snap_checked && r.battle.actors[0].burst > 0 && body_hot > 0 {
+            let bytes = r.snapshot();
+            let mut stage = ("start", 0usize, None);
+            let mut copy = BlastRange::restore_observed(r.config, &bytes, |name, off, u| {
+                stage = (name, off, u);
+            })
+            .unwrap_or_else(|| panic!("flame restore failed at {stage:?}"));
+            copy.set_physics_workers(1);
+            copy.set_navigation_workers(1);
+            r.set_physics_workers(1);
+            r.set_navigation_workers(1);
+            assert_eq!(r.state_hash(), copy.state_hash());
+            for _ in 0..5 {
+                r.step();
+                copy.step();
+            }
+            assert_eq!(r.state_hash(), copy.state_hash());
+            // Switching off Flame mid-burst must reset `actor.burst` so `active_discharge` is not poisoned.
+            assert!(copy.battle.actors[0].burst > 0);
+            assert!(copy.set_battle_weapon(0, Some(Weapon::Kinetic)));
+            assert_eq!(copy.battle.actors[0].burst, 0);
+            assert!(!copy.battle.active_discharge(0));
+            snap_checked = true;
+        }
+    }
+    assert!(fired_traces > 0, "flame tank should emit battle flame_traces");
+    assert!(body_hot > 0, "flame stream should deposit unit thermal heat on contact");
+    assert!(snap_checked, "should round-trip active flame burst and thermal state through snapshot");
+}
+
+#[test]
+fn electric_support_counts_matches_single_slot_query() {
+    let mut layout = arena(RangeUnitKind::LightningTank).layout.unwrap();
+    let [x0, y0, z0] = layout.units[0].at;
+    layout.units.push(RangeUnitDef {
+        allied: true,
+        kind: RangeUnitKind::LightningTank,
+        at: [x0, y0, z0 + 100],
+        weapon: None,
+    });
+    layout.units.push(RangeUnitDef {
+        allied: true,
+        kind: RangeUnitKind::LightningTank,
+        at: [x0, y0, z0 - 100],
+        weapon: None,
+    });
+    layout.units.push(RangeUnitDef {
+        allied: true,
+        kind: RangeUnitKind::LightningTank,
+        at: [x0 + 200, y0, z0 + 100],
+        weapon: None,
+    });
+    let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+        "../../../data/energy-cannon.ron"
+    ))
+    .unwrap();
+    let mut r = BlastRange::with_layout(cfg, layout).unwrap();
+    r.start_battle().unwrap();
+    r.battle.actors[2].order = Order::Support(0);
+    r.battle.actors[3].order = Order::Support(0);
+    r.battle.actors[4].order = Order::Support(0); // out of 160-unit link range
+    r.battle.actors[0].order = Order::Support(0); // self-support must be ignored
+    r.units[3].status.weapon = false; // disarmed helper must be ignored
+    let batch = r.electric_support_counts();
+    assert_eq!(batch.len(), r.units.len());
+    assert_eq!(batch[0], 1);
+    for id in 0..r.units.len() {
+        assert_eq!(batch[id], r.electric_support_count(id), "slot {id}");
+    }
 }
 
 #[test]

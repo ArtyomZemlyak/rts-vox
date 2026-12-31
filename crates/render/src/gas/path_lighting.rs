@@ -386,6 +386,7 @@ struct Epoch {
 
 struct Previous {
     epoch: Epoch,
+    occupancy_revision: u64,
     geometry: water_rays::Scene,
     combat: bool,
     clip: Mat4,
@@ -402,7 +403,9 @@ impl Previous {
         if self.combat || combat {
             return (2, 2);
         }
-        if !self.geometry.same_snapshot(&input.water_objects) {
+        if self.occupancy_revision != input.occupancy_revision
+            || !self.geometry.same_snapshot(&input.water_objects)
+        {
             return (3, 3);
         }
         (20, 2 * cycle)
@@ -704,7 +707,7 @@ pub(super) fn encode(
         entity,
         full_size: size,
         generation: input.combat_lights.generation,
-        terrain: input.terrain_revision,
+        terrain: input.static_terrain_revision,
         props: input.prop_revision,
         flash: input.combat_lights.spike_counter,
         parked: input.distant_only,
@@ -860,6 +863,7 @@ pub(super) fn encode(
     targets.filtered = Some(img.filtered.both.clone());
     pt.previous = Some(Previous {
         epoch,
+        occupancy_revision: input.occupancy_revision,
         geometry: input.water_objects.clone(),
         combat,
         clip: p.clip_from_world,
@@ -1157,6 +1161,7 @@ mod tests {
         let prior = Previous {
             epoch,
             geometry: input.water_objects.clone(),
+            occupancy_revision: input.occupancy_revision,
             combat: false,
             clip: Mat4::IDENTITY,
             world: Mat4::IDENTITY,
@@ -1297,5 +1302,58 @@ mod tests {
                 assert!(((packed - m as f32) * 4. - k as f32 / 100.).abs() <= 1. / 64. + 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn moving_unit_occupancy_bounds_history_instead_of_hard_reset() {
+        let mut input = GasInput::default();
+        input.publish_terrain(std::iter::once(0..4));
+        let base_epoch = Epoch {
+            entity: Entity::PLACEHOLDER,
+            full_size: UVec2::new(1920, 1080),
+            generation: 1,
+            terrain: input.static_terrain_revision,
+            props: 0,
+            flash: 0,
+            parked: false,
+            rc_mode: (true, true),
+            sun: Vec4::Y,
+            key: Vec4::ONE,
+            sky: Vec4::ONE,
+            environment: Vec4::ZERO,
+            probe_from_world: Mat4::IDENTITY,
+        };
+        let prev = Previous {
+            epoch: base_epoch,
+            occupancy_revision: input.occupancy_revision,
+            geometry: water_rays::Scene::default(),
+            combat: false,
+            clip: Mat4::IDENTITY,
+            world: Mat4::IDENTITY,
+            index: 1,
+        };
+        // Calm static frame accumulates full history.
+        assert_eq!(prev.history(base_epoch, &input, false, 4), (20, 8));
+
+        // Moving unit occupancy updates GPU words without bumping static_terrain_revision.
+        let prev_static = input.static_terrain_revision;
+        let prev_upload = input.terrain_revision;
+        input.publish_occupancy(std::iter::once(8..12));
+        assert_eq!(input.static_terrain_revision, prev_static);
+        assert_eq!(input.terrain_revision, prev_upload + 1);
+        let moved_epoch = Epoch {
+            terrain: input.static_terrain_revision,
+            ..base_epoch
+        };
+        assert_eq!(prev.history(moved_epoch, &input, false, 4), (3, 3));
+
+        // Real static terrain excavation still triggers a full (0, 0) history reset.
+        input.publish_terrain(std::iter::once(16..20));
+        assert_eq!(input.static_terrain_revision, prev_static + 1);
+        let excavated_epoch = Epoch {
+            terrain: input.static_terrain_revision,
+            ..base_epoch
+        };
+        assert_eq!(prev.history(excavated_epoch, &input, false, 4), (0, 0));
     }
 }

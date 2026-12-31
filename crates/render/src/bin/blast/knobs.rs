@@ -673,6 +673,11 @@ pub struct Overrides {
     base: BTreeMap<&'static str, f64>,
     pub open: bool,
     pub group: usize,
+    /// Persistent CLI override (`--dev-knobs`), preserved across mode transitions.
+    pub cli_dev_knobs: bool,
+    /// Effective exposure of internal simulation-tuning tabs (`СТЕНД`):
+    /// `cli_dev_knobs || laboratory.active()`.
+    pub dev_knobs: bool,
     started: bool,
     ignore_saved: bool,
     last_tick: u32,
@@ -687,7 +692,31 @@ impl Overrides {
         Self {
             open,
             ignore_saved,
+            cli_dev_knobs: true,
+            dev_knobs: true,
             ..Default::default()
+        }
+    }
+    pub fn allows_group(&self, group: Group) -> bool {
+        self.dev_knobs || matches!(group, Group::Interface | Group::Picture)
+    }
+    pub fn effective_group(&self) -> Group {
+        let raw = Group::ALL[self.group.min(Group::ALL.len() - 1)];
+        if self.allows_group(raw) {
+            raw
+        } else {
+            Group::Interface
+        }
+    }
+    pub fn sync_dev_knobs(&mut self, lab_active: bool) {
+        self.dev_knobs = self.cli_dev_knobs || lab_active;
+        let raw = Group::ALL[self.group.min(Group::ALL.len() - 1)];
+        if !self.allows_group(raw) {
+            self.group = Group::ALL
+                .iter()
+                .position(|g| *g == Group::Interface)
+                .unwrap_or(0);
+            self.editing = None;
         }
     }
 }
@@ -1137,6 +1166,7 @@ pub struct KnobNotice;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPart {
     DrawerChrome,
+    BenchTabs,
     Interface,
     SimKnobs,
 }
@@ -1375,11 +1405,15 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
             ))
             .with_children(|r| {
                 for (bench, title) in [(false, "ИГРА"), (true, "СТЕНД")] {
-                    r.spawn(Node {
+                    let mut row_cmd = r.spawn(Node {
                         width: percent(100), align_items: AlignItems::Center,
                         column_gap: px(4), row_gap: px(2), flex_wrap: FlexWrap::Wrap,
                         ..default()
-                    }).with_children(|row| {
+                    });
+                    if bench {
+                        row_cmd.insert(SettingsPart::BenchTabs);
+                    }
+                    row_cmd.with_children(|row| {
                         row.spawn((Text::new(title),
                             TextFont { font_size: FontSize::Px(12.), ..text_font.clone() },
                             TextColor(panel::theme::MUTED),
@@ -1594,6 +1628,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 });
 
                 ui.spawn((
+                    SettingsPart::BenchTabs,
                     Text::new(
                         "Для параметров оружия, техники и материалов выберите раздел «СТЕНД» выше.",
                     ),
@@ -1606,7 +1641,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 ));
             });
 
-            // Simulation & Render tuning tabs (`ПАРАМЕТРЫ СИМУЛЯЦИИ · СТЕНД`).
+            // Simulation & Render tuning tabs.
             p.spawn((
                 SettingsPart::SimKnobs,
                 Node {
@@ -1619,7 +1654,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
             ))
             .with_children(|sim| {
                 sim.spawn((
-                    Text::new("ПАРАМЕТРЫ СИМУЛЯЦИИ · СТЕНД"),
+                    Text::new("НАСТРОЙКИ ПАРАМЕТРОВ"),
                     TextFont {
                         font_size: FontSize::Px(12.0),
                         ..text_font.clone()
@@ -1777,7 +1812,7 @@ pub(super) fn typed(key: KeyCode) -> Option<char> {
     })
 }
 fn shown(o: &Overrides) -> Vec<&'static Knob> {
-    let group = Group::ALL[o.group.min(Group::ALL.len() - 1)];
+    let group = o.effective_group();
     knobs().filter(|k| k.group == group).take(SLOTS).collect()
 }
 fn group_int(n: i64) -> String {
@@ -1823,6 +1858,7 @@ pub fn actions(
     laboratory: Option<Res<laboratory::Laboratory>>,
     menu: Option<Res<frontend::Menu>>,
 ) {
+    o.sync_dev_knobs(laboratory.as_ref().is_some_and(|l| l.active()));
     if let Some(settings) = motion_settings.as_mut() {
         if let Some((choice, _)) = effect_clicks
             .iter()
@@ -1861,13 +1897,19 @@ pub fn actions(
         if !o.ignore_saved && std::path::Path::new(FILE).is_file() {
             match load() {
                 Ok(list) => {
-                    for (knob, v) in &list {
+                    let allowed: Vec<_> = list
+                        .into_iter()
+                        .filter(|(knob, _)| o.allows_group(knob.group))
+                        .collect();
+                    for (knob, v) in &allowed {
                         o.values.insert(knob.key, *v);
                     }
-                    for (knob, v) in &list {
+                    for (knob, v) in &allowed {
                         apply(knob.key, *v, &mut reach, &o);
                     }
-                    o.notice = format!("Загружено при старте: {} значений", list.len());
+                    if !allowed.is_empty() {
+                        o.notice = format!("Загружено при старте: {} значений", allowed.len());
+                    }
                 }
                 Err(e) => o.notice = format!("Не прочитан {FILE}: {e}"),
             }
@@ -1953,7 +1995,12 @@ pub fn actions(
                     _ => None,
                 };
             }
-            Action::Group(g) => o.group = usize::from(g).min(Group::ALL.len() - 1),
+            Action::Group(g) => {
+                let idx = usize::from(g).min(Group::ALL.len() - 1);
+                if o.allows_group(Group::ALL[idx]) {
+                    o.group = idx;
+                }
+            }
             Action::Knob(slot, up) => {
                 let Some(knob) = shown(&o).get(usize::from(slot)).copied() else {
                     continue;
@@ -1974,13 +2021,17 @@ pub fn actions(
             }
             Action::LoadKnobs => match load() {
                 Ok(list) => {
-                    for (knob, v) in &list {
+                    let allowed: Vec<_> = list
+                        .into_iter()
+                        .filter(|(knob, _)| o.allows_group(knob.group))
+                        .collect();
+                    for (knob, v) in &allowed {
                         o.values.insert(knob.key, *v);
                     }
-                    for (knob, v) in &list {
+                    for (knob, v) in &allowed {
                         apply(knob.key, *v, &mut reach, &o);
                     }
-                    o.notice = format!("Загружено: {} значений из {FILE}", list.len());
+                    o.notice = format!("Загружено: {} значений из {FILE}", allowed.len());
                 }
                 Err(e) => o.notice = format!("Не прочитан {FILE}: {e}"),
             },
@@ -2085,7 +2136,12 @@ pub fn refresh(
     if !o.open {
         return;
     }
-    let active_group = Group::ALL[o.group.min(Group::ALL.len() - 1)];
+    let raw_group = Group::ALL[o.group.min(Group::ALL.len() - 1)];
+    let active_group = if o.allows_group(raw_group) {
+        raw_group
+    } else {
+        Group::Interface
+    };
     let is_interface = active_group == Group::Interface;
     let in_fullscreen_menu = menu.as_ref().is_some_and(|m| m.settings());
 
@@ -2096,6 +2152,13 @@ pub fn refresh(
                     Display::None
                 } else {
                     Display::Flex
+                }
+            }
+            SettingsPart::BenchTabs => {
+                if o.dev_knobs {
+                    Display::Flex
+                } else {
+                    Display::None
                 }
             }
             SettingsPart::Interface => {
@@ -2219,7 +2282,7 @@ pub fn refresh(
         let Some(a) = action else { continue };
         let active = match *a {
             Action::Settings => o.open,
-            Action::Group(g) => usize::from(g) == o.group,
+            Action::Group(g) => Group::ALL.get(usize::from(g)).copied() == Some(o.effective_group()),
             Action::EditKnob(slot) => {
                 let editing = o
                     .editing

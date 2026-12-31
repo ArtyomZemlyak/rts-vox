@@ -376,6 +376,7 @@ pub struct Panel {
     pub projectile_markers: bool,
     pub battle_launch: bool,
     pub free_launch: bool,
+    pub(crate) scene_request: Option<super::session_input::SceneRequest>,
     pub sandbox_placement: bool,
     crawler_charges: Option<usize>,
     pub battle_auto: bool,
@@ -437,6 +438,7 @@ impl Panel {
             projectile_markers: true,
             battle_launch: false,
             free_launch: false,
+            scene_request: None,
             sandbox_placement: false,
             crawler_charges: None,
             battle_auto: false,
@@ -460,6 +462,26 @@ pub enum CrawlerMode {
     Move,
     Reclaim,
     Drill,
+}
+
+fn apply_reset_action(panel: &mut Panel, scene: &Scene, edit: &mut Workshop) {
+    if scene.sim.battle_mode() {
+        edit.editing = true;
+    }
+    panel.scene_request = Some(super::session_input::SceneRequest::Reset);
+    edit.pending = None;
+}
+
+fn apply_load_action(panel: &mut Panel, scene: &mut Scene, edit: &mut Workshop, path: &str) -> bool {
+    if !std::path::Path::new(path).is_file() {
+        scene.notice = format!("Файл не найден: {path}");
+        return false;
+    }
+    panel.battle_name.clear();
+    scene.layout_file = Some(path.into());
+    panel.scene_request = Some(super::session_input::SceneRequest::Reload);
+    edit.pending = None;
+    true
 }
 
 fn command_keys_enabled(
@@ -1023,7 +1045,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             ),
             (
                 false,
-                vec![("Crawler: сбор, бурение и выгрузка", Action::Skirmish(23))],
+                vec![("Краулер: сбор, бурение и выгрузка", Action::Skirmish(23))],
             ),
             (
                 false,
@@ -1938,7 +1960,7 @@ pub fn actions(
                     panel.construction_kind = None;
                     if id == 23 {
                         panel.crawler_mode = CrawlerMode::Reclaim;
-                        scene.notice = "Crawler: выберите машину ЛКМ, затем ПКМ по обломку для сбора, по породе для бурения или по земле для движения. Ручной приказ отключает авторежим.".into();
+                        scene.notice = "Краулер: выберите машину ЛКМ, затем ПКМ по обломку для сбора, по породе для бурения или по земле для движения. Ручной приказ отключает авторежим.".into();
                     }
                     scene.repeat = false;
                     scene.view = 1;
@@ -2233,10 +2255,7 @@ pub fn actions(
                 }
             }
             Action::Reset => {
-                if scene.sim.battle_mode() {
-                    edit.editing = true;
-                }
-                key(KeyCode::KeyR, &mut panel);
+                apply_reset_action(&mut panel, &scene, &mut edit);
             }
             Action::NuclearLaunch => {
                 if !scene.sim.battle_mode()
@@ -2526,7 +2545,11 @@ pub fn actions(
                     scene.notice = "Сначала выберите объект для удаления".into();
                 }
             }
-            Action::Rotate => key(KeyCode::KeyQ, &mut panel),
+            Action::Rotate => {
+                if edit.editing {
+                    edit.rotate = !edit.rotate;
+                }
+            }
             Action::Undo | Action::Redo => {
                 key(KeyCode::ControlLeft, &mut panel);
                 key(
@@ -2596,12 +2619,14 @@ pub fn actions(
             }
             Action::Save => key(KeyCode::F6, &mut panel),
             Action::Load => {
-                panel.battle_name.clear();
-                let path = if edit.studio.active { "out/map-studio.ron" } else { "out/range-layout.ron" };
-                if std::path::Path::new(path).is_file() {
-                    scene.layout_file = Some(path.into());
+                let path = if edit.studio.active {
+                    "out/map-studio.ron"
+                } else {
+                    "out/range-layout.ron"
+                };
+                if !apply_load_action(&mut panel, &mut scene, &mut edit, path) {
+                    continue;
                 }
-                key(KeyCode::F5, &mut panel);
             }
             Action::Zone(step) => {
                 edit.change_zone(step);
@@ -3796,5 +3821,65 @@ mod scenario_tests {
         });
         let text = run.readout();
         assert!(text.contains("Δ грунт +3, броня -1, потери +1"), "{text}");
+    }
+
+    #[test]
+    fn load_validates_missing_file_and_scene_requests_preserve_last_write_wins() {
+        use super::super::session_input::SceneRequest;
+        let layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron"))
+                .unwrap();
+        let cfg = super::super::config(false, false);
+        let sim = sim_core::blast::BlastRange::with_layout(cfg, layout.clone()).unwrap();
+        let mut app = super::hud::tests::app_with_scene(sim, super::Workshop::new(Some(layout.clone()), true));
+
+        let temp_dir = std::env::temp_dir().join(format!("rts-panel-load-{}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let missing = temp_dir.join("missing-layout.ron");
+        let existing = temp_dir.join("valid-layout.ron");
+        std::fs::write(&existing, include_str!("../../../../../data/range-cover.ron")).unwrap();
+        let missing_str = missing.to_string_lossy().into_owned();
+        let existing_str = existing.to_string_lossy().into_owned();
+
+        {
+            let world = app.world_mut();
+            world.resource_mut::<super::Panel>().battle_name = "Текущий бой".into();
+            world.resource_mut::<super::Workshop>().pending = Some((cfg, layout.clone()));
+            world.resource_scope(|world, mut panel: Mut<super::Panel>| {
+                world.resource_scope(|world, mut scene: Mut<super::Scene>| {
+                    let mut edit = world.resource_mut::<super::Workshop>();
+                    // 1. Missing file must report error without mutating battle_name, layout_file, scene_request, or pending.
+                    assert!(!super::apply_load_action(&mut panel, &mut scene, &mut edit, &missing_str));
+                    assert_eq!(scene.notice, format!("Файл не найден: {missing_str}"));
+                    assert_eq!(panel.battle_name, "Текущий бой");
+                    assert!(matches!(
+                        scene.layout_file.as_ref(),
+                        Some(super::super::LayoutSource::File { path, .. }) if path == "data/range-cover.ron"
+                    ));
+                    assert_eq!(panel.scene_request, None);
+                    assert!(edit.pending.is_some());
+
+                    // 2. Valid Load supersedes older pending and sets SceneRequest::Reload.
+                    assert!(super::apply_load_action(&mut panel, &mut scene, &mut edit, &existing_str));
+                    assert!(panel.battle_name.is_empty());
+                    assert!(matches!(
+                        scene.layout_file.as_ref(),
+                        Some(super::super::LayoutSource::File { path, .. }) if path == &existing_str
+                    ));
+                    assert_eq!(panel.scene_request, Some(SceneRequest::Reload));
+                    assert!(edit.pending.is_none());
+
+                    // 3. Subsequent Reset during warmup overwrites Load (last-write-wins).
+                    super::apply_reset_action(&mut panel, &scene, &mut edit);
+                    assert_eq!(panel.scene_request, Some(SceneRequest::Reset));
+
+                    // 4. Subsequent Load during warmup overwrites Reset (last-write-wins).
+                    assert!(super::apply_load_action(&mut panel, &mut scene, &mut edit, &existing_str));
+                    assert_eq!(panel.scene_request, Some(SceneRequest::Reload));
+                });
+            });
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

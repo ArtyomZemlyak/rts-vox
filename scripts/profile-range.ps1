@@ -66,8 +66,8 @@ try {
         if ($Scenarios.Count -ne 1 -or $Scenarios[0] -ne 'world-battle') { throw '-ScenePath requires exactly the world-battle scenario.' }
         $ScenePath = (Resolve-Path -LiteralPath $ScenePath).Path
         if ($GroundSurvey) { $GroundSurvey = (Resolve-Path -LiteralPath $GroundSurvey).Path }
-    } elseif ($GroundSurvey -or $SceneZone -or $PSBoundParameters.ContainsKey('SceneLook') -or $PSBoundParameters.ContainsKey('WorldAA')) {
-        throw '-GroundSurvey, -SceneZone, -SceneLook and -WorldAA require -ScenePath.'
+    } elseif ($GroundSurvey -or $SceneZone -or $PSBoundParameters.ContainsKey('SceneLook')) {
+        throw '-GroundSurvey, -SceneZone and -SceneLook require -ScenePath.'
     }
     if ($env:RTS_VOX_WORLD_CAMERA -and $CameraTour) { throw 'A world camera would override the camera tour.' }
     if ($env:RTS_VOX_WORLD_CAMERA -like '*|*') { throw 'Multiple world views are only available for captures.' }
@@ -159,7 +159,6 @@ try {
                     if ($ScenePath) {
                         @('--scene', ('"' + $ScenePath + '"'), '--ai-vs-ai', '--start-battle', '--view', 'overview', '--look', $SceneLook, '--mute')
                         if ($SceneZone) { @('--zone', $SceneZone) }
-                        if ($WorldAA -eq 'temporal') { @('--world-aa', $WorldAA) }
                         if ($GroundSurvey) { @('--ground-survey', ('"' + $GroundSurvey + '"')) }
                     } else { @('--world-battle', '--ai-vs-ai') }
                 }
@@ -178,7 +177,7 @@ try {
             $log = Join-Path $directory "$scenario.log"
             $err = Join-Path $directory "$scenario.err"
             $rangeArgs = if ($scenario -eq 'snapshot' -or $ScenePath) { @() } else { @('--range', 'data/range-km.ron') }
-            $arguments = $rangeArgs + @('--window', "$WindowWidth,$WindowHeight", '--profile', ('"' + $csv + '"'), '--profile-seconds', $Seconds) + $extra
+            $arguments = $rangeArgs + @('--window', "$WindowWidth,$WindowHeight", '--profile', ('"' + $csv + '"'), '--profile-seconds', $Seconds, '--world-aa', $WorldAA) + $extra
             $arguments += @('--fps-limit', $FpsLimit)
             if (-not $Foreground) { $arguments += '--profile-background' }
             if (-not $SavedTuning) {
@@ -240,7 +239,7 @@ try {
             if (($content + $errors) -match 'DeviceLost|panicked at|\bERROR\b') { $reasons.Add('native_runtime_error') }
             if ($GroundSurvey -and ($content + $errors) -notmatch 'Loaded ground survey ') { $reasons.Add('ground_survey_unconfirmed') }
             if ($ScenePath -and $env:RTS_VOX_WORLD_CAMERA -and $content -notmatch '(?m)^PROFILE world_camera=\[') { $reasons.Add('world_camera_unconfirmed') }
-            if ($ScenePath -and $content -notmatch "(?m)^PROFILE world_aa=$WorldAA\s*$") { $reasons.Add('world_aa_unconfirmed') }
+            if ($content -notmatch "(?m)^PROFILE world_aa=$WorldAA\s*$") { $reasons.Add('world_aa_unconfirmed') }
             if ($content -notmatch "(?m)^PROFILE fps_limit=$FpsLimit\r?$") { $reasons.Add('fps_limit_unconfirmed') }
             $backgroundValue = if ($Foreground) { 'false' } else { 'true' }
             if ($content -notmatch "(?m)^PROFILE background=$backgroundValue\r?$") { $reasons.Add('background_mode_unconfirmed') }

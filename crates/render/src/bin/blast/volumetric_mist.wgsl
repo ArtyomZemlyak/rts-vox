@@ -694,13 +694,13 @@ fn exposure_meter(input: In, pre: vec4<f32>, depth_value:f32) -> vec4<f32> {
 fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let px = vec2<i32>(input.position.xy);
     let base = textureLoad(scene_tex, px, 0);
+    let d_full = textureLoad(up_view_depth, px, 0);
     if up_u.mist_cfg.z < 0.5 {
-        return base;
+        return exposure_meter(input, base, d_full);
     }
 
     let half_dims = vec2<i32>(textureDimensions(mist_half));
     let max_hp = max(half_dims - vec2<i32>(1), vec2<i32>(0));
-    let d_full = textureLoad(up_view_depth, px, 0);
     let full_sky = d_full <= 0.0;
     // Raymarch stores the exact current depth and ray at 2*hp, not the
     // centre of a 2x2 square. This also covers odd-sized viewports.

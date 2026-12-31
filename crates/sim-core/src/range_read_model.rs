@@ -144,6 +144,7 @@ impl View {
             .map(|(a, e)| [[a.0, a.1], [e.0, e.1]]);
         self.gun = Unit::from_unit(&world.gun, true);
         self.units.clear();
+        let support_counts = world.electric_support_counts();
         for (id, unit) in world.units.iter().enumerate() {
             let mut item = Unit::from_unit(unit, world.allied(id));
             if item.status.alive {
@@ -151,7 +152,10 @@ impl View {
             }
             item.weapon = world.battle_weapon(id);
             item.loadout = world.battle.actors.get(id).map(|actor| actor.weapon);
-            item.attack_range = world.battle_attack_range(id);
+            item.attack_range = world.battle_attack_range_with_support(
+                id,
+                support_counts.get(id).copied().unwrap_or(0),
+            );
             item.order = world.battle.actors.get(id).map(|actor| actor.order);
             item.reload_until = world.battle_reload_until(id);
             item.charge_until = world.battle_charge(id);

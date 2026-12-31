@@ -448,3 +448,75 @@ fn replication_build_terminal_wreck_keeps_the_score_on_both_seats_and_old_snapsh
         assert!(old.matter.economy.ledger.balanced());
     }
 }
+
+#[test]
+fn rail_dock_refining_credits_auto_replication() {
+    use crate::matter::Kind;
+    let mut r = scene();
+    let wagon = r.matter.economy.ledger.create(Kind::Hauler, 0, 50_000_000);
+    assert_eq!(r.matter.economy.ledger.generate(wagon, 10_000_000), 10_000_000);
+    let share = u64::from(r.replication.sides[1].share);
+    assert!(share > 0);
+    let before = r.replication.sides[1].allowance;
+    let (unloaded, delivered) = r
+        .refine_raw_container_at_dock(wagon, HUB, 10_000_000)
+        .expect("dock refine");
+    assert_eq!(unloaded, 10_000_000);
+    assert!(delivered > 0);
+    assert_eq!(
+        r.replication.sides[1].allowance,
+        before + delivered * share,
+        "rail wagon dock refining must credit exact delivered * share allowance"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn live_rail_loader_unload_step_credits_auto_replication() {
+    let mut r = scene();
+    // Put HUB on manual Hold, clear active replication heads, and pause growth
+    // spending so station ore mining cannot contaminate the live-loader delta.
+    assert!(r.battle_order(HUB, Order::Hold, None));
+    r.replication.sides[1].heads.clear();
+    r.replication.sides[1].paused = true;
+    // Place a RailLoader right beside the allied GrebenStorage (`HUB` at [550, 16, 800])
+    // and run a prebuilt rail line past it so it auto-registers as `UnloadFromTrain`.
+    r.place_sandbox_unit(K::RailLoader, true, [550, 16, 980], 0)
+        .expect("place loader near hub");
+    r.add_prebuilt_rail_for_test(&[[260, 16, 980], [920, 16, 980]], 1, true)
+        .expect("prebuilt rail");
+    let loader_buf = r.rails.as_ref().unwrap().loaders[0].buffer;
+    assert_eq!(
+        r.rails.as_ref().unwrap().loaders[0].mode,
+        crate::blast::rail::LoaderMode::UnloadFromTrain
+    );
+    assert_eq!(
+        r.matter.economy.ledger.generate(loader_buf, 20_000_000),
+        20_000_000
+    );
+    let share = u64::from(r.replication.sides[1].share);
+    assert!(share > 0);
+    let before_allowance = r.replication.sides[1].allowance;
+    let before_store = r.side_store(true).unwrap().0;
+    let before_mined = r.mining().unwrap().mined;
+    for _ in 0..8 {
+        r.step();
+    }
+    assert_eq!(
+        r.mining().unwrap().mined,
+        before_mined,
+        "station mining must remain isolated on Order::Hold"
+    );
+    assert!(
+        r.matter.economy.ledger.held(loader_buf) < 20_000_000,
+        "live UnloadFromTrain loader must drain raw ore during step()"
+    );
+    let store_delta = r.side_store(true).unwrap().0.saturating_sub(before_store);
+    assert!(store_delta > 0, "loader refining must deliver matter to allied store");
+    assert_eq!(
+        r.replication.sides[1].allowance,
+        before_allowance + store_delta * share,
+        "live RailLoader::UnloadFromTrain step must credit exact store_delta * share once"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}

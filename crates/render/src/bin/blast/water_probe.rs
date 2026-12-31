@@ -55,6 +55,10 @@ impl Settings {
         (cell[1] > 0 && fields.next().is_none()).then_some(Self { cell, mode })
     }
 
+    pub(super) fn requires_spatial_aa(&self) -> bool {
+        self.mode == Mode::Pair
+    }
+
     pub(super) fn accepts(&self, count: usize, fixed_camera: bool, temporal: bool) -> bool {
         match self.mode {
             Mode::Pair => count == 2 * SAMPLES && fixed_camera && !temporal,

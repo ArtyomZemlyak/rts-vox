@@ -148,6 +148,8 @@ mod panel;
 mod pilot;
 #[path = "blast/profile.rs"]
 mod profile;
+#[path = "blast/session_input.rs"]
+mod session_input;
 #[path = "blast/sim_worker.rs"]
 mod sim_worker;
 #[path = "blast/status_log.rs"]
@@ -908,7 +910,9 @@ fn main() {
     let mut skirmish = None;
     let mut hud_drawer = 0;
     let mut clean_capture = false;
-    let mut temporal_aa = false;
+    let mut temporal_aa = true;
+    let mut world_aa_explicit = false;
+    let mut dev_knobs = false;
     let mut meter = None;
     let mut water_study = None;
     let mut camera_zoom = 1.0;
@@ -1154,7 +1158,13 @@ fn main() {
                     Some("spatial") => false,
                     _ => panic!("--world-aa spatial|temporal"),
                 };
+                world_aa_explicit = true;
             }
+            "--no-taa" => {
+                temporal_aa = false;
+                world_aa_explicit = true;
+            }
+            "--dev-knobs" => dev_knobs = true,
             "--water-contact" => {
                 i += 1;
                 water_study = args.get(i).and_then(|s| water_probe::Settings::parse(s));
@@ -1474,6 +1484,9 @@ fn main() {
     );
     let recording = Recording::new(record_dir, record_seconds).expect("record setup");
     assert!(!clean_capture || out.is_some(), "--clean-capture requires --capture or --shots");
+    if !world_aa_explicit && water_study.as_ref().is_some_and(|s| s.requires_spatial_aa()) {
+        temporal_aa = false;
+    }
     if water_study.as_ref().is_some_and(|study| {
         !all_frames || out.is_none() || !pause_at_start || meter.is_some()
             || !study.accepts(world_bindings::camera_count(), world_bindings::fixed_camera(), temporal_aa)
@@ -2014,7 +2027,7 @@ fn main() {
         app.insert_resource(bevy::winit::WinitSettings::continuous());
     }
     let mut primary_window = Window {
-        title: "RTS VOX / BLAST RANGE — Space: pause · R: replay".into(),
+        title: "RTS VOX".into(),
         resolution: bevy::window::WindowResolution::new(window_size[0], window_size[1])
             .with_scale_factor_override(1.0),
         focused: !profile_background,
@@ -2160,7 +2173,9 @@ fn main() {
         .insert_resource(lab)
         .insert_resource({
             let mut initial_knobs = knobs::Overrides::new(settings, stock_tuning);
-            if menu_capture_page.as_deref() == Some("settings") {
+            initial_knobs.cli_dev_knobs = dev_knobs;
+            initial_knobs.dev_knobs = dev_knobs || start_laboratory;
+            if !initial_knobs.dev_knobs || menu_capture_page.as_deref() == Some("settings") {
                 initial_knobs.group = knobs::Group::ALL
                     .iter()
                     .position(|g| *g == knobs::Group::Interface)
@@ -2646,7 +2661,9 @@ pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[
         .enumerate()
         .flat_map(|(id, u)| terrain_positions::removed(u, unit_start.get(id).copied().unwrap_or(0)))
         .collect();
-    if sim.world.edits().is_empty() && unit_edits.is_empty() && sim.surface_changed.is_empty() {
+    let has_static_terrain_edits =
+        !sim.world.edits().is_empty() || !sim.surface_changed.is_empty();
+    if !has_static_terrain_edits && unit_edits.is_empty() {
         return;
     }
     // A tall arch or a crown can still own a mesh when the edited voxel is
@@ -2740,7 +2757,11 @@ pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[
         }
     }
     if !changed {
-        gas.publish_terrain(std::iter::empty());
+        if has_static_terrain_edits {
+            gas.publish_terrain(std::iter::empty());
+        } else {
+            gas.publish_occupancy(std::iter::empty());
+        }
         return;
     }
     let words = Arc::make_mut(&mut gas.terrain_words);
@@ -2778,7 +2799,11 @@ pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[
         }
         spans.push(i..i + 1);
     }
-    gas.publish_terrain(spans);
+    if has_static_terrain_edits {
+        gas.publish_terrain(spans);
+    } else {
+        gas.publish_occupancy(spans);
+    }
 }
 fn mesh(b: &MeshBuf) -> Mesh {
     let mut mesh = Mesh::new(
@@ -3620,7 +3645,7 @@ fn advance(
     mut scene: ResMut<Scene>,
     mut workshop: ResMut<Workshop>,
     mut visual: ResMut<moving::Visual>,
-    panel: Res<panel::Panel>,
+    mut panel: ResMut<panel::Panel>,
     (
         recording,
         pilot,
@@ -3688,8 +3713,36 @@ fn advance(
 ) {
     gas.begin_frame();
     let rail_planning = rail_planner.as_ref().is_some_and(|r| r.active);
-    if !gas.ready.load(Ordering::Relaxed) {
-        if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape && !rail_planning {
+    let lab_active = laboratory.as_ref().is_some_and(|l| l.active());
+    let gas_ready = gas.ready.load(Ordering::Relaxed);
+    let ui_scene_request = if gas_ready {
+        let req = panel.scene_request.take();
+        if workshop.pending.is_some() {
+            None
+        } else {
+            req
+        }
+    } else {
+        None
+    };
+    let input_ctx = session_input::Context {
+        battle_mode: scene.sim.battle_mode(),
+        pilot_active: pilot.active(),
+        pilot_consumed_escape: pilot.consumed_escape,
+        workshop_editing: workshop.editing,
+        rail_planning,
+        lab_active,
+        has_layout_file: scene.layout_file.is_some(),
+        has_selection: workshop.controlled.is_some() || !workshop.selected_units.is_empty(),
+        ui_scene_request,
+    };
+    let shortcuts = session_input::evaluate(&keys, input_ctx, gas_ready);
+    if shortcuts.quit_requested {
+        exit.write(AppExit::Success);
+        return;
+    }
+    if !gas_ready {
+        if shortcuts.escape == session_input::EscapeEffect::ExitApp {
             exit.write(AppExit::Success);
         }
         return;
@@ -3699,10 +3752,27 @@ fn advance(
         .is_some_and(|l| l.active() || laboratory::replay_playing(l))
         || pilot.active()
         || panel.needs_exclusive_sim();
-    if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape && !rail_planning {
-        exit.write(AppExit::Success);
+    match shortcuts.escape {
+        session_input::EscapeEffect::None => {}
+        session_input::EscapeEffect::ExitApp => {
+            exit.write(AppExit::Success);
+        }
+        session_input::EscapeEffect::ClearSelection => {
+            workshop.controlled = None;
+            workshop.selected_units.clear();
+            workshop.selected = None;
+        }
+        session_input::EscapeEffect::TogglePause => {
+            scene.paused = !scene.paused;
+            scene.notice = if scene.paused {
+                "Пауза (Esc — продолжить, Ctrl+Q — выход)".into()
+            } else {
+                String::new()
+            };
+        }
     }
     if !pilot.active()
+        && !lab_active
         && !workshop.editing
         && !rail_planning
         && keys.just_pressed(KeyCode::KeyF)
@@ -3715,64 +3785,38 @@ fn advance(
             scene.sim.tick, scene.sim.fire_tick
         );
     }
-    if !workshop.editing && keys.just_pressed(KeyCode::Space) {
+    if shortcuts.toggle_pause {
         scene.paused = !scene.paused;
     }
-    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit1) {
-        scene.view = 1;
+    if let Some(view) = shortcuts.view_override {
+        scene.view = view;
     }
-    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit2) {
-        scene.view = 2;
+    let (mut energy, mut anni) = (scene.energy, scene.anni);
+    if shortcuts.cycle_weapon_tier {
+        (energy, anni) = session_input::next_weapon_tier(energy, anni);
     }
-    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit3) {
-        scene.view = 3;
-    }
-    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::KeyC) {
-        scene.view = 0;
-    }
-    let solo_range_keys = !scene.sim.battle_mode() && !pilot.active();
-    let mut energy = scene.energy;
-    let mut anni = scene.anni;
-    let delivery = if solo_range_keys && keys.just_pressed(KeyCode::KeyW) {
-        Delivery::Blast
-    } else {
-        scene.sim.config.delivery
-    };
+    let delivery = session_input::next_delivery(shortcuts, scene.sim.config.delivery);
     let mut power = scene.power;
-    let mut uncovered = scene.uncovered;
-    let mut kind = scene.unit_override;
-    let mut changed = keys.just_pressed(KeyCode::F5);
-    if solo_range_keys && keys.just_pressed(KeyCode::KeyW) {
-        // Shell, energy bolt, annihilation bolt, and round again.
-        (energy, anni) = match (energy, anni) {
-            (false, _) => (true, false),
-            (true, false) => (true, true),
-            (true, true) => (false, false),
-        };
-        changed = true;
-    }
-    if solo_range_keys && keys.just_pressed(KeyCode::KeyP) {
+    let mut changed = shortcuts.reset_scene;
+    if shortcuts.cycle_power {
         if let Some(r) = &scene.sim.layout {
             let i = r.power_milli.iter().position(|p| *p == power).unwrap_or(0);
             power = r.power_milli[(i + 1) % r.power_milli.len()];
             changed = true;
         }
     }
-    if solo_range_keys && !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyB) {
-        uncovered = !uncovered;
-        changed = true;
-    }
-    if solo_range_keys && !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyT) {
-        kind = Some(if kind == Some(RangeUnitKind::Strider) {
-            RangeUnitKind::Tank
-        } else {
-            RangeUnitKind::Strider
-        });
-        changed = true;
-    }
+    let mut uncovered = if shortcuts.toggle_uncovered {
+        !scene.uncovered
+    } else {
+        scene.uncovered
+    };
+    let mut kind = if shortcuts.toggle_unit_kind {
+        session_input::toggled_unit_kind(scene.unit_override)
+    } else {
+        scene.unit_override
+    };
     if changed
         || workshop.pending.is_some()
-        || (!rail_planning && (keys.just_pressed(KeyCode::KeyR) || keys.just_pressed(KeyCode::Enter)))
         || (scene.repeat
             && !scene.paused
             && scene.sim.tick >= scene.finish
@@ -3791,10 +3835,10 @@ fn advance(
                 &mut streaming,
                 Some(&mut runtime_log),
             );
-            scene.notice = "Scene generation exhausted".into();
+            scene.notice = "Исчерпан счётчик поколений сцены".into();
             return;
         }
-        let reloaded = if keys.just_pressed(KeyCode::F5) {
+        let reloaded = if shortcuts.reload_from_disk {
             match scene.layout_file.as_ref().map(LayoutSource::read).transpose() {
                 Ok(r) => r,
                 Err(e) => {
@@ -3868,7 +3912,7 @@ fn advance(
                 &mut streaming,
                 Some(&mut runtime_log),
             );
-            scene.notice = format!("Layout rejected: {}", next.err().unwrap());
+            scene.notice = format!("Раскладка отклонена: {}", next.err().unwrap());
             eprintln!("{}", scene.notice);
             return;
         };
@@ -3878,11 +3922,8 @@ fn advance(
             w.configure_workers(profile.physics_workers, profile.navigation_workers);
         }
         scene.notice.clear();
-        if keys.just_pressed(KeyCode::F5) {
+        if shortcuts.reload_from_disk {
             *workshop = Workshop::new(reloaded, workshop.editing);
-        }
-        if keys.just_pressed(KeyCode::Enter) {
-            workshop.editing = false;
         }
         fire_fx.clear();
         if panel.drive {
@@ -4714,23 +4755,20 @@ fn animate_energy(
         let next = Vec3::from(b.map(|v| v.raw() as f32 / 4294967296.0));
         gas.params.energy = a.lerp(next, fraction).extend(2.8);
     }
-    let speed_str = lab
-        .as_ref()
-        .filter(|l| l.active())
-        .map_or("LIVE 1x".to_string(), |l| format!("LAB {}", l.time_scale_label()));
+    let lab_scale = lab.as_ref().filter(|l| l.active()).map(|l| l.time_scale_label());
+    let title = session_input::format_window_title(session_input::TitleState {
+        studio_active: workshop.studio.active,
+        lab_active: lab_scale.is_some(),
+        lab_scale_label: lab_scale.as_deref(),
+        frontier_active: scene.sim.frontier().is_some(),
+        battle_mode: scene.sim.battle_mode(),
+        editing: workshop.editing,
+        paused: scene.paused,
+        fps,
+        pt_tag: render::gas::path_lighting::window_tag(),
+    });
     for mut w in &mut windows {
-        w.title = format!(
-            "RTS VOX / FOREST RANGE | {} | {:.0} FPS{}",
-            if workshop.editing {
-                "EDITOR"
-            } else if scene.paused {
-                "PAUSED"
-            } else {
-                speed_str.as_str()
-            },
-            fps,
-            render::gas::path_lighting::window_tag(),
-        );
+        w.title.clone_from(&title);
     }
 }
 

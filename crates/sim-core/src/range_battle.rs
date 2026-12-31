@@ -55,9 +55,10 @@ pub enum Weapon {
     Siege = 7,
     Nuclear = 8,
     Lightning = 9,
+    Flame = 10,
 }
 impl Weapon {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
     pub fn from_code(code: u8) -> Option<Self> {
         Some(match code {
             0 => Self::MachineGun,
@@ -70,6 +71,7 @@ impl Weapon {
             7 => Self::Siege,
             8 => Self::Nuclear,
             9 => Self::Lightning,
+            10 => Self::Flame,
             _ => return None,
         })
     }
@@ -79,6 +81,9 @@ impl Weapon {
         } else {
             Self::Blast
         }
+    }
+    pub fn stream(self) -> bool {
+        matches!(self, Self::MachineGun | Self::Flame)
     }
     pub fn energetic(self) -> bool {
         matches!(self, Self::Energy | Self::Annihilation)
@@ -332,6 +337,7 @@ pub struct Battle {
     waves: Vec<Burst>,
     pub impacts: Vec<Impact>,
     pub traces: Vec<weapons::Trace>,
+    pub flame_traces: Vec<weapons::Trace>,
     pub lasers: Vec<weapons::Trace>,
     pub walker_lasers: Vec<weapons::Trace>,
     pub razlom_lasers: Vec<weapons::WaveTrace>,
@@ -342,6 +348,7 @@ pub struct Battle {
     /// The tank's armour-piercing round (ADR-456).
     pub kinetic_config: ExplosionConfig,
     pub(super) bullet_config: ExplosionConfig,
+    pub(super) flame_config: ExplosionConfig,
     pub canister_config: ExplosionConfig,
     pub siege_config: ExplosionConfig,
     pub nuclear_config: ExplosionConfig,
@@ -376,6 +383,8 @@ pub struct Battle {
     pub(super) pending_rail_sites: Vec<rail::PendingSite>,
     /// Published wave progress on a client read-replica; absent in hashes and snapshots.
     pub(super) published_wave_progress: Option<Vec<WaveProgress>>,
+    /// Monotonic counter bumped on accepted player commands; absent in hashes and snapshots.
+    pub ui_command_epoch: u64,
 }
 pub(super) fn attack_range(
     tuning: &Tuning,
@@ -397,7 +406,17 @@ pub(super) fn attack_range(
         Weapon::Nuclear => tuning.nuclear.range,
         Weapon::Laser => motion::spider_tuning().laser.range,
         Weapon::Lightning => lightning_tuning().range,
+        Weapon::Flame => flame_tuning().range,
     }
+}
+
+fn flame_tuning() -> &'static modding::range_weapon::Stream {
+    static TUNING: std::sync::OnceLock<modding::range_weapon::Stream> = std::sync::OnceLock::new();
+    TUNING.get_or_init(|| {
+        modding::range_weapon::Tuning::from_ron(include_str!("../../../data/range-weapons.ron"))
+            .expect("range weapon tuning")
+            .flame
+    })
 }
 
 fn lightning_tuning() -> &'static modding::range_weapon::Stream {
@@ -666,6 +685,9 @@ impl Battle {
         let mut bullet_config =
             ExplosionConfig::from_ron(include_str!("../../../data/machine-gun.ron")).unwrap();
         bullet_config.unit_ablation_resistance = resistance;
+        let mut flame_config =
+            ExplosionConfig::from_ron(include_str!("../../../data/flamethrower.ron")).unwrap();
+        flame_config.unit_ablation_resistance = resistance;
         let energetic = |text| {
             ExplosionConfig::from_ron(text)
                 .expect("energy weapon tuning")
@@ -685,6 +707,7 @@ impl Battle {
             waves: Vec::new(),
             impacts: Vec::new(),
             traces: Vec::new(),
+            flame_traces: Vec::new(),
             lasers: Vec::new(),
             walker_lasers: Vec::new(),
             razlom_lasers: Vec::new(),
@@ -695,6 +718,7 @@ impl Battle {
             shell_config,
             kinetic_config,
             bullet_config,
+            flame_config,
             canister_config,
             siege_config,
             nuclear_config,
@@ -717,6 +741,7 @@ impl Battle {
             rail_failure: None,
             pending_rail_sites: Vec::new(),
             published_wave_progress: None,
+            ui_command_epoch: 0,
         }
     }
     /// Local telemetry only. Re-enable after restoring a checkpoint.
@@ -752,6 +777,7 @@ impl Battle {
                     RangeLoadout::Kinetic => Weapon::Kinetic,
                     RangeLoadout::Energy => Weapon::Energy,
                     RangeLoadout::Annihilation => Weapon::Annihilation,
+                    RangeLoadout::Flame => Weapon::Flame,
                 });
             }
         }
@@ -766,6 +792,7 @@ impl Battle {
             Weapon::Energy => &self.energy_config,
             Weapon::Annihilation => &self.anni_config,
             Weapon::MachineGun => &self.bullet_config,
+            Weapon::Flame => &self.flame_config,
             Weapon::Laser | Weapon::Lightning => &self.laser_config,
         }
     }
@@ -1151,6 +1178,7 @@ impl Battle {
                 || (weapon == Weapon::Nuclear && units[owner].kind != RangeUnitKind::NuclearSilo)
                 || (weapon == Weapon::Siege
                     && units[owner].kind != RangeUnitKind::ArtilleryTurretT3)
+                || (weapon == Weapon::Flame && units[owner].kind != RangeUnitKind::Tank)
                 || !super::restored_round(pos, velocity, size)
                 || distance <= Fx::ZERO
                 || distance
@@ -1925,7 +1953,7 @@ struct OrdersPrepass {
     actor_order: Order,
     actor_weapon: Option<Weapon>,
     target: Option<usize>,
-    target_distance: Option<Fx>,
+    target_distance: Option<u128>,
     aim: Option<OrdersPrepassAim>,
 }
 
@@ -1938,6 +1966,8 @@ fn pack_alive_bits(units: &[RangeUnit]) -> Vec<u64> {
     }
     words
 }
+
+const ELECTRIC_LINK_RANGE: i32 = 160;
 
 impl BlastRange {
     /// Economy controller uses the same validation and movement executor as
@@ -2085,9 +2115,22 @@ impl BlastRange {
         Some([p.x, p.y, p.z])
     }
     pub fn battle_attack_range(&self, id: usize) -> Option<i32> {
+        let support = self.units.get(id).map_or(0, |u| {
+            if u.kind == RangeUnitKind::LightningTank {
+                self.electric_support_count(id)
+            } else {
+                0
+            }
+        });
+        self.battle_attack_range_with_support(id, support)
+    }
+    pub(crate) fn battle_attack_range_with_support(&self, id: usize, support: u32) -> Option<i32> {
         let weapon = self.battle_weapon(id)?;
         if weapon == Weapon::Lightning {
-            return Some(supported_lightning(self.electric_support_count(id)).range);
+            return Some(supported_lightning(support).range);
+        }
+        if weapon == Weapon::Flame {
+            return Some(self.streams.tuning.flame.range);
         }
         Some(attack_range(
             &self.battle.tuning,
@@ -2095,6 +2138,41 @@ impl BlastRange {
             weapon,
             self.streams.tuning.machine_gun.range,
         ))
+    }
+    /// Single-pass `O(N)` tally of active, in-range allied electric support
+    /// links per unit slot. Shared by combat, read-model export and HUD.
+    pub fn electric_support_counts(&self) -> Vec<u32> {
+        self.electric_support_counts_for(&self.battle.actors)
+    }
+    fn electric_support_counts_for(&self, actors: &[Actor]) -> Vec<u32> {
+        let link_range_sq = i64::from(ELECTRIC_LINK_RANGE).pow(2);
+        let mut counts = vec![0u32; self.units.len()];
+        for (id, actor) in actors.iter().enumerate() {
+            let Order::Support(target) = actor.order else {
+                continue;
+            };
+            if target >= self.units.len() || target == id {
+                continue;
+            }
+            let a = &self.units[id];
+            let t = &self.units[target];
+            if t.kind != RangeUnitKind::LightningTank
+                || !a.status.alive
+                || !a.status.weapon
+                || !a.status.engine
+                || !t.status.alive
+                || !t.status.weapon
+                || self.allied(id) != self.allied(target)
+            {
+                continue;
+            }
+            let dx = i64::from(a.motion.pos[0].to_int_trunc() - t.motion.pos[0].to_int_trunc());
+            let dz = i64::from(a.motion.pos[2].to_int_trunc() - t.motion.pos[2].to_int_trunc());
+            if dx * dx + dz * dz <= link_range_sq {
+                counts[target] = (counts[target] + 1).min(4);
+            }
+        }
+        counts
     }
     /// Active, in-range allied links; the visual readout uses the same rules
     /// as the combat pass, and never grants the bonus by itself.
@@ -2108,6 +2186,7 @@ impl BlastRange {
         {
             return 0;
         }
+        let link_range_sq = i64::from(ELECTRIC_LINK_RANGE).pow(2);
         self.battle
             .actors
             .iter()
@@ -2115,6 +2194,7 @@ impl BlastRange {
             .filter(|(other, actor)| {
                 let u = &self.units[*other];
                 if actor.order != Order::Support(id)
+                    || *other == id
                     || !u.status.alive
                     || !u.status.weapon
                     || !u.status.engine
@@ -2126,7 +2206,7 @@ impl BlastRange {
                     i64::from(u.motion.pos[0].to_int_trunc() - target.motion.pos[0].to_int_trunc());
                 let dz =
                     i64::from(u.motion.pos[2].to_int_trunc() - target.motion.pos[2].to_int_trunc());
-                dx * dx + dz * dz <= 160i64.pow(2)
+                dx * dx + dz * dz <= link_range_sq
             })
             .count()
             .min(4) as u32
@@ -2139,11 +2219,17 @@ impl BlastRange {
             .accepted()
     }
     fn apply_battle_weapon(&mut self, id: usize, weapon: Option<Weapon>) -> commands::Outcome {
+        let Some(kind) = self
+            .units
+            .get(id)
+            .filter(|u| u.status.alive)
+            .map(|u| u.kind)
+        else {
+            return commands::Outcome::Rejected;
+        };
         if !self.battle_mode()
             || !self.allied(id)
-            || self.units.get(id).is_none_or(|u| {
-                !u.status.alive || !matches!(u.kind, RangeUnitKind::Tank | RangeUnitKind::Artillery)
-            })
+            || !matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Artillery)
             || matches!(
                 weapon,
                 Some(
@@ -2155,6 +2241,7 @@ impl BlastRange {
                         | Weapon::Nuclear
                 )
             )
+            || (weapon == Some(Weapon::Flame) && kind != RangeUnitKind::Tank)
         {
             return commands::Outcome::Rejected;
         }
@@ -2166,6 +2253,7 @@ impl BlastRange {
         }
         actor.weapon = weapon;
         actor.charge = None;
+        actor.burst = 0;
         commands::Outcome::Applied
     }
     pub(super) fn idle_enemy(&self, id: usize) -> bool {
@@ -3213,6 +3301,9 @@ impl BlastRange {
         outcome
     }
     pub(crate) fn record_player_command(&mut self, command: commands::Command, outcome: commands::Outcome) {
+        if outcome.admitted() {
+            self.battle.ui_command_epoch = self.battle.ui_command_epoch.wrapping_add(1);
+        }
         if let Some(outbox) = &mut self.battle.client_outbox {
             outbox.push(command);
         }
@@ -3476,6 +3567,7 @@ impl BlastRange {
             waves: Vec::new(),
             impacts: Vec::new(),
             traces: Vec::new(),
+            flame_traces: Vec::new(),
             lasers: Vec::new(),
             walker_lasers: Vec::new(),
             razlom_lasers: Vec::new(),
@@ -3485,6 +3577,7 @@ impl BlastRange {
             shell_config: self.battle.shell_config,
             kinetic_config: self.battle.kinetic_config,
             bullet_config: self.battle.bullet_config,
+            flame_config: self.battle.flame_config,
             canister_config: self.battle.canister_config,
             siege_config: self.battle.siege_config,
             nuclear_config: self.battle.nuclear_config,
@@ -3507,6 +3600,7 @@ impl BlastRange {
             rail_failure: None,
             pending_rail_sites: Vec::new(),
             published_wave_progress: None,
+            ui_command_epoch: 0,
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);
         battle.impacts.clear();
@@ -3514,6 +3608,7 @@ impl BlastRange {
             log.events.clear();
         }
         battle.traces.clear();
+        battle.flame_traces.clear();
         battle.lasers.clear();
         battle.walker_lasers.clear();
         battle.razlom_lasers.clear();
@@ -3751,32 +3846,8 @@ impl BlastRange {
         physics: &(impl Fn(usize, &'static str) + Sync),
     ) {
         let stream = self.streams.tuning.machine_gun.clone();
-        const LINK_RANGE: i32 = 160;
-        let mut support = vec![0u32; self.units.len()];
-        for (id, actor) in b.actors.iter().enumerate() {
-            let Order::Support(target) = actor.order else {
-                continue;
-            };
-            if target >= self.units.len() || target == id {
-                continue;
-            }
-            let a = &self.units[id];
-            let t = &self.units[target];
-            if !a.status.alive
-                || !a.status.weapon
-                || !a.status.engine
-                || !t.status.alive
-                || !t.status.weapon
-                || self.allied(id) != self.allied(target)
-            {
-                continue;
-            }
-            let dx = i64::from(a.motion.pos[0].to_int_trunc() - t.motion.pos[0].to_int_trunc());
-            let dz = i64::from(a.motion.pos[2].to_int_trunc() - t.motion.pos[2].to_int_trunc());
-            if dx * dx + dz * dz <= i64::from(LINK_RANGE).pow(2) {
-                support[target] = (support[target] + 1).min(4);
-            }
-        }
+        let flame_stream = self.streams.tuning.flame.clone();
+        let support = self.electric_support_counts_for(&b.actors);
         if let Some(trace) = &mut b.fire_trace {
             trace.fill(FireGate::NoTarget);
         }
@@ -3853,7 +3924,7 @@ impl BlastRange {
                                 let p = self.units[j].motion.pos;
                                 let dx = p[0].sub(from[0]);
                                 let dz = p[2].sub(from[2]);
-                                (dx.mul(dx).add(dz.mul(dz)), j)
+                                (Fx::dist_sq_wide(dx, dz), j)
                             })
                         }
                     } else {
@@ -3861,7 +3932,7 @@ impl BlastRange {
                             let p = self.units[j].motion.pos;
                             let dx = p[0].sub(from[0]);
                             let dz = p[2].sub(from[2]);
-                            (dx.mul(dx).add(dz.mul(dz)), j)
+                            (Fx::dist_sq_wide(dx, dz), j)
                         })
                     };
                     if let Some(tid) = target {
@@ -3955,6 +4026,7 @@ impl BlastRange {
                     let energy_config = &b.energy_config;
                     let anni_config = &b.anni_config;
                     let bullet_config = &b.bullet_config;
+                    let flame_config = &b.flame_config;
                     let laser_config = &b.laser_config;
                     Some(pool.install(|| {
                         (0..unit_len)
@@ -4007,7 +4079,7 @@ impl BlastRange {
                                     let p = units[other].motion.pos;
                                     let dx = p[0].sub(from[0]);
                                     let dz = p[2].sub(from[2]);
-                                    dx.mul(dx).add(dz.mul(dz))
+                                    Fx::dist_sq_wide(dx, dz)
                                 };
                                 let target = if kind == RangeUnitKind::NuclearSilo
                                     || eff_order.point().is_some()
@@ -4045,6 +4117,7 @@ impl BlastRange {
                                     Weapon::Energy => energy_config,
                                     Weapon::Annihilation => anni_config,
                                     Weapon::MachineGun => bullet_config,
+                                    Weapon::Flame => flame_config,
                                     Weapon::Laser | Weapon::Lightning => laser_config,
                                 };
                                 let mut p = if let Some(pt) = eff_order.point() {
@@ -4077,9 +4150,7 @@ impl BlastRange {
                                     let velocity = units[other].motion.velocity();
                                     target_velocity = [velocity.x, velocity.y, velocity.z];
                                     if !kind.artillery() {
-                                        let time = target_distance
-                                            .unwrap()
-                                            .sqrt()
+                                        let time = Fx::sqrt_wide(target_distance.unwrap())
                                             .div(Fx::from_int(config.shell_speed));
                                         p[0] += velocity.x.mul(time).to_int_trunc();
                                         p[2] += velocity.z.mul(time).to_int_trunc();
@@ -4168,7 +4239,7 @@ impl BlastRange {
                 let dx = i64::from(to[0] - from[0]);
                 let dz = i64::from(to[2] - from[2]);
                 let distance = ((dx * dx + dz * dz) as u64).isqrt().max(1) as i64;
-                if distance > i64::from(LINK_RANGE) {
+                if distance > i64::from(ELECTRIC_LINK_RANGE) {
                     idle_aim::follow(&mut self.units[id], &mut b.actors[id], self.turret_limits);
                     let can_reposition = self.units[id].status.alive
                         && self.units[id].status.engine
@@ -4232,7 +4303,7 @@ impl BlastRange {
                 let p = self.units[other].motion.pos;
                 let dx = p[0].sub(from[0]);
                 let dz = p[2].sub(from[2]);
-                dx.mul(dx).add(dz.mul(dz))
+                Fx::dist_sq_wide(dx, dz)
             };
             let hostile = |other: usize| {
                 other != id
@@ -4349,6 +4420,8 @@ impl BlastRange {
             let mut range = attack_range(&b.tuning, kind, weapon, stream.range);
             if weapon == Weapon::Lightning {
                 range = supported_lightning(support[id]).range;
+            } else if weapon == Weapon::Flame {
+                range = flame_stream.range;
             }
             // Borrow individual config fields independently of the mutable actor.
             let config = match weapon {
@@ -4360,6 +4433,7 @@ impl BlastRange {
                 Weapon::Energy => &b.energy_config,
                 Weapon::Annihilation => &b.anni_config,
                 Weapon::MachineGun => &b.bullet_config,
+                Weapon::Flame => &b.flame_config,
                 Weapon::Laser | Weapon::Lightning => &b.laser_config,
             };
             if a.order.point().is_none() && target.is_none() {
@@ -4404,7 +4478,7 @@ impl BlastRange {
                     let velocity = u.motion.velocity();
                     target_velocity = [velocity.x, velocity.y, velocity.z];
                     if !kind.artillery() {
-                        let time = distance(other).sqrt().div(Fx::from_int(config.shell_speed));
+                        let time = Fx::sqrt_wide(distance(other)).div(Fx::from_int(config.shell_speed));
                         p[0] += velocity.x.mul(time).to_int_trunc();
                         p[2] += velocity.z.mul(time).to_int_trunc();
                     }
@@ -4435,11 +4509,11 @@ impl BlastRange {
                 .as_ref()
                 .map_or_else(|| fx::angle::atan2(dz.raw(), dx.raw()), |aim| aim.yaw);
             let tactical_distance = if a.order.point().is_some() {
-                dx.mul(dx).add(dz.mul(dz))
+                Fx::dist_sq_wide(dx, dz)
             } else {
-                target_distance.unwrap_or_else(|| dx.mul(dx).add(dz.mul(dz)))
+                target_distance.unwrap_or_else(|| Fx::dist_sq_wide(dx, dz))
             };
-            let in_range = tactical_distance <= Fx::from_int(range).mul(Fx::from_int(range));
+            let in_range = tactical_distance <= Fx::from_int(range).sq_u128();
             let commander_facing = kind != RangeUnitKind::Commander || !in_range
                 || self.units[id].commander_face(p);
             let tracking = (kind == RangeUnitKind::Spider)
@@ -4493,7 +4567,7 @@ impl BlastRange {
                             .filter(|(other, unit)| unit.status.alive && Some(*other) != target
                                 && self.allied(*other) != self.allied(id)
                                 && { let dx = unit.motion.pos[0].sub(from[0]); let dz = unit.motion.pos[2].sub(from[2]);
-                                    dx.mul(dx).add(dz.mul(dz)) <= Fx::from_int(range).mul(Fx::from_int(range)) })
+                                    Fx::dist_sq_wide(dx, dz) <= Fx::from_int(range).sq_u128() })
                             .map(|(other, _)| other).collect();
                         let alternatives: Vec<[i32; 3]> = candidate_ids
                             .into_iter()
@@ -4520,7 +4594,12 @@ impl BlastRange {
             let blocked_direct = in_range
                 && matches!(
                     weapon,
-                    Weapon::MachineGun | Weapon::Kinetic | Weapon::Energy | Weapon::Laser | Weapon::Lightning
+                    Weapon::MachineGun
+                        | Weapon::Flame
+                        | Weapon::Kinetic
+                        | Weapon::Energy
+                        | Weapon::Laser
+                        | Weapon::Lightning
                 )
                 && !kind.emplacement()
                 && a.order.point().is_none()
@@ -4584,7 +4663,7 @@ impl BlastRange {
                         continue;
                     }
                     let needs_detour = self.units[id].motion.blocked;
-                    let length = dx.mul(dx).add(dz.mul(dz)).sqrt().max(Fx::ONE);
+                    let length = Fx::hypot(dx, dz).max(Fx::ONE);
                     let road_goal = if b.autonomous
                         && target.is_some_and(|other| self.units[other].kind == RangeUnitKind::Base)
                         && length > Fx::from_int(range * 2)
@@ -5176,10 +5255,10 @@ impl BlastRange {
                 }
                 continue;
             }
-            // Beam weapons have already returned. Only a machine gun uses
-            // stream timing and spread. A commander fires the same charged
-            // Energy round as a tank, regardless of hull or faction.
-            let shell = weapon != Weapon::MachineGun;
+            // Beam weapons have already returned. Stream weapons (machine gun
+            // and flamethrower) use stream timing and spread. A commander fires
+            // the same charged Energy round as a tank, regardless of hull or faction.
+            let shell = !weapon.stream();
             let muzzles = weapons::muzzles(&self.units[id], a.turret.angle);
             let count = if weapon == Weapon::Canister {
                 b.tuning.canister.pellets
@@ -5262,7 +5341,12 @@ impl BlastRange {
             if weapon.bursts() {
                 bursts.push(shot);
             } else {
-                self.launch_projectiles(self.tick, b, shot, &stream);
+                let shot_stream = if shot.weapon == Weapon::Flame {
+                    &flame_stream
+                } else {
+                    &stream
+                };
+                self.launch_projectiles(self.tick, b, shot, shot_stream);
             }
         }
         vapor_batch.flush(&mut self.matter.debris, &mut self.matter.economy);
@@ -5359,6 +5443,7 @@ impl BlastRange {
             Weapon::Energy => &b.energy_config,
             Weapon::Annihilation => &b.anni_config,
             Weapon::MachineGun => &b.bullet_config,
+            Weapon::Flame => &b.flame_config,
             Weapon::Laser | Weapon::Lightning => unreachable!("beam is not a projectile"),
         };
         let a = &mut b.actors[id];
@@ -5467,7 +5552,7 @@ impl BlastRange {
             });
         }
         if fire_lane::guard_mobile(kind, weapon, a.order, b.autonomous, self.allied(id)) {
-            let gravity = if weapon == Weapon::MachineGun || weapon.energetic() {
+            let gravity = if weapon.stream() || weapon.energetic() {
                 0
             } else {
                 config.gravity
@@ -5480,7 +5565,7 @@ impl BlastRange {
         }
         record_gate(&mut b.fire_trace, id, FireGate::Fired);
         if let Some(log) = &mut b.shot_audit {
-            let gravity = if weapon == Weapon::MachineGun || weapon.energetic() {
+            let gravity = if weapon.stream() || weapon.energetic() {
                 0
             } else {
                 config.gravity
@@ -5545,6 +5630,7 @@ impl BlastRange {
     fn battle_flight(&mut self, b: &mut Battle) {
         let dt = Fx::from_ratio(1, crate::TICKS_PER_SECOND);
         let stream = self.streams.tuning.machine_gun.clone();
+        let flame_stream = self.streams.tuning.flame.clone();
         let boxes: Vec<_> = self.units.iter().map(|u| u.bounds()).collect();
         let mut razlom_work = b.tuning.razlom_wave.cells_per_tick;
         let incoming = std::mem::take(&mut b.rounds);
@@ -5590,7 +5676,7 @@ impl BlastRange {
             // Stable owner kind survives its destruction; already flying rounds
             // retain their emplacement identity, including after restore.
             let config = b.shot_config(r.weapon, self.units[r.owner].kind);
-            let gravity = if r.weapon == Weapon::MachineGun || r.weapon.energetic() {
+            let gravity = if r.weapon.stream() || r.weapon.energetic() {
                 0
             } else {
                 config.gravity
@@ -5657,8 +5743,13 @@ impl BlastRange {
             let to = hit
                 .map(|p| p.map(Fx::from_int))
                 .unwrap_or_else(|| std::array::from_fn(|k| r.pos[k].add(delta[k])));
-            if r.weapon == Weapon::MachineGun {
-                b.traces.push(weapons::Trace {
+            if r.weapon.stream() {
+                let target_traces = if r.weapon == Weapon::Flame {
+                    &mut b.flame_traces
+                } else {
+                    &mut b.traces
+                };
+                target_traces.push(weapons::Trace {
                     from: r.pos,
                     to,
                     hit: hit.is_some(),
@@ -5686,7 +5777,9 @@ impl BlastRange {
                     });
                 }
                 if let Some(i) = shield {
-                    let work = if r.weapon == Weapon::MachineGun {
+                    let work = if r.weapon == Weapon::Flame {
+                        flame_stream.work
+                    } else if r.weapon == Weapon::MachineGun {
                         stream.work
                     } else {
                         config.energy
@@ -5781,12 +5874,20 @@ impl BlastRange {
                         weapon: r.weapon,
                     });
                 } else {
-                    self.stream_contact(
+                    let is_flame = r.weapon == Weapon::Flame;
+                    let active_stream = if is_flame { &flame_stream } else { &stream };
+                    let active_config = if is_flame {
+                        &b.flame_config
+                    } else {
+                        &b.bullet_config
+                    };
+                    self.stream_contact_owned(
                         at,
-                        &stream,
-                        false,
+                        active_stream,
+                        is_flame,
                         self.units[r.owner].at,
-                        &b.bullet_config,
+                        active_config,
+                        Some(r.owner),
                     );
                     if self.colony.is_some() {
                         self.colony_hit(at);

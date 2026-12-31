@@ -1,4 +1,5 @@
-// One decision per half-second. Scores are world units, with stable slot-ID ties.
+// One decision per second (20 ticks at 20 Hz; matches ML policy and economy AI cadence).
+// Scores are world units, with stable slot-ID ties.
 (
     decision_ticks: 20,
     focus_fire: true,

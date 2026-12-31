@@ -452,15 +452,21 @@ pub fn input(
     all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
-    (catalog, mut mood, rail_planner, mut mining, mut geo, mut panel): (
+    (catalog, mut mood, rail_planner, mut mining, mut geo, mut panel, mut spatial): (
         Option<Res<construction::Catalog>>,
         Option<ResMut<render::world_light::Mood>>,
         Option<Res<rail::RailPlanner>>,
         Option<ResMut<mining_regions::ToolState>>,
         Option<ResMut<geo_scan::GeoScanState>>,
         Option<ResMut<panel::Panel>>,
+        Option<ResMut<spatial_ui::State>>,
     ),
 ) {
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    if ctrl && keys.just_pressed(KeyCode::KeyQ) {
+        exit.write(AppExit::Success);
+        return;
+    }
     menu.panel_command = None;
     menu.lab_command = None;
     if let Some((generation, had_session)) = menu.launching {
@@ -561,19 +567,33 @@ pub fn input(
                     beacon.cancel_placing();
                     scene.notice = "Сброс сейсмомаяка отменён".into();
                     None
-                } else if let Some(p) = panel.as_deref_mut().filter(|p| p.ground_move || p.ground_patrol) {
-                    p.ground_move = false;
-                    p.ground_patrol = false;
+                } else if let Some(p) = panel.as_deref_mut().filter(|p| {
+                    p.ground_move || p.ground_patrol || p.ground_fire || p.electric_support_target
+                }) {
+                    p.clear_ground_modes();
+                    p.electric_support_target = false;
                     scene.notice.clear();
+                    None
+                } else if let Some(sp) = spatial.as_deref_mut().filter(|s| s.rally_mode) {
+                    sp.rally_mode = false;
+                    scene.notice = "Выбор точки сбора отменён".into();
                     None
                 } else if edit.rmb_drag_start.is_some() {
                     edit.clear_rmb_drag();
+                    None
+                } else if edit.controlled.is_some() || !edit.selected_units.is_empty() {
+                    edit.controlled = None;
+                    edit.selected_units.clear();
+                    edit.selected = None;
                     None
                 } else {
                     Some(Action::Menu)
                 }
             }
-            Page::Session => Some(Action::Menu),
+            Page::Session => {
+                keys.clear_just_pressed(KeyCode::Escape);
+                Some(Action::Menu)
+            }
         };
     }
     if let Some(action) = action {
@@ -1710,7 +1730,7 @@ pub fn build(
                     text(
                         p,
                         font,
-                        "Настройки игры · параметры испытательного стенда",
+                        "Настройки игры",
                         13.0,
                         panel::theme::MUTED,
                     );
@@ -2196,6 +2216,31 @@ mod tests {
             let panel = w.resource::<panel::Panel>();
             assert!(!panel.ground_move && !panel.ground_patrol);
         }
+        w.resource_mut::<panel::Panel>().ground_fire = true;
+        press(w, &[Escape]);
+        assert!(!w.resource::<panel::Panel>().ground_fire && !w.resource::<Menu>().shown());
+        w.resource_mut::<panel::Panel>().electric_support_target = true;
+        press(w, &[Escape]);
+        assert!(
+            !w.resource::<panel::Panel>().electric_support_target
+                && !w.resource::<Menu>().shown()
+        );
+        {
+            let mut edit = w.resource_mut::<Workshop>();
+            edit.controlled = Some(0);
+            edit.selected_units = vec![0];
+            edit.selected = Some(workbench::Selection::Unit(0));
+        }
+        press(w, &[Escape]);
+        {
+            let edit = w.resource::<Workshop>();
+            assert!(
+                edit.controlled.is_none()
+                    && edit.selected_units.is_empty()
+                    && edit.selected.is_none()
+            );
+        }
+        assert!(!w.resource::<Menu>().shown());
         w.resource_mut::<Workshop>().rmb_drag_start = Some((Vec2::ZERO, [6, 7, 8]));
         w.resource_mut::<ButtonInput<MouseButton>>().press(Right);
         press(w, &[Escape]);

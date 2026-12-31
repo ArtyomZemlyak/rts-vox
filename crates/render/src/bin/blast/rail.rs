@@ -1731,9 +1731,9 @@ fn find_target_deck_and_slot(
 /// - `T` near an allied 3+-way junction: toggle switch (`ToggleRailSwitch`)
 /// - `B` with a `RailBorer` consist selected: toggle horizontal tunnel boring (`ToggleRailBore`)
 /// - `[`/`]` (`Shift+[/]`) with a `RailDepot` selected: adjust car lanes (`1..=depot`) & deck slots (`2..=4`)
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_rail_planner_input(
-    rendered: Option<Res<RailRenderState>>,
+    (mut commands, rendered): (Commands, Option<Res<RailRenderState>>),
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut planner: ResMut<RailPlanner>,
@@ -1742,13 +1742,16 @@ fn handle_rail_planner_input(
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<GasCamera>>,
     ui_hits: Query<(Ref<Interaction>, Option<&controls::Bind>), With<Node>>,
-    lab: Option<Res<laboratory::Laboratory>>,
-    pilot: Option<Res<pilot::Pilot>>,
-    catalog: Option<Res<construction::Catalog>>,
-    mut panel: Option<ResMut<panel::Panel>>,
-    knobs: Option<Res<knobs::Overrides>>,
-    mut mining: Option<ResMut<mining_regions::ToolState>>,
-    mut geo: Option<ResMut<geo_scan::GeoScanState>>,
+    (lab, pilot, catalog): (
+        Option<Res<laboratory::Laboratory>>,
+        Option<Res<pilot::Pilot>>,
+        Option<Res<construction::Catalog>>,
+    ),
+    (mut panel, knobs): (Option<ResMut<panel::Panel>>, Option<Res<knobs::Overrides>>),
+    (mut mining, mut geo): (
+        Option<ResMut<mining_regions::ToolState>>,
+        Option<ResMut<geo_scan::GeoScanState>>,
+    ),
 ) {
     // The expedition owns its order buttons and replay keys. Never steal
     // Enter or R, even on the frame that replaces a planner scene.
@@ -1761,10 +1764,22 @@ fn handle_rail_planner_input(
     }
     if lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
-        || controls_blocked(scene.sim.battle.phase, panel.as_deref(), knobs.as_deref())
         || edit.pending.is_some()
         || edit.editing
     {
+        return;
+    }
+    if controls_blocked(scene.sim.battle.phase, panel.as_deref(), knobs.as_deref()) {
+        if planner.active
+            && !knobs.as_deref().is_some_and(|k| k.open || k.editing.is_some())
+            && keys.just_pressed(KeyCode::Escape)
+        {
+            keys.reset(KeyCode::Escape);
+            controls::close(&mut planner, &mut scene);
+            if let Some(ent) = rendered.as_deref().and_then(|r| r.preview_entity) {
+                commands.entity(ent).insert(Visibility::Hidden);
+            }
+        }
         return;
     }
 
@@ -2854,5 +2869,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn drawer_blocked_rail_planner_still_cancels_and_hides_preview_on_escape() {
+        let layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron"))
+                .unwrap();
+        let sim = BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let scene = Scene {
+            generation: 0,
+            sim,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 100,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        };
+        let mut app = App::new();
+        let preview_entity = app.world_mut().spawn(Visibility::Visible).id();
+        let mut render_state = RailRenderState::default();
+        render_state.preview_entity = Some(preview_entity);
+        let mut panel_res = panel::Panel::new(true, false);
+        panel_res.drawer = 1; // Open drawer triggers controls_blocked(...)
+        let mut planner = RailPlanner::default();
+        planner.active = true;
+        planner.waypoints.push([120, 16, 180]);
+        planner.hover = Some([200, 16, 180]);
+
+        app.insert_resource(scene)
+            .insert_resource(Workshop::new(Some(layout), false))
+            .insert_resource(panel_res)
+            .insert_resource(render_state)
+            .insert_resource(planner)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, handle_rail_planner_input);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+
+        let planner = app.world().resource::<RailPlanner>();
+        assert!(!planner.active && planner.waypoints.is_empty() && planner.hover.is_none());
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape));
+        assert_eq!(
+            *app.world().get::<Visibility>(preview_entity).unwrap(),
+            Visibility::Hidden
+        );
     }
 }

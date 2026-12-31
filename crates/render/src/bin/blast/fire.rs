@@ -1168,53 +1168,8 @@ impl Effects {
         }
         let mut laser_smoke_count = 0;
         for trace in &sim.streams.traces {
-            let (a, b) = (point(trace.from), point(trace.to));
             if sim.config.delivery == Delivery::Flame {
-                let length = a.distance(b);
-                let axis = trace.serial.is_multiple_of(3);
-                let steps = if axis {
-                    (length / 2.2).ceil().clamp(3.0, 7.0) as usize
-                } else {
-                    2
-                };
-                let direction = (b - a).normalize_or_zero();
-                let side = Vec3::Y.cross(direction).normalize_or_zero();
-                let up = (Vec3::Y - direction * direction.y).normalize_or_zero();
-                let forward = if trace.hit {
-                    Vec3::ZERO
-                } else {
-                    direction * 9.0
-                };
-                for i in 0..steps {
-                    let seed = trace.serial.wrapping_add(i as u32 * 17);
-                    let t = (i as f32 + 0.5) / steps as f32;
-                    // The three physical rays are one visual jet: one ray
-                    // carries its body; the others roughen the silhouette.
-                    // Offsets stay across the travelled segment, so a hit
-                    // never draws a new flame beyond the contact plane.
-                    let curl = side * ((noise(seed) - 0.5) * 10.0)
-                        + up * ((noise(seed.wrapping_add(3)) - 0.5) * 7.0);
-                    self.add_stream(
-                        a.lerp(b, t) + curl,
-                        forward + side * 0.5 + up * 4.5,
-                        now,
-                        if axis { 0.23 } else { 0.11 } + noise(seed.wrapping_add(11)) * 0.16,
-                        if axis { 2.9 } else { 1.25 }
-                            + noise(seed.wrapping_add(13)) * if axis { 3.1 } else { 1.5 },
-                    );
-                    if axis && i.is_multiple_of(2) {
-                        self.add_stream(
-                            a.lerp(b, t) - curl * 0.45,
-                            forward + up * 2.0,
-                            now,
-                            0.12 + noise(seed.wrapping_add(23)) * 0.11,
-                            1.0 + noise(seed.wrapping_add(29)) * 1.2,
-                        );
-                    }
-                }
-                if trace.hit && axis {
-                    self.plume(b, now, true, 0.9);
-                }
+                self.capture_flame_trace(trace, now, trace.serial.is_multiple_of(3), trace.serial);
             } else if sim.config.delivery == Delivery::MachineGun {
                 self.capture_bullet(trace, now);
             } else if sim.config.delivery == Delivery::Laser {
@@ -1257,6 +1212,14 @@ impl Effects {
         }
         for trace in &sim.battle.traces {
             self.capture_bullet(trace, now);
+        }
+        for (idx, trace) in sim.battle.flame_traces.iter().enumerate() {
+            let seed_base = trace
+                .serial
+                .wrapping_mul(31)
+                .wrapping_add(sim.tick.wrapping_mul(3))
+                .wrapping_add(idx as u32);
+            self.capture_flame_trace(trace, now, true, seed_base);
         }
         if sim.battle_mode() {
             for (id, unit) in sim.units.iter().enumerate() {
@@ -1438,6 +1401,60 @@ impl Effects {
             .take(64)
         {
             surface_fx::plan_bounce(sim, p);
+        }
+    }
+    /// One flame jet and impact plume style for both solo range and battle flame tanks.
+    fn capture_flame_trace(
+        &mut self,
+        trace: &sim_core::blast::weapons::Trace,
+        now: f32,
+        axis: bool,
+        seed_base: u32,
+    ) {
+        let (a, b) = (point(trace.from), point(trace.to));
+        let length = a.distance(b);
+        let steps = if axis {
+            (length / 2.2).ceil().clamp(3.0, 7.0) as usize
+        } else {
+            2
+        };
+        let direction = (b - a).normalize_or_zero();
+        let side = Vec3::Y.cross(direction).normalize_or_zero();
+        let up = (Vec3::Y - direction * direction.y).normalize_or_zero();
+        let forward = if trace.hit {
+            Vec3::ZERO
+        } else {
+            direction * 9.0
+        };
+        for i in 0..steps {
+            let seed = seed_base.wrapping_add((i as u32).wrapping_mul(17));
+            let t = (i as f32 + 0.5) / steps as f32;
+            // The three physical rays are one visual jet: one ray
+            // carries its body; the others roughen the silhouette.
+            // Offsets stay across the travelled segment, so a hit
+            // never draws a new flame beyond the contact plane.
+            let curl = side * ((noise(seed) - 0.5) * 10.0)
+                + up * ((noise(seed.wrapping_add(3)) - 0.5) * 7.0);
+            self.add_stream(
+                a.lerp(b, t) + curl,
+                forward + side * 0.5 + up * 4.5,
+                now,
+                if axis { 0.23 } else { 0.11 } + noise(seed.wrapping_add(11)) * 0.16,
+                if axis { 2.9 } else { 1.25 }
+                    + noise(seed.wrapping_add(13)) * if axis { 3.1 } else { 1.5 },
+            );
+            if axis && i.is_multiple_of(2) {
+                self.add_stream(
+                    a.lerp(b, t) - curl * 0.45,
+                    forward + up * 2.0,
+                    now,
+                    0.12 + noise(seed.wrapping_add(23)) * 0.11,
+                    1.0 + noise(seed.wrapping_add(29)) * 1.2,
+                );
+            }
+        }
+        if trace.hit && axis {
+            self.plume(b, now, true, 0.9);
         }
     }
     /// One tracer and impact style for the selectable gun and every battle actor.
@@ -3781,6 +3798,60 @@ mod tests {
                 .iter()
                 .all(|p| p.contact == Some(ContactKind::Spark)),
             "bullet-hit sparks must carry ContactKind::Spark for additive GPU HotSpark routing"
+        );
+    }
+
+    #[test]
+    fn battle_flame_traces_give_full_jet_and_hit_plume_for_all_owner_ids_with_live_turbulence() {
+        let mut counts = Vec::new();
+        for owner_id in [0u32, 1, 2] {
+            let mut sim = BlastRange::new(config(false, false));
+            sim.tick = 10;
+            sim.battle.flame_traces.push(sim_core::blast::weapons::Trace {
+                from: [fx::Fx::from_int(100), fx::Fx::from_int(20), fx::Fx::from_int(100)],
+                to: [fx::Fx::from_int(240), fx::Fx::from_int(20), fx::Fx::from_int(100)],
+                hit: true,
+                serial: owner_id,
+            });
+            let mut fx = Effects::default();
+            fx.capture(&sim);
+            let stream_count = fx
+                .particles
+                .iter()
+                .filter(|p| p.stream)
+                .count();
+            let plume_count = fx.particles.len() - stream_count;
+            assert!(
+                stream_count >= 10,
+                "owner {owner_id} must receive full axial battle flame jet, got {stream_count}"
+            );
+            assert!(
+                plume_count > 0,
+                "owner {owner_id} must receive battle flame impact plume, got 0"
+            );
+            counts.push((stream_count, plume_count));
+        }
+        assert_eq!(counts[0], counts[1], "owner 0 and owner 1 flame geometry must match");
+        assert_eq!(counts[1], counts[2], "owner 1 and owner 2 flame geometry must match");
+
+        // Same owner across consecutive ticks must vary lateral curl turbulence rather than freezing.
+        let sample_positions = |tick: u32| -> Vec<Vec3> {
+            let mut sim = BlastRange::new(config(false, false));
+            sim.tick = tick;
+            sim.battle.flame_traces.push(sim_core::blast::weapons::Trace {
+                from: [fx::Fx::from_int(100), fx::Fx::from_int(20), fx::Fx::from_int(100)],
+                to: [fx::Fx::from_int(240), fx::Fx::from_int(20), fx::Fx::from_int(100)],
+                hit: false,
+                serial: 1,
+            });
+            let mut fx = Effects::default();
+            fx.capture(&sim);
+            fx.particles.iter().map(|p| p.at).collect()
+        };
+        assert_ne!(
+            sample_positions(10),
+            sample_positions(11),
+            "battle flame turbulence must evolve per tick instead of freezing on constant owner ID"
         );
     }
 }

@@ -7,6 +7,12 @@ pub(super) const INTERVAL: u32 = 60;
 const MAX_ARMY: usize = 12;
 const DEFENCE_RADIUS: i64 = 1500;
 
+#[derive(Default)]
+struct MatterReservations {
+    store: u64,
+    commanders: std::collections::BTreeMap<usize, u64>,
+}
+
 fn combat_unit(u: &RangeUnit) -> bool {
     u.status.alive && u.status.weapon && !u.kind.emplacement()
         && !matches!(u.kind,RangeUnitKind::Commander|RangeUnitKind::Crawler|RangeUnitKind::SkobaDrone)
@@ -107,15 +113,12 @@ impl BlastRange {
         list
     }
 
-    /// Matter and capacity directly usable by `producer` (`KilFactoryT1..T4` or
-    /// `GrebenStorage`), matching `production_phase` (`range_produce.rs:1373`):
-    /// includes `side_store` when connected to a live dock within `supply_radius`
-    /// (always true for `GrebenStorage`), plus any allied `Commander` tank within
-    /// `commander_supply_reach()`, regardless of whether the Commander walked
-    /// away from `Base`.
-    fn producer_accessible_budget(&self, producer: usize, side: bool) -> (u64, u64) {
+    /// Funding sources accessible by `producer` (`KilFactoryT1..T4` or
+    /// `GrebenStorage`), matching `production_phase` (`range_produce.rs:1609-1640`):
+    /// returns `(store_connected, eligible_commanders_sorted_by_dist_sq_then_id)`.
+    fn producer_funding_sources(&self, producer: usize, side: bool) -> (bool, Vec<(i64, usize)>) {
         let Some(p_unit) = self.units.get(producer).filter(|u| u.status.alive) else {
-            return (0, 0);
+            return (false, Vec::new());
         };
         let p_pos = p_unit.motion.pos.map(fx::Fx::to_int_trunc);
         let supply_r = self
@@ -137,12 +140,8 @@ impl BlastRange {
                         dx * dx + dz * dz <= supply_r * supply_r
                     }
             });
-        let (mut held, mut cap) = if store_connected {
-            self.side_store(side).unwrap_or((0, 0))
-        } else {
-            (0, 0)
-        };
         let reach2 = self.commander_supply_reach().pow(2);
+        let mut commanders = Vec::new();
         for (cid, cu) in self.units.iter().enumerate() {
             if cu.status.alive
                 && cu.kind == RangeUnitKind::Commander
@@ -151,14 +150,89 @@ impl BlastRange {
                 let c_pos = cu.motion.pos.map(fx::Fx::to_int_trunc);
                 let dx = i64::from(c_pos[0] - p_pos[0]);
                 let dz = i64::from(c_pos[2] - p_pos[2]);
-                if dx * dx + dz * dz <= reach2 {
-                    let (th, tc) = self.tank_fill(cid).unwrap_or((0, 0));
-                    held = held.saturating_add(th);
-                    cap = cap.saturating_add(tc);
+                let d2 = dx * dx + dz * dz;
+                if d2 <= reach2 {
+                    commanders.push((d2, cid));
                 }
             }
         }
+        commanders.sort_by_key(|&(d2, cid)| (d2, cid));
+        (store_connected, commanders)
+    }
+
+    /// Matter and capacity directly usable by `producer` after subtracting only
+    /// same-pass reservations attached to sources `producer` can actually access.
+    fn producer_live_budget(
+        &self,
+        producer: usize,
+        side: bool,
+        reservations: &MatterReservations,
+    ) -> (u64, u64) {
+        if !self.units.get(producer).is_some_and(|u| u.status.alive) {
+            return (0, 0);
+        }
+        let (store_connected, commanders) = self.producer_funding_sources(producer, side);
+        let (mut held, mut cap) = if store_connected {
+            let (sh, sc) = self.side_store(side).unwrap_or((0, 0));
+            (sh.saturating_sub(reservations.store), sc)
+        } else {
+            (0, 0)
+        };
+        for (_, cid) in commanders {
+            let (th, tc) = self.tank_fill(cid).unwrap_or((0, 0));
+            let reserved = reservations.commanders.get(&cid).copied().unwrap_or(0);
+            held = held.saturating_add(th.saturating_sub(reserved));
+            cap = cap.saturating_add(tc);
+        }
         (held, cap)
+    }
+
+    /// Allocate an accepted order's actual matter debit store-first, then across
+    /// eligible Commanders in deterministic `(distance_sq, id)` order.
+    fn reserve_producer_order(
+        &self,
+        producer: usize,
+        side: bool,
+        cost: u64,
+        reservations: &mut MatterReservations,
+    ) {
+        if cost == 0 {
+            return;
+        }
+        let (store_connected, commanders) = self.producer_funding_sources(producer, side);
+        let mut remaining = cost;
+        if store_connected {
+            let store_avail = self
+                .side_store(side)
+                .map_or(0, |(h, _)| h)
+                .saturating_sub(reservations.store);
+            let take = remaining.min(store_avail);
+            reservations.store = reservations.store.saturating_add(take);
+            remaining -= take;
+        }
+        for &(_, cid) in &commanders {
+            if remaining == 0 {
+                break;
+            }
+            let c_avail = self
+                .tank_fill(cid)
+                .map_or(0, |(h, _)| h)
+                .saturating_sub(reservations.commanders.get(&cid).copied().unwrap_or(0));
+            let take = remaining.min(c_avail);
+            if take > 0 {
+                let entry = reservations.commanders.entry(cid).or_insert(0);
+                *entry = entry.saturating_add(take);
+                remaining -= take;
+            }
+        }
+        if remaining > 0 {
+            if store_connected {
+                reservations.store = reservations.store.saturating_add(remaining);
+            } else if let Some(&(_, first_cid)) = commanders.first() {
+                let entry = reservations.commanders.entry(first_cid).or_insert(0);
+                *entry = entry.saturating_add(remaining);
+            }
+        }
     }
 
     fn select_combat_product_for_doctrine(
@@ -388,6 +462,7 @@ impl BlastRange {
                 && !self.unit_under_construction(id))
             .then_some(id)
         });
+        let mut reservations = MatterReservations::default();
         let mut greben_queued_miner = false;
         if let Some(gid) = greben_station.filter(|_| !self.faction(side).is_some_and(|f| f.replicates())) {
             let gq = self.production_queue(gid);
@@ -397,7 +472,7 @@ impl BlastRange {
             {
                 greben_queued_miner = true;
             } else if gq.is_none() && combat_exists {
-                let greben_available = self.producer_accessible_budget(gid, side).0;
+                let greben_available = self.producer_live_budget(gid, side, &reservations).0;
                 let live_drones = self
                     .units
                     .iter()
@@ -414,17 +489,29 @@ impl BlastRange {
                         .production_cost(RangeUnitKind::SkobaDrone)
                         .is_some_and(|c| greben_available >= c)
                 {
-                    self.enqueue_product(gid, RangeUnitKind::SkobaDrone, side);
+                    let debit = self
+                        .production_quote(gid, RangeUnitKind::SkobaDrone)
+                        .map_or(0, |(m, _, _)| m);
+                    if self
+                        .enqueue_product(gid, RangeUnitKind::SkobaDrone, side)
+                        .accepted()
+                    {
+                        self.reserve_producer_order(gid, side, debit, &mut reservations);
+                    }
                 } else if miners < target_miners
                     && self
                         .production_cost(RangeUnitKind::Crawler)
                         .is_some_and(|c| greben_available >= c)
                 {
+                    let debit = self
+                        .production_quote(gid, RangeUnitKind::Crawler)
+                        .map_or(0, |(m, _, _)| m);
                     if self
                         .enqueue_product(gid, RangeUnitKind::Crawler, side)
                         .accepted()
                     {
                         greben_queued_miner = true;
+                        self.reserve_producer_order(gid, side, debit, &mut reservations);
                     }
                 }
             }
@@ -441,19 +528,14 @@ impl BlastRange {
                 })
                 .count();
         let limit = policy.as_ref().map_or(MAX_ARMY, |p| usize::from(p.max_combat_units));
-        let pryaha_exists = self.units.iter().enumerate().any(|(id, u)| {
-            self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::PryahaT4
-        });
-        let kupel_exists = self.units.iter().enumerate().any(|(id, u)| {
-            self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::KupelT4
-        });
+        let (mut pryaha_exists, mut kupel_exists) = self.t4_support_present_or_queued(side, &factories);
         let mut virtual_army = fighters;
         let mut saving_upgrade_claimed = false;
         for factory in factories {
             if self.production_queue(factory).is_some() {
                 continue;
             }
-            let budget = self.producer_accessible_budget(factory, side);
+            let budget = self.producer_live_budget(factory, side, &reservations);
             let live_available = budget.0;
             if combat_exists {
                 if let Some(next_tier) = self.should_upgrade_ai_factory(
@@ -465,7 +547,11 @@ impl BlastRange {
                     virtual_army,
                     live_available,
                 ) {
+                    let debit = self
+                        .production_quote(factory, next_tier)
+                        .map_or(0, |(m, _, _)| m);
                     if self.enqueue_product(factory, next_tier, side).accepted() {
+                        self.reserve_producer_order(factory, side, debit, &mut reservations);
                         continue;
                     }
                 } else if !saving_upgrade_claimed
@@ -488,35 +574,14 @@ impl BlastRange {
                 && !self.faction(side).is_some_and(|f| f.replicates());
             if virtual_army < limit || (combat_exists && need_miner) {
                 let fkind = self.units[factory].kind;
-                let support_t4 = if fkind == RangeUnitKind::KilFactoryT4 && virtual_army >= 4 {
-                    if !pryaha_exists
-                        && matches!(doctrine, AiDoctrine::TechSurge | AiDoctrine::Adaptive)
-                        && self
-                            .mining
-                            .as_ref()
-                            .is_some_and(|m| m.data().produces(fkind, RangeUnitKind::PryahaT4))
-                        && self
-                            .production_cost(RangeUnitKind::PryahaT4)
-                            .is_some_and(|c| live_available >= c)
-                    {
-                        Some(RangeUnitKind::PryahaT4)
-                    } else if !kupel_exists
-                        && matches!(doctrine, AiDoctrine::Fortress | AiDoctrine::TechSurge)
-                        && self
-                            .mining
-                            .as_ref()
-                            .is_some_and(|m| m.data().produces(fkind, RangeUnitKind::KupelT4))
-                        && self
-                            .production_cost(RangeUnitKind::KupelT4)
-                            .is_some_and(|c| live_available >= c)
-                    {
-                        Some(RangeUnitKind::KupelT4)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                let support_t4 = self.select_t4_support_product(
+                    fkind,
+                    doctrine,
+                    virtual_army,
+                    live_available,
+                    pryaha_exists,
+                    kupel_exists,
+                );
                 let product = if !combat_exists {
                     self.select_combat_product_for_doctrine(
                         factory,
@@ -545,15 +610,72 @@ impl BlastRange {
                     )
                 };
                 if let Some(product) = product {
+                    let debit = self
+                        .production_quote(factory, product)
+                        .map_or(0, |(m, _, _)| m);
                     if self.enqueue_product(factory, product, side).accepted() {
-                        if product == RangeUnitKind::Crawler {
-                            queued_miners += 1;
-                        } else {
-                            virtual_army += 1;
+                        self.reserve_producer_order(factory, side, debit, &mut reservations);
+                        match product {
+                            RangeUnitKind::Crawler => queued_miners += 1,
+                            RangeUnitKind::PryahaT4 => pryaha_exists = true,
+                            RangeUnitKind::KupelT4 => kupel_exists = true,
+                            _ => virtual_army += 1,
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn t4_support_present_or_queued(&self, side: bool, factories: &[usize]) -> (bool, bool) {
+        let has_or_queued = |kind: RangeUnitKind| {
+            self.units
+                .iter()
+                .enumerate()
+                .any(|(id, u)| self.allied(id) == side && u.status.alive && u.kind == kind)
+                || factories.iter().any(|&fid| {
+                    self.production_queue(fid)
+                        .is_some_and(|q| q.contains(&kind))
+                })
+        };
+        (
+            has_or_queued(RangeUnitKind::PryahaT4),
+            has_or_queued(RangeUnitKind::KupelT4),
+        )
+    }
+
+    fn select_t4_support_product(
+        &self,
+        factory_kind: RangeUnitKind,
+        doctrine: AiDoctrine,
+        virtual_army: usize,
+        live_available: u64,
+        pryaha_exists: bool,
+        kupel_exists: bool,
+    ) -> Option<RangeUnitKind> {
+        if factory_kind != RangeUnitKind::KilFactoryT4 || virtual_army < 4 {
+            return None;
+        }
+        let can_produce = |kind: RangeUnitKind| {
+            self.mining
+                .as_ref()
+                .is_some_and(|m| m.data().produces(factory_kind, kind))
+                && self
+                    .production_cost(kind)
+                    .is_some_and(|c| live_available >= c)
+        };
+        if !pryaha_exists
+            && matches!(doctrine, AiDoctrine::TechSurge | AiDoctrine::Adaptive)
+            && can_produce(RangeUnitKind::PryahaT4)
+        {
+            Some(RangeUnitKind::PryahaT4)
+        } else if !kupel_exists
+            && matches!(doctrine, AiDoctrine::Fortress | AiDoctrine::TechSurge)
+            && can_produce(RangeUnitKind::KupelT4)
+        {
+            Some(RangeUnitKind::KupelT4)
+        } else {
+            None
         }
     }
 
@@ -1196,11 +1318,13 @@ impl BlastRange {
                 continue;
             }
             if self.allied(id) != side {
+                // Only armed aerial/hover combatants warrant AA defenses; an
+                // unarmed Skoba construction drone must not trigger AA spam.
                 if !self.idle_enemy(id)
+                    && u.status.weapon
                     && matches!(
                         u.kind,
-                        RangeUnitKind::SkobaDrone
-                            | RangeUnitKind::AegisVortexT1
+                        RangeUnitKind::AegisVortexT1
                             | RangeUnitKind::Iris
                             | RangeUnitKind::NimbusT4
                     )
@@ -2187,6 +2311,7 @@ impl BlastRange {
                     && !self.unit_under_construction(id))
                 .then_some(id)
             });
+            let mut reservations = MatterReservations::default();
             let mut greben_queued_miner = false;
             if let Some(gid) = greben_station.filter(|_| !self.faction(side).is_some_and(|f| f.replicates())) {
                 let gq = self.production_queue(gid);
@@ -2196,7 +2321,7 @@ impl BlastRange {
                 {
                     greben_queued_miner = true;
                 } else if gq.is_none() && !need_defender && combat_exists {
-                    let greben_available = self.producer_accessible_budget(gid, side).0;
+                    let greben_available = self.producer_live_budget(gid, side, &reservations).0;
                     let live_drones = self
                         .units
                         .iter()
@@ -2213,17 +2338,29 @@ impl BlastRange {
                             .production_cost(RangeUnitKind::SkobaDrone)
                             .is_some_and(|c| greben_available >= c)
                     {
-                        self.enqueue_product(gid, RangeUnitKind::SkobaDrone, side);
+                        let debit = self
+                            .production_quote(gid, RangeUnitKind::SkobaDrone)
+                            .map_or(0, |(m, _, _)| m);
+                        if self
+                            .enqueue_product(gid, RangeUnitKind::SkobaDrone, side)
+                            .accepted()
+                        {
+                            self.reserve_producer_order(gid, side, debit, &mut reservations);
+                        }
                     } else if miners < target_miners
                         && self
                             .production_cost(RangeUnitKind::Crawler)
                             .is_some_and(|c| greben_available >= c)
                     {
+                        let debit = self
+                            .production_quote(gid, RangeUnitKind::Crawler)
+                            .map_or(0, |(m, _, _)| m);
                         if self
                             .enqueue_product(gid, RangeUnitKind::Crawler, side)
                             .accepted()
                         {
                             greben_queued_miner = true;
+                            self.reserve_producer_order(gid, side, debit, &mut reservations);
                         }
                     }
                 }
@@ -2247,12 +2384,8 @@ impl BlastRange {
                     })
                     .count();
             let mut virtual_army = fighters;
-            let pryaha_exists = self.units.iter().enumerate().any(|(id, u)| {
-                self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::PryahaT4
-            });
-            let kupel_exists = self.units.iter().enumerate().any(|(id, u)| {
-                self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::KupelT4
-            });
+            let (mut pryaha_exists, mut kupel_exists) =
+                self.t4_support_present_or_queued(side, &factories);
 
             let mut saving_upgrade_claimed = false;
             for factory in factories {
@@ -2271,7 +2404,7 @@ impl BlastRange {
                 if self.production_queue(factory).is_some() {
                     continue;
                 }
-                let budget = self.producer_accessible_budget(factory, side);
+                let budget = self.producer_live_budget(factory, side, &reservations);
                 let live_available = budget.0;
                 if !need_defender && combat_exists {
                     if let Some(next_tier) = self.should_upgrade_ai_factory(
@@ -2283,7 +2416,11 @@ impl BlastRange {
                         virtual_army,
                         live_available,
                     ) {
+                        let debit = self
+                            .production_quote(factory, next_tier)
+                            .map_or(0, |(m, _, _)| m);
                         if self.enqueue_product(factory, next_tier, side).accepted() {
+                            self.reserve_producer_order(factory, side, debit, &mut reservations);
                             continue;
                         }
                     } else if !saving_upgrade_claimed
@@ -2334,38 +2471,18 @@ impl BlastRange {
                     && (!combat_exists || dock_exists || need_defender || allow_early_blitz)
                 {
                     let fkind = self.units[factory].kind;
-                    let support_t4 = if fkind == RangeUnitKind::KilFactoryT4
-                        && !need_defender
-                        && virtual_army >= 4
-                    {
-                        if !pryaha_exists
-                            && matches!(doctrine, AiDoctrine::TechSurge | AiDoctrine::Adaptive)
-                            && self
-                                .mining
-                                .as_ref()
-                                .is_some_and(|m| m.data().produces(fkind, RangeUnitKind::PryahaT4))
-                            && self
-                                .production_cost(RangeUnitKind::PryahaT4)
-                                .is_some_and(|c| live_available >= c)
-                        {
-                            Some(RangeUnitKind::PryahaT4)
-                        } else if !kupel_exists
-                            && matches!(doctrine, AiDoctrine::Fortress | AiDoctrine::TechSurge)
-                            && self
-                                .mining
-                                .as_ref()
-                                .is_some_and(|m| m.data().produces(fkind, RangeUnitKind::KupelT4))
-                            && self
-                                .production_cost(RangeUnitKind::KupelT4)
-                                .is_some_and(|c| live_available >= c)
-                        {
-                            Some(RangeUnitKind::KupelT4)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                    let support_t4 = (!need_defender)
+                        .then(|| {
+                            self.select_t4_support_product(
+                                fkind,
+                                doctrine,
+                                virtual_army,
+                                live_available,
+                                pryaha_exists,
+                                kupel_exists,
+                            )
+                        })
+                        .flatten();
                     let product = if !combat_exists || need_defender {
                         planned_combat
                     } else if need_miner
@@ -2382,11 +2499,16 @@ impl BlastRange {
                         planned_combat
                     };
                     if let Some(product) = product {
+                        let debit = self
+                            .production_quote(factory, product)
+                            .map_or(0, |(m, _, _)| m);
                         if self.enqueue_product(factory, product, side).accepted() {
-                            if product == RangeUnitKind::Crawler {
-                                queued_miners += 1;
-                            } else {
-                                virtual_army += 1;
+                            self.reserve_producer_order(factory, side, debit, &mut reservations);
+                            match product {
+                                RangeUnitKind::Crawler => queued_miners += 1,
+                                RangeUnitKind::PryahaT4 => pryaha_exists = true,
+                                RangeUnitKind::KupelT4 => kupel_exists = true,
+                                _ => virtual_army += 1,
                             }
                         }
                     }
@@ -4004,4 +4126,248 @@ mod tests {
         std::fs::write(out.join(format!("deep-research-{profile}.txt")), report).unwrap();
     }
 
+    #[test]
+    fn t4_support_does_not_steal_combat_army_slots_or_duplicate_in_same_tick() {
+        let mut layout = modding::laboratory::Definition::stock().layout;
+        layout.size = [2048, 256, 2048];
+        layout.clear_max = [2047, 2047];
+        layout.battle = true;
+        layout.units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Commander, allied: true, at: [220, 16, 220], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Base, allied: true, at: [420, 16, 260], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::PowerPlantT3, allied: true, at: [640, 16, 260], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::KilFactoryT4, allied: true, at: [260, 16, 560], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::KilFactoryT4, allied: true, at: [620, 16, 560], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::TurretT1, allied: true, at: [960, 16, 260], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [260, 16, 1400], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [520, 16, 1400], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [780, 16, 1400], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [260, 16, 960], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [420, 16, 960], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [580, 16, 960], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [740, 16, 960], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Commander, allied: false, at: [1700, 16, 1700], weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::SkobaDrone, allied: false, at: [1520, 32, 1700], weapon: None },
+        ];
+        let mut econ = modding::range_economy::RangeEconomy::stock();
+        let ai_cfg = econ.balance.as_mut().unwrap().ai.as_mut().unwrap();
+        ai_cfg.max_combat_units = 5;
+        ai_cfg.allied_doctrine = Some(AiDoctrine::Adaptive);
+        layout.economy = Some(econ);
+        let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/energy-cannon.ron"
+        ))
+        .unwrap();
+        let mut r = BlastRange::with_layout(config, layout).unwrap();
+        r.set_ai_vs_ai(true);
+        r.start_battle().unwrap();
+        let store = r.mining().unwrap().haul().unwrap().store(true);
+        let room = r.matter.economy.ledger.room(store);
+        r.matter.economy.ledger.generate(store, room);
+        r.economic_ai_phase();
+        let q1 = r.production_queue(3).unwrap_or_default();
+        let q2 = r.production_queue(4).unwrap_or_default();
+        let total_pryaha = q1.iter().chain(&q2).filter(|&&k| k == RangeUnitKind::PryahaT4).count();
+        assert_eq!(total_pryaha, 1, "two T4 factories must queue exactly one PryahaT4 without duplicating: {q1:?} {q2:?}");
+        // With 4 tanks + max_combat_units=5, queueing PryahaT4 at factory 1
+        // must still leave the 5th combat slot available for factory 2.
+        let queued_combat = q1
+            .iter()
+            .chain(&q2)
+            .filter(|&&k| !matches!(k, RangeUnitKind::PryahaT4 | RangeUnitKind::KupelT4 | RangeUnitKind::Crawler))
+            .count();
+        assert_eq!(queued_combat, 1, "PryahaT4 must not consume a combat army slot: {q1:?} {q2:?}");
+    }
+
+    #[test]
+    fn economic_ai_reservations_track_upgrade_debit_disjoint_sources_and_greben_orders() {
+        let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/energy-cannon.ron"
+        ))
+        .unwrap();
+
+        // 1. Factory upgrade reserves only incremental upgrade debit (`full - body_held`),
+        //    leaving sibling factory budget intact when store holds `upgrade_debit + tank_cost`.
+        {
+            let mut layout = battle_layout();
+            layout.units = vec![
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: true, at: [220, 16, 220], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Base, allied: true, at: [420, 16, 260], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::PowerPlantT2, allied: true, at: [660, 16, 260], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::TurretT1, allied: true, at: [860, 16, 260], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::KilFactoryT1, allied: true, at: [260, 16, 560], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::KilFactoryT1, allied: true, at: [620, 16, 560], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [260, 16, 1400], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [520, 16, 1400], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [260, 16, 960], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: false, at: [2800, 16, 2800], weapon: None },
+            ];
+            let mut econ = modding::range_economy::RangeEconomy::stock();
+            econ.balance.as_mut().unwrap().timed_upgrades = true;
+            let ai_cfg = econ.balance.as_mut().unwrap().ai.as_mut().unwrap();
+            ai_cfg.allied_doctrine = Some(AiDoctrine::TechSurge);
+            layout.economy = Some(econ);
+            let mut r = BlastRange::with_layout(config.clone(), layout).unwrap();
+            r.set_physics_workers(1);
+            r.set_navigation_workers(1);
+            r.set_ai_vs_ai(true);
+            r.start_battle().unwrap();
+            let store = r.mining().unwrap().haul().unwrap().store(true);
+            let cur = r.matter.economy.ledger.held(store);
+            if cur > 0 {
+                r.matter.economy.ledger.sink(store, cur, crate::matter::Sink::RefiningLoss);
+            }
+            if let Some((_, c_held)) = r.tank_fill(0).map(|(h, c)| (c, h)) {
+                if c_held > 0 {
+                    let c_tank = r.mining().unwrap().tank(0).unwrap();
+                    r.matter.economy.ledger.sink(c_tank, c_held, crate::matter::Sink::RefiningLoss);
+                }
+            }
+            let upgrade_debit = r.production_quote(4, RangeUnitKind::KilFactoryT2).unwrap().0;
+            let full_t2 = r.production_cost(RangeUnitKind::KilFactoryT2).unwrap();
+            let tank_cost = r.production_cost(RangeUnitKind::Tank).unwrap();
+            assert!(upgrade_debit < full_t2, "timed upgrade debit must subtract existing T1 hull");
+            // Fund store with `upgrade_debit + tank_cost` (strictly less than `full_t2 + tank_cost`).
+            let target_fund = upgrade_debit + tank_cost;
+            assert!(target_fund < full_t2 + tank_cost);
+            r.matter.economy.ledger.generate(store, target_fund);
+            r.economic_ai_phase();
+            assert!(
+                r.construction_sites().iter().all(|s| !s.allied),
+                "allied base already has T2 power and defence"
+            );
+            assert_eq!(
+                r.production_queue(4),
+                Some(vec![RangeUnitKind::KilFactoryT2]),
+                "lead T1 factory should start T2 upgrade"
+            );
+            assert!(
+                r.production_queue(5).is_some_and(|q| !q.is_empty()),
+                "sibling T1 factory must still afford a combat unit after subtracting only upgrade debit"
+            );
+        }
+
+        // 2. Disjoint funding sources: a forward Commander-only factory must not deduct
+        //    its Commander reservation from a rear store-only factory's budget.
+        {
+            let mut layout = battle_layout();
+            layout.units = vec![
+                // Forward Commander + forward factory (far outside Base supply_radius).
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: true, at: [2200, 16, 400], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::KilFactoryT1, allied: true, at: [2320, 16, 720], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::PowerPlantT1, allied: true, at: [2640, 16, 400], weapon: None },
+                // Rear Base + rear factory (outside Commander supply reach).
+                RangeUnitDef { kind: RangeUnitKind::Base, allied: true, at: [350, 16, 350], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::PowerPlantT1, allied: true, at: [660, 16, 350], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::TurretT1, allied: true, at: [920, 16, 350], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::KilFactoryT1, allied: true, at: [350, 16, 720], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [350, 16, 1200], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [650, 16, 1200], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [520, 16, 980], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: false, at: [2800, 16, 2800], weapon: None },
+            ];
+            let mut econ = modding::range_economy::RangeEconomy::stock();
+            econ.production.as_mut().unwrap().supply_radius = 600;
+            econ.balance.as_mut().unwrap().timed_upgrades = false;
+            layout.economy = Some(econ);
+            let mut r = BlastRange::with_layout(config.clone(), layout).unwrap();
+            r.set_physics_workers(1);
+            r.set_navigation_workers(1);
+            r.set_ai_vs_ai(true);
+            r.start_battle().unwrap();
+            assert_eq!(r.producer_funding_sources(1, true), (false, vec![(r.producer_funding_sources(1, true).1[0].0, 0)]));
+            assert_eq!(r.producer_funding_sources(6, true), (true, Vec::new()));
+
+            let tank_cost = r.production_cost(RangeUnitKind::Tank).unwrap();
+            let store = r.mining().unwrap().haul().unwrap().store(true);
+            let cur_s = r.matter.economy.ledger.held(store);
+            if cur_s > 0 {
+                r.matter.economy.ledger.sink(store, cur_s, crate::matter::Sink::RefiningLoss);
+            }
+            let c_tank = r.mining().unwrap().tank(0).unwrap();
+            let cur_c = r.matter.economy.ledger.held(c_tank);
+            if cur_c > 0 {
+                r.matter.economy.ledger.sink(c_tank, cur_c, crate::matter::Sink::RefiningLoss);
+            }
+            // Give forward Commander 1 tank worth of matter, and rear store 1 tank worth of matter.
+            r.matter.economy.ledger.generate(c_tank, tank_cost);
+            r.matter.economy.ledger.generate(store, tank_cost);
+
+            r.economic_ai_phase();
+            assert!(
+                r.construction_sites().iter().all(|s| !s.allied),
+                "no allied construction reservation should fire"
+            );
+            assert!(
+                r.production_queue(1).is_some_and(|q| !q.is_empty()),
+                "Commander-funded forward factory must enqueue using Commander tank"
+            );
+            assert!(
+                r.production_queue(6).is_some_and(|q| !q.is_empty()),
+                "Store-funded rear factory must also enqueue without losing budget to disjoint Commander spend"
+            );
+        }
+
+        // 3. Accepted GrebenStorage order reserves from side_store before the Kil factory loop.
+        {
+            let mut layout = battle_layout();
+            layout.units = vec![
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: true, at: [240, 16, 240], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::GrebenStorage, allied: true, at: [560, 16, 300], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::PowerPlantT1, allied: true, at: [900, 16, 300], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::TurretT1, allied: true, at: [1160, 16, 300], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::KilFactoryT1, allied: true, at: [320, 16, 700], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Tank, allied: true, at: [640, 16, 960], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [320, 16, 1200], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Crawler, allied: true, at: [620, 16, 1200], weapon: None },
+                RangeUnitDef { kind: RangeUnitKind::Commander, allied: false, at: [2800, 16, 2800], weapon: None },
+            ];
+            let mut econ = modding::range_economy::RangeEconomy::stock();
+            econ.balance.as_mut().unwrap().timed_upgrades = false;
+            econ.balance.as_mut().unwrap().greben_crew_drones = 1;
+            layout.economy = Some(econ);
+            let mut r = BlastRange::with_layout(config, layout).unwrap();
+            r.set_physics_workers(1);
+            r.set_navigation_workers(1);
+            r.set_ai_vs_ai(true);
+            r.start_battle().unwrap();
+            // Simulate a lost crew drone so GrebenStorage replenishes it during economic_ai_phase.
+            for u in &mut r.units {
+                if u.kind == RangeUnitKind::SkobaDrone {
+                    u.status.alive = false;
+                }
+            }
+            let store = r.mining().unwrap().haul().unwrap().store(true);
+            let cur_s = r.matter.economy.ledger.held(store);
+            if cur_s > 0 {
+                r.matter.economy.ledger.sink(store, cur_s, crate::matter::Sink::RefiningLoss);
+            }
+            let c_tank = r.mining().unwrap().tank(0).unwrap();
+            let cur_c = r.matter.economy.ledger.held(c_tank);
+            if cur_c > 0 {
+                r.matter.economy.ledger.sink(c_tank, cur_c, crate::matter::Sink::RefiningLoss);
+            }
+            let drone_cost = r.production_cost(RangeUnitKind::SkobaDrone).unwrap();
+            let tank_cost = r.production_cost(RangeUnitKind::Tank).unwrap();
+            let exact_fund = drone_cost.max(tank_cost);
+            assert!(exact_fund.saturating_sub(drone_cost) < tank_cost);
+            assert_eq!(r.matter.economy.ledger.generate(store, exact_fund), exact_fund);
+
+            r.economic_ai_phase();
+            assert!(
+                r.construction_sites().iter().all(|s| !s.allied),
+                "no allied construction reservation should fire"
+            );
+            assert_eq!(
+                r.production_queue(1),
+                Some(vec![RangeUnitKind::SkobaDrone]),
+                "GrebenStorage must enqueue its crew SkobaDrone"
+            );
+            assert_eq!(
+                r.production_queue(4),
+                None,
+                "KilFactoryT1 must see Greben's same-tick store reservation and avoid overcommitting"
+            );
+        }
+    }
 }

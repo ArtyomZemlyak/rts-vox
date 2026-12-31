@@ -405,8 +405,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.append("--geo-beacon-demo-t2" if geo_tier == 2 else "--geo-beacon-demo")
             if geo_slice != "all":
                 cmd.extend(["--geo-slice", geo_slice])
-        if aa != "spatial":
-            cmd.extend(["--world-aa", aa])
+        cmd.extend(["--world-aa", aa])
         if meter is not None:
             cmd.extend(["--light-meter", ",".join(map(str, meter))])
         if water_contact is not None:

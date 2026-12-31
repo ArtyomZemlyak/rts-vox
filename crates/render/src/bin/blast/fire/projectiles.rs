@@ -94,6 +94,7 @@ pub(super) fn append(
         for round in &sim.battle.rounds {
             let edge = match round.weapon {
                 BattleWeapon::MachineGun => 0.7,
+                BattleWeapon::Flame => 2.4,
                 BattleWeapon::Canister => 2.1,
                 BattleWeapon::Siege => 3.2,
                 BattleWeapon::Nuclear => 8.0,

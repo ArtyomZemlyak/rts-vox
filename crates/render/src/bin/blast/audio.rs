@@ -577,7 +577,7 @@ fn weapon_muzzle_sfx(weapon: Option<BattleWeapon>, energy: bool, anni: bool, del
         Some(BattleWeapon::Energy | BattleWeapon::Lightning) => SfxKind::EnergyRailgun,
         Some(BattleWeapon::Siege) => SfxKind::ArtilleryThump,
         Some(BattleWeapon::Blast | BattleWeapon::Kinetic) => SfxKind::TankCannon,
-        Some(BattleWeapon::MachineGun | BattleWeapon::Canister) => SfxKind::AutocannonBurst,
+        Some(BattleWeapon::MachineGun | BattleWeapon::Canister | BattleWeapon::Flame) => SfxKind::AutocannonBurst,
         Some(BattleWeapon::Laser) => SfxKind::LaserBeam,
         None => {
             if anni {
@@ -605,7 +605,7 @@ fn weapon_impact_sfx(weapon: BattleWeapon) -> SfxKind {
         BattleWeapon::Energy | BattleWeapon::Lightning => SfxKind::EnergyRailgun,
         BattleWeapon::Siege => SfxKind::ArtilleryThump,
         BattleWeapon::Blast | BattleWeapon::Kinetic => SfxKind::KineticImpact,
-        BattleWeapon::MachineGun | BattleWeapon::Canister => SfxKind::AutocannonBurst,
+        BattleWeapon::MachineGun | BattleWeapon::Canister | BattleWeapon::Flame => SfxKind::AutocannonBurst,
         BattleWeapon::Laser => SfxKind::LaserBeam,
     }
 }

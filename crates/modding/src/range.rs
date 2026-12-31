@@ -354,6 +354,7 @@ pub enum RangeLoadout {
     Kinetic,
     Energy,
     Annihilation,
+    Flame,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -591,7 +592,11 @@ impl RangeBody {
 }
 impl RangeUnitDef {
     pub fn valid_loadout(&self) -> bool {
-        self.weapon.is_none() || matches!(self.kind, RangeUnitKind::Tank | RangeUnitKind::Artillery)
+        match self.weapon {
+            None => true,
+            Some(RangeLoadout::Flame) => self.kind == RangeUnitKind::Tank,
+            Some(_) => matches!(self.kind, RangeUnitKind::Tank | RangeUnitKind::Artillery),
+        }
     }
 }
 

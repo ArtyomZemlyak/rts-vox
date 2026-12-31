@@ -391,15 +391,30 @@ pub struct Root;
 pub(super) struct Label(u8);
 
 struct Suspended {
-    scene: Scene,
-    workshop: Workshop,
-    panel: panel::Panel,
+    scene: Box<Scene>,
+    workshop: Box<Workshop>,
+    panel: Box<panel::Panel>,
     overrides: knobs::Overrides,
     pilot: pilot::Pilot,
     projection: Option<Projection>,
-    worker_state: Option<super::sim_worker::CheckedOutWorkerState>,
-    atmosphere: render::gas::SuspendedAtmosphere,
-    effects: fire::Effects,
+    worker_state: Option<Box<super::sim_worker::CheckedOutWorkerState>>,
+    atmosphere: Box<render::gas::SuspendedAtmosphere>,
+    effects: Box<fire::Effects>,
+}
+
+#[inline(never)]
+fn swap_into_box<T>(slot: &mut T, replacement: T) -> Box<T> {
+    Box::new(std::mem::replace(slot, replacement))
+}
+
+#[inline(never)]
+fn restore_from_box<T>(slot: &mut T, saved: Box<T>) {
+    *slot = *saved;
+}
+
+#[inline(never)]
+fn box_clone<T: Clone>(value: &T) -> Box<T> {
+    Box::new(value.clone())
 }
 #[derive(Clone)]
 struct ResultRow {
@@ -1431,19 +1446,18 @@ pub fn actions(
                     );
                     w.take_checked_out_state()
                 });
-                let suspended_atmosphere = gas.atmosphere.suspend();
-                let suspended_effects = effects.clone();
+                let suspended_atmosphere = Box::new(gas.atmosphere.suspend());
+                let suspended_effects = box_clone(&*effects);
+                let mut lab_overrides = knobs::Overrides::new(false, true);
+                lab_overrides.cli_dev_knobs = overrides.cli_dev_knobs;
                 lab.saved = Some(Box::new(Suspended {
-                    scene: std::mem::replace(&mut *scene, replacement),
-                    workshop: std::mem::replace(&mut *edit, workshop),
-                    panel: std::mem::replace(&mut *panel, panel::Panel::new(true, false)),
-                    overrides: std::mem::replace(
-                        &mut *overrides,
-                        knobs::Overrides::new(false, true),
-                    ),
+                    scene: swap_into_box(&mut *scene, replacement),
+                    workshop: swap_into_box(&mut *edit, workshop),
+                    panel: swap_into_box(&mut *panel, panel::Panel::new(true, false)),
+                    overrides: std::mem::replace(&mut *overrides, lab_overrides),
                     pilot: std::mem::replace(&mut *pilot, pilot::Pilot::default()),
                     projection,
-                    worker_state,
+                    worker_state: worker_state.map(Box::new),
                     atmosphere: suspended_atmosphere,
                     effects: suspended_effects,
                 }));
@@ -1896,7 +1910,7 @@ pub fn actions(
                 lab.training_watch.step_review = lab.replay.step_review.take().unwrap_or_default();
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
-                replay_effects = Some(restored_effects);
+                replay_effects = Some(Box::new(restored_effects));
                 let capture_decision = lab.training_capture.then(training::capture_decision).flatten();
                 if let Some(keep_camera) = lab.training_replay_pending.take() {
                     lab.training_watch.has_supports = scene.sim.units.iter().any(|unit| !unit.motion.rigs().is_empty());
@@ -2159,12 +2173,12 @@ pub fn actions(
             if let Some(mut ws) = saved.worker_state {
                 ws.rebind_epoch(generation.saturating_add(1));
                 if let Some(w) = sim_worker.as_deref_mut() {
-                    w.restore_checked_out_state(ws);
+                    w.restore_checked_out_state(*ws);
                 }
             }
-            *scene = saved.scene;
-            *edit = saved.workshop;
-            *panel = saved.panel;
+            restore_from_box(&mut *scene, saved.scene);
+            restore_from_box(&mut *edit, saved.workshop);
+            restore_from_box(&mut *panel, saved.panel);
             *overrides = saved.overrides;
             *pilot = saved.pilot;
             replay_effects = Some(saved.effects);
@@ -3036,7 +3050,7 @@ pub fn actions(
             }
             if scene.generation >= u64::MAX - 1 {
                 lab.recipe = before;
-                lab.notice = "Scene generation exhausted".into();
+                lab.notice = "Исчерпан счётчик поколений сцены".into();
                 continue;
             }
             match lab.prepare() {
@@ -3095,7 +3109,7 @@ pub fn actions(
             effects.clear();
         }
         if let Some(restored) = replay_effects.take() {
-            effects.restore_replay(restored);
+            effects.restore_replay(*restored);
         }
         gas.atmosphere.clear();
         gas.params.control.z = 0.0;
@@ -3103,7 +3117,7 @@ pub fn actions(
         gas.invalidate_terrain();
         if let Some(saved_atmo) = restored_atmosphere.take() {
             gas.atmosphere
-                .restore_suspended(saved_atmo, &[], render::gas::TerrainWindow::default());
+                .restore_suspended(*saved_atmo, &[], render::gas::TerrainWindow::default());
         }
         if replay_restored && scene.sim.config.delivery != Delivery::Kinetic {
             if let (Some(at), Some((start, _))) = (scene.sim.impact, lab.replay.bounds()) {

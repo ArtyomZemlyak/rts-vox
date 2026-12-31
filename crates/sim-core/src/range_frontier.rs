@@ -384,11 +384,15 @@ impl BlastRange {
                 continue;
             }
             let side = self.allied(id);
-            let mass = output(rules.fabricator, &mut p.subspace, generation, demand);
-            let made = self.matter.economy.ledger.generate(haul.store(side), mass);
-            if made < mass {
-                p.subspace = 0;
+            let store = haul.store(side);
+            if self.matter.economy.ledger.room(store) == 0 {
+                continue;
             }
+            // Integrate only while storage has room; preserve paid sub-unit
+            // remainder (`p.subspace < scale`) even when the store caps out
+            // partway through this tick (`docs/07-economy.md`).
+            let mass = output(rules.fabricator, &mut p.subspace, generation, demand);
+            let made = self.matter.economy.ledger.generate(store, mass);
             // Credit exactly what fit. Total ledger inputs bound this sum.
             p.side_mut(side).fabricated += made;
             record_work(

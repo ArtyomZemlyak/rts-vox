@@ -325,3 +325,41 @@ fn frontier_lost_machine_commander_and_last_living_base_end_the_match() {
     sim.advance_frontier();
     assert_eq!(sim.battle.phase, Phase::Victory);
 }
+
+#[test]
+fn frontier_full_store_preserves_fractional_subspace_credit() {
+    let mut sim = encounter(Aliens, Mycelium);
+    let hub = (0..sim.units.len())
+        .find(|&i| sim.mass_fabricator(i))
+        .unwrap();
+    let store = sim
+        .mining
+        .as_ref()
+        .unwrap()
+        .haul
+        .as_ref()
+        .unwrap()
+        .store(true);
+    // Preload a paid sub-unit carry and cap the store to 1 mass unit.
+    {
+        let p = sim.frontier.as_mut().unwrap();
+        p.subspace = SUB_TICK / 2;
+    }
+    let spare = sim.matter.economy.ledger.room(store);
+    assert!(spare > 1);
+    sim.matter.economy.ledger.generate(store, spare - 1);
+    sim.economic_power = Some((sim.tick, sim.construction_power_networks()));
+    sim.fabricate_subspace(&[hub]);
+    let after_cap = sim.frontier.unwrap();
+    assert_eq!(sim.matter.economy.ledger.room(store), 0);
+    assert_eq!(after_cap.player.fabricated, 1);
+    assert_ne!(
+        after_cap.subspace, 0,
+        "capping storage must not discard paid fractional subspace energy"
+    );
+    // Calling again on an already-full store must leave fractional credit untouched.
+    let saved_subspace = after_cap.subspace;
+    sim.fabricate_subspace(&[hub]);
+    assert_eq!(sim.frontier.unwrap().subspace, saved_subspace);
+    assert!(sim.matter.economy.ledger.balanced());
+}

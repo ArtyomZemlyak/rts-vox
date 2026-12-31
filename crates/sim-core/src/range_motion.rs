@@ -6772,6 +6772,14 @@ impl Motion {
         shape: nav::vehicle::Shape,
         others: &[Obstacle],
     ) -> Vec<Obstacle> {
+        self.local_blockers_iter(from, shape, others.iter().copied())
+    }
+    fn local_blockers_iter(
+        &self,
+        from: [Fx; 2],
+        shape: nav::vehicle::Shape,
+        others: impl Iterator<Item = Obstacle>,
+    ) -> Vec<Obstacle> {
         let own_max = shape.half[0].max(shape.half[1]);
         let radius = Fx::from_int(4 * (own_max + self.navigation.cell_units));
         let moving_radius = Fx::from_int(own_max + 5 * self.navigation.cell_units);
@@ -6793,8 +6801,6 @@ impl Motion {
             ..Obstacle::default()
         };
         others
-            .iter()
-            .copied()
             .filter(|o| own_obs.overlaps_obstacle(o))
             .filter(|o| {
                 if !o.moving {
@@ -7071,7 +7077,7 @@ impl Motion {
             }
             if !clear { continue; }
             let remaining = [end[0].sub(start[0]), end[1].sub(start[1])];
-            cost = cost.add(remaining[0].mul(remaining[0]).add(remaining[1].mul(remaining[1])).sqrt());
+            cost = cost.add(Fx::hypot(remaining[0], remaining[1]));
             let mut lo = [from[0].to_int_trunc(), from[1].to_int_trunc()];
             let mut hi = lo;
             for p in &path { for a in 0..2 { lo[a] = lo[a].min(p[a]); hi[a] = hi[a].max(p[a]); } }
@@ -8187,17 +8193,17 @@ impl Motion {
         let travel = self.travel_direction();
         let dx = Fx::from_int(to[0]).sub(self.pos[0]);
         let dz = Fx::from_int(to[1]).sub(self.pos[2]);
-        let dist_sq = dx.mul(dx).add(dz.mul(dz));
-        if dist_sq <= Fx::ZERO {
+        let dist_sq = Fx::dist_sq_wide(dx, dz);
+        if dist_sq == 0 {
             return false;
         }
         let dot = travel[0].mul(dx).add(travel[1].mul(dz));
         if dot >= Fx::ZERO {
             true
         } else if self.leg_side_guard || self.rigs.len() >= 4 {
-            dot.mul(dot).mul(Fx::from_int(2)) <= dist_sq
+            dot.sq_u128().saturating_mul(2) <= dist_sq
         } else {
-            dot.mul(dot).mul(Fx::from_int(16)) <= dist_sq
+            dot.sq_u128().saturating_mul(16) <= dist_sq
         }
     }
     fn passing_way_clear(
@@ -8364,7 +8370,7 @@ impl Motion {
             let near = [turn[0].sub(from[0]), turn[1].sub(from[1])];
             let passed = [here[0].sub(turn[0]), here[1].sub(turn[1])];
             let leg = [next[0].sub(turn[0]), next[1].sub(turn[1])];
-            if near[0].mul(near[0]).add(near[1].mul(near[1])) > reach.mul(reach)
+            if Fx::dist_sq_wide(near[0], near[1]) > reach.sq_u128()
                 || passed[0].mul(leg[0]).add(passed[1].mul(leg[1])) <= Fx::ZERO
             {
                 break;
@@ -8510,7 +8516,7 @@ impl Motion {
         let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
         let reach = Fx::from_int(self.navigation.retarget_units);
         if self.escape_left > 0
-            || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach)
+            || Fx::dist_sq_wide(dx, dz) > reach.sq_u128()
             || pending.search.shape().passability_key() != shape.passability_key()
         {
             self.next_plan = tick;
@@ -8598,7 +8604,7 @@ impl Motion {
         let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
         let reach = Fx::from_int(self.navigation.retarget_units);
         if self.escape_left > 0
-            || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach)
+            || Fx::dist_sq_wide(dx, dz) > reach.sq_u128()
             || pending.search.shape().passability_key() != shape.passability_key()
         {
             self.next_plan = tick;
@@ -9502,10 +9508,10 @@ impl Motion {
             let stale_blocked_prefix = !self.rigs.is_empty()
                 && self.blocked
                 && self.blocked_ticks >= self.navigation.recovery_ticks.saturating_mul(6).max(48)
-                && dx.mul(dx).add(dz.mul(dz)) >= cell_r.mul(cell_r);
+                && Fx::dist_sq_wide(dx, dz) >= cell_r.sq_u128();
             if self.escape_left > 0
                 || stale_blocked_prefix
-                || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach)
+                || Fx::dist_sq_wide(dx, dz) > reach.sq_u128()
             {
                 return HuntAdvance::Restart;
             }
@@ -9702,14 +9708,22 @@ impl Motion {
         changed: &nav::vehicle::Changed,
         detail: impl Fn(&'static str),
     ) -> Option<PreparedLocalHunt> {
-        self.prepare_local_hunt_tasks(w, b, others, rubble, changed, detail, |_, _| {})
+        self.prepare_local_hunt_tasks_iter(
+            w,
+            b,
+            others.iter().copied(),
+            rubble,
+            changed,
+            detail,
+            |_, _| {},
+        )
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_local_hunt_tasks(
+    pub(super) fn prepare_local_hunt_tasks_iter(
         &self,
         w: &World,
         b: &UnitBody,
-        others: &[Obstacle],
+        others: impl Iterator<Item = Obstacle>,
         rubble: &nav::vehicle::Rubble,
         changed: &nav::vehicle::Changed,
         detail: impl Fn(&'static str),
@@ -9721,7 +9735,7 @@ impl Motion {
         let hunt = self.hunt.as_ref()?;
         let origin = hunt.origin();
         let shape = self.shape(b);
-        let blockers = self.local_blockers(origin, shape, others);
+        let blockers = self.local_blockers_iter(origin, shape, others);
         let checked = std::cell::RefCell::new(Vec::new());
         // Only the budgeted continuation's callback reads are retained. The
         // recorder is local to this worker; serial searches do not allocate it.
@@ -11220,7 +11234,7 @@ impl Motion {
                     let p = self.path[self.cursor];
                     let dx = Fx::from_int(p[0]).sub(self.pos[0]);
                     let dz = Fx::from_int(p[1]).sub(self.pos[2]);
-                    if dx.mul(dx).add(dz.mul(dz)) > arrival.mul(arrival) { break; }
+                    if Fx::dist_sq_wide(dx, dz) > arrival.sq_u128() { break; }
                     self.cursor += 1;
                     self.escape = 0;
                 }
@@ -11239,7 +11253,7 @@ impl Motion {
                     let here = [self.pos[0], self.pos[2]];
                     let dest_f = dest.map(Fx::from_int);
                     let d = [dest_f[0].sub(here[0]), dest_f[1].sub(here[1])];
-                    let dist = d[0].mul(d[0]).add(d[1].mul(d[1])).sqrt();
+                    let dist = Fx::hypot(d[0], d[1]);
                     let max_probe = if self.may_start || self.hunt.is_some() {
                         48
                     } else {
@@ -11359,7 +11373,7 @@ impl Motion {
                                 > Fx::ZERO
                         };
                         non_reversal
-                            && dx.mul(dx).add(dz.mul(dz)) <= r_orb.mul(r_orb)
+                            && Fx::dist_sq_wide(dx, dz) <= r_orb.sq_u128()
                             && dx.mul(lx).add(dz.mul(lz)) <= Fx::ZERO
                             && Fx::from_int(next[0])
                                 .sub(self.pos[0])
@@ -11388,7 +11402,7 @@ impl Motion {
                                     ))
                             }
                     };
-                if dx.mul(dx).add(dz.mul(dz)) <= arrival.mul(arrival) || orbit_passed {
+                if Fx::dist_sq_wide(dx, dz) <= arrival.sq_u128() || orbit_passed {
                     if provisional {
                         if self.damage_detour.is_some() {
                             self.next_plan = tick.saturating_add(1);
@@ -11555,7 +11569,7 @@ impl Motion {
                     }
                     let mut single_lane_retreat: Option<i32> = None;
                     let passing = traffic_advice.and_then(|hint| {
-                        let goal_dist = dx.mul(dx).add(dz.mul(dz)).sqrt();
+                        let goal_dist = Fx::hypot(dx, dz);
                         let probe_dist = Fx::from_int(16).min(goal_dist);
                         let ov_hull_dist = Fx::from_int(48).min(goal_dist);
                         if provisional {
@@ -12015,7 +12029,7 @@ impl Motion {
                     if self.omnidirectional_walk() {
                         // Bipeds and 8-legged radial walkers step along the aim
                         // vector while their torso/carapace slews toward `want`.
-                        let length = aim[0].mul(aim[0]).add(aim[1].mul(aim[1])).sqrt();
+                        let length = Fx::hypot(aim[0], aim[1]);
                         walk_direction = Some([aim[0].div(length), aim[1].div(length)]);
                         if !self.leg_side_guard {
                             speed = speed.mul(alignment.max(Fx::from_ratio(55, 100)));
@@ -12120,7 +12134,7 @@ impl Motion {
                     Fx::from_int(28)
                 };
                 if (self.escape >= ESCAPES || self.omnidirectional_walk())
-                    && dx.mul(dx).add(dz.mul(dz)) >= clear_dist.mul(clear_dist)
+                    && Fx::dist_sq_wide(dx, dz) >= clear_dist.sq_u128()
                 {
                     self.escape = 0;
                 }
@@ -13663,9 +13677,9 @@ impl Motion {
                             self.pos[2].add(angle::sin(want).mul(reach))]
                     } else { goal.map(Fx::from_int) };
                     let aim = [preferred[0].sub(self.pos[0]), preferred[1].sub(self.pos[2])];
-                    let distance = aim[0].mul(aim[0]).add(aim[1].mul(aim[1]));
+                    let distance = Fx::dist_sq_wide(aim[0], aim[1]);
                     let mut best = None;
-                    let mut best_cost = Fx::MAX;
+                    let mut best_cost = u128::MAX;
                     for axis in [blocker.head, angle::norm(blocker.head + angle::FULL / 4)] {
                         let mut way = axis;
                         let mut direction = [angle::cos(way), angle::sin(way)];
@@ -13687,7 +13701,7 @@ impl Motion {
                         }
                         let at = [self.pos[0].add(movement.dx), self.pos[2].add(movement.dz)];
                         let remaining = [preferred[0].sub(at[0]), preferred[1].sub(at[1])];
-                        let cost = remaining[0].mul(remaining[0]).add(remaining[1].mul(remaining[1]));
+                        let cost = Fx::dist_sq_wide(remaining[0], remaining[1]);
                         if cost > distance
                             || (cost == distance
                                 && (!self.omnidirectional_walk()
@@ -13760,7 +13774,7 @@ impl Motion {
             if let Some(goal_pt) = goal_pt {
                 let base_way = if want != drive::NO_WAY { want } else { old.head };
                 let cur_rem = [goal_pt[0].sub(self.pos[0]), goal_pt[1].sub(self.pos[2])];
-                let cur_dist_sq = cur_rem[0].mul(cur_rem[0]).add(cur_rem[1].mul(cur_rem[1]));
+                let cur_dist_sq = Fx::dist_sq_wide(cur_rem[0], cur_rem[1]);
                 let std_offsets: &[i32] = &[
                     angle::FULL / 16,
                     -(angle::FULL / 16),
@@ -13843,7 +13857,7 @@ impl Motion {
                         }
                         let at = [self.pos[0].add(movement.dx), self.pos[2].add(movement.dz)];
                         let rem = [goal_pt[0].sub(at[0]), goal_pt[1].sub(at[1])];
-                        let rem_sq = rem[0].mul(rem[0]).add(rem[1].mul(rem[1]));
+                        let rem_sq = Fx::dist_sq_wide(rem[0], rem[1]);
                         if rem_sq >= cur_dist_sq {
                             continue;
                         }
@@ -20037,6 +20051,94 @@ mod real_foot_supports_tests {
             assert!(!Motion::support_triangle(
                 &feet, &damaged, &[false; 4], &root, None
             ));
+        }
+    }
+
+    #[test]
+    fn wide_4km_goal_distance_steps_without_overflow_or_false_arrival() {
+        use modding::range::RangeUnitKind;
+        let w = World::new(1024, 64, 1024, 65536, Box::new(FlatFloor));
+        w.prepare_navigation([4, 5]);
+        let rubble = nav::vehicle::Rubble::new();
+        let changed = nav::vehicle::Changed::default();
+        let response = crate::mobility::Mobility::intact(true);
+        let far_goal = [40_190, 40_480];
+
+        for (kind, body) in [
+            (RangeUnitKind::Tank, voxel::unit::tank()),
+            (RangeUnitKind::Walker04, voxel::unit::walker04()),
+            (RangeUnitKind::Strider, voxel::unit::strider()),
+            (RangeUnitKind::Spider, voxel::unit::spider()),
+        ] {
+            // 1. Provisional 4 km diagonal step (exercises provisional_clear, arrival, and
+            //    omnidirectional_walk aim normalization without narrow Q32.32 overflow).
+            let mut m = Motion::new([190, 16, 480], kind, &body);
+            m.enabled = true;
+            m.may_start = false;
+            m.started = true;
+            m.next_plan = 999;
+            m.destination = Some(far_goal);
+            m.step_observed_ground(
+                &w,
+                &body,
+                true,
+                true,
+                response,
+                &[],
+                false,
+                1,
+                98,
+                &rubble,
+                &changed,
+                None,
+                |_| {},
+            );
+            assert_eq!(
+                m.destination,
+                Some(far_goal),
+                "{kind:?} provisional 4 km diagonal must not falsely arrive"
+            );
+
+            // 2. Explicit 2-segment 4 km path with active traffic hint (exercises
+            //    orbit_passed r_orb check and traffic_advice goal_dist hypot).
+            let mut m2 = Motion::new([190, 16, 480], kind, &body);
+            m2.enabled = true;
+            m2.may_start = false;
+            m2.next_plan = 999;
+            m2.destination = Some([40_220, 40_480]);
+            m2.path = vec![far_goal, [40_220, 40_480]];
+            m2.cursor = 0;
+            m2.set_traffic_hint(Some(TrafficHint {
+                speed: Fx::from_int(m2.speed),
+                way: Some(0),
+                alt_way: None,
+                yield_priority: false,
+                is_overtake: false,
+                oncoming_gap: None,
+                pair_width: Fx::from_int(16),
+                neighbors: [TrafficNeighbor::default(); 3],
+                active: true,
+            }));
+            m2.step_observed_ground(
+                &w,
+                &body,
+                true,
+                true,
+                response,
+                &[],
+                true,
+                1,
+                98,
+                &rubble,
+                &changed,
+                None,
+                |_| {},
+            );
+            assert_eq!(
+                m2.cursor, 0,
+                "{kind:?} 4 km waypoint must not falsely trigger orbit_passed or arrival"
+            );
+            assert_eq!(m2.destination, Some([40_220, 40_480]));
         }
     }
 }

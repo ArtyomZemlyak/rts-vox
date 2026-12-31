@@ -75,9 +75,9 @@ pub(super) mod tests {
         let mut suspended = fragments::lifecycle_tests::app();
         let mut lab = Laboratory::new(false);
         lab.saved = Some(Box::new(Suspended {
-            scene: suspended.world_mut().remove_resource::<Scene>().unwrap(),
-            workshop: Workshop::new(None, false),
-            panel: panel::Panel::new(true, false),
+            scene: Box::new(suspended.world_mut().remove_resource::<Scene>().unwrap()),
+            workshop: Box::new(Workshop::new(None, false)),
+            panel: Box::new(panel::Panel::new(true, false)),
             overrides: knobs::Overrides::new(false, true),
             pilot: pilot::Pilot::default(),
             projection: None,

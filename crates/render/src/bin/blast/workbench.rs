@@ -195,7 +195,7 @@ pub struct Workshop {
     pub(super) colony_recall: u64,
     pub orbit: f32,
     pub pitch: f32,
-    rotate: bool,
+    pub(super) rotate: bool,
     history: Vec<RangeLayout>,
     redo: Vec<RangeLayout>,
     range_before_battle: Option<RangeLayout>,
@@ -2705,43 +2705,47 @@ pub fn input(
                 if publish_resource {
                     commands.insert_resource(active_groups.clone());
                 }
-            } else if !pending_build && !active_groups.0[idx].is_empty() {
-                let members = active_groups.0[idx].clone();
-                edit.select_battle_group(&scene.sim, &members, shift);
-                let now = time
-                    .as_ref()
-                    .map_or(scene.live_elapsed as f64, |t| t.elapsed_secs_f64());
-                if !shift
-                    && group_state
-                        .last_recall
-                        .is_some_and(|(prev, t0)| prev == idx && (0.0..=0.35).contains(&(now - t0)))
-                {
-                    let mut sum = Vec2::ZERO;
-                    let mut count = 0usize;
-                    for &id in &members {
-                        if let Some(u) = scene.sim.units.get(id).filter(|u| u.status.alive) {
-                            sum += Vec2::new(
-                                u.motion.pos[0].to_f64_lossy() as f32,
-                                u.motion.pos[2].to_f64_lossy() as f32,
-                            );
-                            count += 1;
+            } else if !pending_build {
+                if !active_groups.0[idx].is_empty() {
+                    let members = active_groups.0[idx].clone();
+                    edit.select_battle_group(&scene.sim, &members, shift);
+                    let now = time
+                        .as_ref()
+                        .map_or(scene.live_elapsed as f64, |t| t.elapsed_secs_f64());
+                    if !shift
+                        && group_state
+                            .last_recall
+                            .is_some_and(|(prev, t0)| prev == idx && (0.0..=0.35).contains(&(now - t0)))
+                    {
+                        let mut sum = Vec2::ZERO;
+                        let mut count = 0usize;
+                        for &id in &members {
+                            if let Some(u) = scene.sim.units.get(id).filter(|u| u.status.alive) {
+                                sum += Vec2::new(
+                                    u.motion.pos[0].to_f64_lossy() as f32,
+                                    u.motion.pos[2].to_f64_lossy() as f32,
+                                );
+                                count += 1;
+                            }
                         }
+                        if count > 0 {
+                            let gun_at = scene.sim.gun.at;
+                            let map_size = scene.sim.size();
+                            edit.pan_to_world(
+                                scene.generation,
+                                &mut scene.view,
+                                sum / count as f32,
+                                gun_at,
+                                map_size,
+                            );
+                        }
+                        group_state.last_recall = None;
+                    } else {
+                        group_state.last_recall = Some((idx, now));
                     }
-                    if count > 0 {
-                        let gun_at = scene.sim.gun.at;
-                        let map_size = scene.sim.size();
-                        edit.pan_to_world(
-                            scene.generation,
-                            &mut scene.view,
-                            sum / count as f32,
-                            gun_at,
-                            map_size,
-                        );
-                    }
-                    group_state.last_recall = None;
-                } else {
-                    group_state.last_recall = Some((idx, now));
                 }
+                // Always consume Digit1..9 in battle so empty groups never leak
+                // into solo-range camera shortcuts.
                 keys.clear_just_pressed(key);
             }
         }
@@ -3417,10 +3421,11 @@ pub fn input(
             scene.notice.clear();
         }
     }
-    if keys.just_pressed(KeyCode::KeyQ) {
-        edit.rotate = !edit.rotate;
-    }
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    if !ctrl && keys.just_pressed(KeyCode::KeyQ) {
+        edit.rotate = !edit.rotate;
+        keys.clear_just_pressed(KeyCode::KeyQ);
+    }
     let cfg = knobs::effective_config(
         scene.energy,
         scene.anni,
@@ -3445,9 +3450,9 @@ pub fn input(
         scene.notice = match result {
             Ok(()) => {
                 scene.layout_file = Some(path.into());
-                format!("Saved: {path}")
+                format!("Сохранено: {path}")
             }
-            Err(e) => format!("Save failed: {e}"),
+            Err(e) => format!("Ошибка сохранения: {e}"),
         };
     }
     let mut next = edit.layout.as_ref().unwrap().clone();
@@ -3503,7 +3508,7 @@ pub fn input(
                     let result = edit.apply_studio(from, [x, z], cfg.clone());
                     scene.notice = match result {
                         Ok(()) => String::new(),
-                        Err(error) => format!("Map edit rejected: {error}"),
+                        Err(error) => format!("Правка карты отклонена: {error}"),
                     };
                 }
             }
@@ -3545,7 +3550,7 @@ pub fn input(
     let result = edit.commit(next, cfg);
     scene.notice = match result {
         Ok(()) => String::new(),
-        Err(e) => format!("Placement rejected: {e}"),
+        Err(e) => format!("Размещение отклонено: {e}"),
     };
 }
 
@@ -6076,6 +6081,23 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<ControlGroups>().0[0], vec![1]);
         assert_eq!(app.world().resource::<Workshop>().selected_units, vec![1]);
+
+        // Empty control group keys (`2`, `3`) must still be consumed in battle
+        // so they never leak into solo-range camera shortcuts.
+        for empty_key in [KeyCode::Digit2, KeyCode::Digit3] {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(empty_key);
+            app.update();
+            assert!(
+                !app.world()
+                    .resource::<ButtonInput<KeyCode>>()
+                    .just_pressed(empty_key),
+                "empty battle control group {empty_key:?} must be consumed"
+            );
+            assert_eq!(app.world().resource::<Workshop>().selected_units, vec![1]);
+        }
     }
 
     #[test]
@@ -7152,5 +7174,105 @@ mod subsoil_tests {
         let (q, k) = whole_map_frame(b.size, 80, offset, 16.0 / 9.0);
         assert!((h - k).abs() < 0.001);
         assert!((q - p - Vec3::Y * 64.0).length() < 0.001);
+    }
+
+    #[test]
+    fn rotate_action_consumes_synthetic_q_while_ctrl_is_held_without_triggering_quit() {
+        use super::super::session_input;
+        let layout = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        let scene = Scene {
+            generation: 0,
+            sim,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 100,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        };
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(Workshop::new(Some(layout), true))
+            .insert_resource(panel::Panel::new(true, false))
+            .insert_resource(GasInput::default())
+            .init_resource::<super::super::ui_snapshot::UiSnapshot>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<MouseWheel>()
+            .add_systems(Update, (panel::actions, input).chain());
+        app.world_mut().spawn(Window {
+            focused: true,
+            ..default()
+        });
+        app.world_mut()
+            .spawn((Camera::default(), GlobalTransform::default(), GasCamera));
+        // 1. Hold physical ControlLeft and click Rotate (`Action::Rotate`): rotates block without triggering Ctrl+Q.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        let btn = app
+            .world_mut()
+            .spawn((panel::Action::Rotate, Interaction::Pressed))
+            .id();
+        app.update();
+        assert!(app.world().resource::<Workshop>().rotate);
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.just_pressed(KeyCode::KeyQ));
+        let ctx = session_input::Context {
+            battle_mode: false,
+            pilot_active: false,
+            pilot_consumed_escape: false,
+            workshop_editing: true,
+            rail_planning: false,
+            lab_active: false,
+            has_layout_file: false,
+            has_selection: false,
+            ui_scene_request: None,
+        };
+        let out = session_input::evaluate(keys, ctx, true);
+        assert!(
+            !out.quit_requested,
+            "Action::Rotate under held Ctrl must not trigger Ctrl+Q exit"
+        );
+
+        // 2. Physical Ctrl+Q while editing must NOT be swallowed by block rotation and must still request quit.
+        *app.world_mut().get_mut::<Interaction>(btn).unwrap() = Interaction::None;
+        {
+            let mut k = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            k.clear_just_pressed(KeyCode::ControlLeft);
+            k.press(KeyCode::KeyQ);
+        }
+        app.update();
+        assert!(
+            app.world().resource::<Workshop>().rotate,
+            "physical Ctrl+Q must not toggle block rotation"
+        );
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys.just_pressed(KeyCode::KeyQ));
+        let out2 = session_input::evaluate(keys, ctx, true);
+        assert!(out2.quit_requested, "physical Ctrl+Q in editor mode must still quit");
     }
 }

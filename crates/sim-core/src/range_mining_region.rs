@@ -1604,6 +1604,9 @@ impl BlastRange {
         );
         h.unloaded = h.unloaded.saturating_add(unloaded);
         h.delivered = h.delivered.saturating_add(delivered);
+        if delivered > 0 {
+            self.replication.credit(allied, delivered);
+        }
         Some((unloaded, delivered))
     }
 

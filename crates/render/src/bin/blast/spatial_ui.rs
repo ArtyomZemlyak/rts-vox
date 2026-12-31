@@ -91,6 +91,7 @@ pub(super) enum Part {
     Deck,
     Pip(usize),
     Command(Action),
+    CommandDivider(Action),
     Rally,
     Group(ControlGroup),
     Tooltip,
@@ -123,44 +124,11 @@ fn is_factory_kind(kind: RangeUnitKind) -> bool {
 }
 
 fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
-    use RangeUnitKind::*;
-    match kind {
-        Tank => "ТАНК",
-        Strider => "ШАГОХОД",
-        Spider => "ПАУК",
-        Artillery => if compact { "АРТ" } else { "АРТИЛЛЕРИЯ" },
-        TurretT1 => "ТУРЕЛЬ",
-        TurretT2 => if compact { "Э-ТУРЕЛЬ" } else { "ЭНЕРГОТУРЕЛЬ" },
-        Base => if compact { "БАЗА" } else { "КОМАНДНАЯ БАЗА" },
-        ArtilleryT2 => if compact { "КАРТЕЧЬ" } else { "КАРТЕЧНАЯ АРТ" },
-        ArtilleryTurretT2 => if compact { "БАШНЯ" } else { "АРТБАШНЯ" },
-        ArtilleryTurretT3 => if compact { "ОСАДА" } else { "ОСАДНАЯ БАШНЯ" },
-        NuclearSilo => if compact { "ШАХТА" } else { "ЯДЕРНАЯ ШАХТА" },
-        PryahaT4 => "ПРЯХА Т4",
-        KupelT4 => "КУПЕЛЬ Т4",
-        EclipseT1 | AegisVortexT1 | BehemothT3 | NimbusT4 => crate::unit_names::names(kind).short,
-        Meridian => "МЕРИДИАН",
-        Iris => "ИРИС",
-        Fumarole => "ФУМАРОЛА",
-        Crawler => "КРАУЛЕР",
-        LightningTank => if compact { "Э-ТАНК" } else { "ЭЛЕКТРОТАНК" },
-        EidolonTank => "СКАТ",
-        Walker04 => if compact { "ШАГ" } else { "ТЯЖЁЛЫЙ ШАГОХОД" },
-        RazlomT3 => "РАЗЛОМ",
-        GrebenStorage => "ГРЕБЕНЬ",
-        KilFactoryT1 | KilFactoryT2 | KilFactoryT3 | KilFactoryT4 => "КИЛЬ",
-        SkobaDrone => "СКОБА",
-        Commander => if compact { "КОМ" } else { "КОМАНДИР" },
-        PowerPlantT1 | PowerPlantT2 | PowerPlantT3 => {
-            if compact { "ЭСТ" } else { "ЭЛЕКТРОСТАНЦИЯ" }
-        }
-        RailLoco => if compact { "ЛОК" } else { "ЛОКОМОТИВ" },
-        RailWagon => if compact { "ВАГОН" } else { "РУДНЫЙ ВАГОН" },
-        RailDeck => if compact { "ПЛТ" } else { "ПЛАТФОРМА" },
-        RailBorer => if compact { "КРОТ" } else { "ТОННЕЛЬНЫЙ БУР" },
-        RailLoader => if compact { "ПОРТАЛ" } else { "ПОГРУЗЧИК" },
-        RailDepot => if compact { "ДЕПО" } else { "Ж/Д ДЕПО" },
-        RailFieldFactory => if compact { "ЦЕХ" } else { "ПОЛЕВОЙ ЦЕХ" },
+    let entry = crate::unit_names::names(kind);
+    if compact {
+        entry.code
+    } else {
+        entry.short
     }
 }
 
@@ -175,43 +143,7 @@ fn inspector_callsign(sim: &BlastRange, id: usize, compact: bool) -> &'static st
 }
 
 fn line_item_name(kind: RangeUnitKind) -> &'static str {
-    use RangeUnitKind::*;
-    match kind {
-        Tank => "Танк",
-        Strider => "Шагоход",
-        Spider => "Паук",
-        Artillery => "Артиллерия",
-        TurretT1 => "Турель",
-        TurretT2 => "Энерготурель",
-        Base => "База",
-        ArtilleryT2 => "Картечь",
-        ArtilleryTurretT2 => "Артбашня",
-        ArtilleryTurretT3 => "Осадная",
-        NuclearSilo => "Шахта",
-        PryahaT4 => "Пряха Т4",
-        KupelT4 => "Купель Т4",
-        EclipseT1 | AegisVortexT1 | BehemothT3 | NimbusT4 => crate::unit_names::names(kind).full,
-        Meridian => "Меридиан",
-        Iris => "Ирис",
-        Fumarole => "Фумарола",
-        Crawler => "Краулер",
-        LightningTank => "Электротанк",
-        EidolonTank => "Скат",
-        Walker04 => "Тяж. шагоход",
-        RazlomT3 => "Разлом",
-        GrebenStorage => "Гребень",
-        KilFactoryT1 | KilFactoryT2 | KilFactoryT3 | KilFactoryT4 => "Киль",
-        SkobaDrone => "Скоба",
-        Commander => "Командир",
-        PowerPlantT1 | PowerPlantT2 | PowerPlantT3 => "Энергоузел",
-        RailLoco => "Локомотив",
-        RailWagon => "Рудный вагон",
-        RailDeck => "Платформа",
-        RailBorer => "Крот · бур",
-        RailLoader => "Погрузчик",
-        RailDepot => "Ж/Д Депо",
-        RailFieldFactory => "Полевой цех",
-    }
+    crate::unit_names::names(kind).full
 }
 
 fn combat_weapon_label(
@@ -237,6 +169,7 @@ fn combat_weapon_label(
             Some(BattleWeapon::Siege) => "Осадный".into(),
             Some(BattleWeapon::Nuclear) => "Ядерный".into(),
             Some(BattleWeapon::Lightning) => "Электроразряд".into(),
+            Some(BattleWeapon::Flame) => "Огнемёт".into(),
         },
         RangeUnitKind::LightningTank => {
             if electric_chain > 0 {
@@ -576,6 +509,7 @@ fn command_visible(action: Action, kind: RangeUnitKind, armed: bool, fighting: b
         Action::Fire | Action::AutoAttack => {
             armed && kind != RangeUnitKind::NuclearSilo && fighting
         }
+        Action::BattleWeapon(Some(BattleWeapon::Flame)) => kind == RangeUnitKind::Tank,
         Action::BattleWeapon(_) => matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Artillery),
         _ => false,
     }
@@ -646,6 +580,9 @@ fn command_hint(action: Action) -> &'static str {
         }
         Action::BattleWeapon(Some(BattleWeapon::Energy)) => {
             "Энергия · тепловое поражение плотной брони и щитов."
+        }
+        Action::BattleWeapon(Some(BattleWeapon::Flame)) => {
+            "Огнемёт · струя высокой температуры против брони и грибницы."
         }
         _ => "",
     }
@@ -1450,6 +1387,13 @@ pub fn update(
                     node.display = Display::None;
                 }
             }
+            Part::CommandDivider(a) => {
+                let shown = selected_id.filter(|_| card_shown).is_some_and(|id| {
+                    let unit = &scene.sim.units[id];
+                    command_visible(a, unit.kind, unit.status.weapon, fighting)
+                });
+                node.display = if shown { Display::Flex } else { Display::None };
+            }
             Part::Rally => {
                 if let Some(id) = selected_id.filter(|_| card_shown) {
                     let shown = base.is_some() || is_factory_kind(scene.sim.units[id].kind);
@@ -1856,6 +1800,19 @@ mod tests {
             command_hint(Action::BattleWeapon(None)),
             "По цели · автоматически подбирать боеприпас под тип цели."
         );
+        assert!(command_visible(
+            Action::BattleWeapon(Some(BattleWeapon::Flame)),
+            RangeUnitKind::Tank,
+            true,
+            true
+        ));
+        assert!(!command_visible(
+            Action::BattleWeapon(Some(BattleWeapon::Flame)),
+            RangeUnitKind::Artillery,
+            true,
+            true
+        ));
+        assert!(!command_hint(Action::BattleWeapon(Some(BattleWeapon::Flame))).is_empty());
     }
 
     #[test]

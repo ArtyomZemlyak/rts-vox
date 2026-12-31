@@ -150,12 +150,12 @@ impl BlastRange {
 
     /// Hold the player's defensive line instead of charging across the map
     /// toward reserves that have not yet received their attack orders.
-    pub(super) fn expedition_contact(&self, target: usize, distance_squared: fx::Fx) -> bool {
+    pub(super) fn expedition_contact(&self, target: usize, distance_squared: u128) -> bool {
         let Some(map) = self.layout.as_ref() else {
             return false;
         };
         let range = fx::Fx::from_int(map.auto_attack_range);
-        !self.idle_enemy(target) && distance_squared <= range.mul(range)
+        !self.idle_enemy(target) && distance_squared <= range.sq_u128()
     }
 
     pub fn expedition_situation(&self) -> Option<Situation> {

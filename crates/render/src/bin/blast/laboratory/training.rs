@@ -5053,6 +5053,9 @@ impl Training {
     ) {
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        if ctrl && keys.just_pressed(KeyCode::KeyQ) {
+            return;
+        }
         for event in events {
             self.number_input(event, shift, ctrl);
         }
@@ -7789,6 +7792,17 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         }
         assert!(training.number_input(&key(KeyCode::Tab), true, false));
         assert!(training.number_edit.as_ref().unwrap().field == NumberField::Budget(1));
+
+        // Ctrl+Q must not be swallowed or appended into the edited number, leaving the chord for frontend::input.
+        let before_text = training.number_edit.as_ref().unwrap().text.clone();
+        let quit_ev = [key(KeyCode::KeyQ)];
+        let mut quit_keys = ButtonInput::default();
+        quit_keys.press(KeyCode::ControlLeft);
+        quit_keys.press(KeyCode::KeyQ);
+        training.capture_number_keys(&mut quit_keys, quit_ev.iter());
+        assert!(quit_keys.pressed(KeyCode::ControlLeft));
+        assert!(quit_keys.just_pressed(KeyCode::KeyQ));
+        assert_eq!(training.number_edit.as_ref().unwrap().text, before_text);
     }
 
     #[test]

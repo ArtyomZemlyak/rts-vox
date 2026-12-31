@@ -3080,7 +3080,7 @@ pub(super) fn finish_occupancy(
         append_dirty_word(&mut spans, i / 8);
     });
     gas.params.terrain_origin.w = ceiling as f32;
-    gas.publish_terrain(spans);
+    gas.publish_occupancy(spans);
     v.scratch = std::mem::replace(&mut v.occupied, next);
 }
 

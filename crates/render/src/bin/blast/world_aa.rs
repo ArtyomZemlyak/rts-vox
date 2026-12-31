@@ -1307,7 +1307,7 @@ pub(super) fn configure_wave_b3(app: &mut App) {
         .add_systems(PostUpdate, ensure_depth_texture_binding);
 }
 
-/// Opt-in Reactive-Masked RTS Temporal Anti-Aliasing (`--world-aa temporal`).
+/// Reactive-Masked RTS Temporal Anti-Aliasing (enabled by default; opt out via `--world-aa spatial` or `--no-taa`).
 pub(super) fn configure(app: &mut App) {
     configure_wave_b3(app);
     if app.world().contains_resource::<ReactiveTaaConfigured>() {

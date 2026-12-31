@@ -29,7 +29,7 @@ pub(super) struct UiSnapshot {
     pub matter_rate_hundredths: Option<i64>,
     pub(super) matter_rate_state: Option<(u64, u32, u64, f64)>,
     pub energy_local: Vec<Option<(u64, u64)>>,
-    pub(super) energy_key: Option<(u64, u32, usize)>,
+    pub(super) energy_key: Option<(u64, u32, usize, u64)>,
     pub unfinished: Vec<bool>,
 }
 
@@ -93,11 +93,23 @@ pub(super) fn publish(
     values: Query<(), With<knobs::SlotValue>>,
     mut output: ResMut<UiSnapshot>,
 ) {
-    match &mut output.view {
-        Some(view) => view.update(&scene.sim, scene.generation),
-        None => output.view = Some(View::new(&scene.sim, scene.generation)),
+    let sim_key = (
+        scene.generation,
+        scene.sim.tick,
+        scene.sim.units.len(),
+        scene.sim.battle.ui_command_epoch,
+    );
+    // Rendering can run 10x per 20 Hz simulation tick. Reuse full-roster
+    // exports between ticks when unpaused and no player command ran, while
+    // refreshing immediately on every tick, command, or paused setup edit.
+    let roster_dirty = scene.paused || output.view.is_none() || output.energy_key != Some(sim_key);
+    if roster_dirty {
+        match &mut output.view {
+            Some(view) => view.update(&scene.sim, scene.generation),
+            None => output.view = Some(View::new(&scene.sim, scene.generation)),
+        }
+        output.survey.publish(&scene);
     }
-    output.survey.publish(&scene);
     // A queued replay binds after its layout commits. An unrelated load/reset
     // has no such launch and must not keep another world's goals or markers.
     if !panel.battle_launch
@@ -109,8 +121,10 @@ pub(super) fn publish(
         panel.mission = None;
         panel.briefing.clear();
     }
-    if let (Some(mission), Some(view)) = (&mut panel.mission, &output.view) {
-        mission.update(view);
+    if roster_dirty {
+        if let (Some(mission), Some(view)) = (&mut panel.mission, &output.view) {
+            mission.update(view);
+        }
     }
     // Hidden diagnostics must not scan the entire debris history every frame.
     if panel.drawer == 5 && !readouts.is_empty() {
@@ -136,12 +150,15 @@ pub(super) fn publish(
         output.parameters = None;
     }
     output.paused = scene.paused;
-    output.expedition = expedition::Report::read(&scene.sim);
     output.fps = scene.fps;
     output.power = scene.power;
     output.weapon = panel::weapon_of(&scene);
     output.step_us = scene.step_us;
     output.notice.clone_from(&scene.notice);
+    if !roster_dirty {
+        return;
+    }
+    output.expedition = expedition::Report::read(&scene.sim);
     let store_pair = scene.sim.side_store(true);
     let mut cmd_held = 0u64;
     let mut cmd_cap = 0u64;
@@ -173,16 +190,12 @@ pub(super) fn publish(
         scene.paused,
         matter_total,
     );
-    let energy_key = (scene.generation, scene.sim.tick, scene.sim.units.len());
-    // Rendering can run ten times per simulation tick. The graph depends on
-    // simulation state, so reuse it between ticks while still reflecting
-    // paused editor/command changes immediately.
-    if scene.paused || output.energy_key != Some(energy_key) {
-        output.energy_total = scene.sim.construction_energy(true);
-        output.energy_local = scene.sim.construction_power_networks();
-        output.unfinished = (0..scene.sim.units.len()).map(|id| scene.sim.unit_under_construction(id)).collect();
-        output.energy_key = Some(energy_key);
-    }
+    output.energy_total = scene.sim.construction_energy(true);
+    output.energy_local = scene.sim.construction_power_networks();
+    output.unfinished = (0..scene.sim.units.len())
+        .map(|id| scene.sim.unit_under_construction(id))
+        .collect();
+    output.energy_key = Some(sim_key);
     output.crawler_cargo.clear();
     output
         .crawler_cargo
@@ -245,10 +258,7 @@ pub(super) fn publish(
         let sources = (scrap + crawlers).min(u16::MAX as usize) as u16;
         (bells, targets, sources, feed)
     }));
-    output.electric_support.clear();
-    output
-        .electric_support
-        .extend((0..scene.sim.units.len()).map(|i| scene.sim.electric_support_count(i)));
+    output.electric_support = scene.sim.electric_support_counts();
 }
 
 #[cfg(test)]
@@ -340,5 +350,38 @@ mod tests {
         assert_eq!(sample(2, 22, Some(450_000)), Some(0));
         assert_eq!(visible_matter_rate(-0.004), 0);
         assert_eq!(visible_matter_rate(0.999), 100);
+    }
+
+    #[test]
+    fn ui_snapshot_reuses_roster_between_ticks_and_refreshes_on_command_or_pause() {
+        let mut app = panel::hud::tests::app();
+        app.init_resource::<UiSnapshot>()
+            .add_systems(Update, publish);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.paused = false;
+        }
+        app.update();
+        let key0 = app.world().resource::<UiSnapshot>().energy_key;
+        assert!(key0.is_some());
+        assert!(app.world().resource::<UiSnapshot>().view.is_some());
+
+        // Same tick & command epoch unpaused: scalar notice still updates, roster reused.
+        app.world_mut().resource_mut::<Scene>().notice = "Проверка".into();
+        app.world_mut().resource_mut::<UiSnapshot>().electric_support = vec![77];
+        app.update();
+        assert_eq!(app.world().resource::<UiSnapshot>().notice, "Проверка");
+        assert_eq!(app.world().resource::<UiSnapshot>().electric_support, vec![77]);
+
+        // Bumping ui_command_epoch forces immediate full-roster refresh.
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .battle
+            .ui_command_epoch += 1;
+        app.update();
+        let len = app.world().resource::<Scene>().sim.units.len();
+        assert_eq!(app.world().resource::<UiSnapshot>().electric_support.len(), len);
+        assert_ne!(app.world().resource::<UiSnapshot>().electric_support, vec![77]);
     }
 }

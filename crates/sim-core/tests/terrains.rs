@@ -184,7 +184,14 @@ fn passable(t: Terrain, kind: RangeUnitKind, eighth: i32) -> bool {
         | RangeUnitKind::KilFactoryT2
         | RangeUnitKind::KilFactoryT3
         | RangeUnitKind::KilFactoryT4
-        | RangeUnitKind::NuclearSilo => 0,
+        | RangeUnitKind::NuclearSilo
+        | RangeUnitKind::RailLoco
+        | RangeUnitKind::RailWagon
+        | RangeUnitKind::RailDeck
+        | RangeUnitKind::RailBorer
+        | RangeUnitKind::RailLoader
+        | RangeUnitKind::RailDepot
+        | RangeUnitKind::RailFieldFactory => 0,
     };
     match t {
         Terrain::Trench { depth, .. } => depth <= 4 || eighth == 2,

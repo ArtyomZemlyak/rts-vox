@@ -2615,7 +2615,7 @@ impl BlastRange {
                     if self.matter.economy.ledger.held(loader.buffer) > 0 {
                         if let (Some(m), Some(bank)) = (self.mining.as_mut(), bank_opt) {
                             let econ_data = m.data().clone();
-                            let _ = m.regions.refine_at_dock(
+                            let (_, delivered) = m.regions.refine_at_dock(
                                 &mut self.matter.economy.ledger,
                                 &econ_data,
                                 bank,
@@ -2624,6 +2624,9 @@ impl BlastRange {
                                 loader.unit_id as u16,
                                 loader_rate,
                             );
+                            if delivered > 0 {
+                                self.replication.credit(loader.allied, delivered);
+                            }
                         } else {
                             let avail = self
                                 .matter
@@ -2641,10 +2644,14 @@ impl BlastRange {
                                 };
                                 let loss = raw_taken.saturating_sub(refined);
                                 if refined > 0 {
-                                    self.matter
+                                    let moved = self
+                                        .matter
                                         .economy
                                         .ledger
                                         .transfer(loader.buffer, store_id, refined);
+                                    if moved > 0 {
+                                        self.replication.credit(loader.allied, moved);
+                                    }
                                 }
                                 if loss > 0 {
                                     self.matter.economy.ledger.sink(
@@ -2725,7 +2732,7 @@ impl BlastRange {
                                 if let (Some(m), Some(bank)) = (self.mining.as_mut(), bank_opt) {
                                     // Canonical stratum refining & energy-seam boost (`P1-14`).
                                     let econ_data = m.data().clone();
-                                    let _ = m.regions.refine_at_dock(
+                                    let (_, delivered) = m.regions.refine_at_dock(
                                         &mut self.matter.economy.ledger,
                                         &econ_data,
                                         bank,
@@ -2734,6 +2741,9 @@ impl BlastRange {
                                         loader.unit_id as u16,
                                         loader_rate,
                                     );
+                                    if delivered > 0 {
+                                        self.replication.credit(loader.allied, delivered);
+                                    }
                                 } else {
                                     let avail =
                                         self.matter.economy.ledger.held(wagon_cid).min(loader_rate);
@@ -2747,10 +2757,14 @@ impl BlastRange {
                                         };
                                         let loss = raw_taken.saturating_sub(refined);
                                         if refined > 0 {
-                                            self.matter
+                                            let moved = self
+                                                .matter
                                                 .economy
                                                 .ledger
                                                 .transfer(wagon_cid, store_id, refined);
+                                            if moved > 0 {
+                                                self.replication.credit(loader.allied, moved);
+                                            }
                                         }
                                         if loss > 0 {
                                             self.matter.economy.ledger.sink(

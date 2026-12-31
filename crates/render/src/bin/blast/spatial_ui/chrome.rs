@@ -492,7 +492,7 @@ fn segment_button(
         Node {
             flex_shrink: 0.,
             height: px(26),
-            padding: UiRect::axes(px(5), px(2)),
+            padding: UiRect::axes(px(3), px(2)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
             border: UiRect::bottom(px(2)),
@@ -924,10 +924,25 @@ pub(super) fn build(
                         ("Фугас", Action::BattleWeapon(Some(BattleWeapon::Blast))),
                         ("ББ", Action::BattleWeapon(Some(BattleWeapon::Kinetic))),
                         ("Энергия", Action::BattleWeapon(Some(BattleWeapon::Energy))),
+                        ("Огнемёт", Action::BattleWeapon(Some(BattleWeapon::Flame))),
                     ];
                     for (idx, (label, action)) in segments.into_iter().enumerate() {
                         if idx > 0 {
-                            divider(p);
+                            if action == Action::BattleWeapon(Some(BattleWeapon::Flame)) {
+                                p.spawn((
+                                    Part::CommandDivider(action),
+                                    Node {
+                                        width: px(1),
+                                        height: px(14),
+                                        flex_shrink: 0.,
+                                        ..default()
+                                    },
+                                    BackgroundColor(panel::theme::FRAME),
+                                    Pickable::IGNORE,
+                                ));
+                            } else {
+                                divider(p);
+                            }
                         }
                         segment_button(p, &font, label, action);
                     }

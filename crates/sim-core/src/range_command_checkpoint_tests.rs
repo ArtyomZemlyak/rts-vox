@@ -127,6 +127,10 @@ fn lifecycle_wire_is_strict_and_pending_values_participate_in_hash() {
             actor: 0,
             weapon: Some(Weapon::Siege),
         },
+        Command::SetBattleWeapon {
+            actor: 0,
+            weapon: Some(Weapon::Flame),
+        },
     ] {
         let mut r = CommandRuntime::new(arena(RangeUnitKind::Tank), 7, bounds().runtime).unwrap();
         r.submit(request(0, 0, command)).unwrap();

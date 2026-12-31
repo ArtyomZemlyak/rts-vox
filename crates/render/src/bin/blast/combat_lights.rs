@@ -121,6 +121,7 @@ fn in_flight_round_profile(weapon: BattleWeapon) -> Option<(Color, f32, f32, f32
         BattleWeapon::Nuclear => Some((NUCLEAR_AMBER, 3_600_000.0, 54.0, 2.4)),
         BattleWeapon::Annihilation => Some((VIOLET_MAGENTA, 3_200_000.0, 46.0, 2.0)),
         BattleWeapon::Energy => Some((ELECTRIC_CYAN, 2_400_000.0, 36.0, 1.4)),
+        BattleWeapon::Flame => Some((AMBER_ORANGE, 1_800_000.0, 28.0, 1.2)),
         _ => None,
     }
 }
@@ -293,14 +294,11 @@ fn collect_active(
         }
     }
 
-    // Active in-flight energetic (`Energy` / `Annihilation`) and `Nuclear` rounds,
+    // Active in-flight energetic (`Energy` / `Annihilation`), `Nuclear`, and `Flame` rounds,
     // interpolated with the exact `start.lerp(curr, fraction)` path used by `fire.rs::battle_energy`.
     if battle {
         let round_born = timeline::seconds(sim.tick, 0.0);
         for r in &sim.battle.rounds {
-            if !(r.weapon.energetic() || r.weapon == BattleWeapon::Nuclear) {
-                continue;
-            }
             let Some((color, intensity, range, radius)) = in_flight_round_profile(r.weapon) else {
                 continue;
             };
@@ -1828,5 +1826,40 @@ mod tests {
         let cl_f3 = &app.world().resource::<GasInput>().combat_lights;
         assert!(cl_f3.managed);
         assert!(cl_f3.lights.is_empty());
+    }
+
+    #[test]
+    fn in_flight_flame_round_emits_interpolated_bevy_point_light() {
+        let (mut scene, template) = battle_scene_with_round_template();
+        scene.sim.battle.rounds = vec![make_round(
+            template,
+            BattleWeapon::Flame,
+            [100, 20, 300],
+            [140, 20, 300],
+        )];
+        scene.acc = 0.5 / sim_core::TICKS_PER_SECOND as f32;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fire::Effects::default())
+            .insert_resource(GasInput::default())
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let lit: Vec<_> = snapshot_lights(&mut app)
+            .into_iter()
+            .filter(|r| r.3 > 0.0)
+            .collect();
+        assert_eq!(lit.len(), 1, "expected 1 active PointLight for in-flight Flame round");
+        assert_eq!(lit[0].2, AMBER_ORANGE);
+        assert!((lit[0].3 - 1_800_000.0).abs() < 1.0);
+        assert!((lit[0].4 - 28.0).abs() < 1e-4);
+        assert!(
+            lit[0].6.distance(Vec3::new(120.0, 20.0, 300.0)) < 1e-3,
+            "Flame PointLight must interpolate midpoint, got {:?}",
+            lit[0].6
+        );
     }
 }

@@ -19,6 +19,8 @@ pub(super) struct Icons {
     font: TextFont,
     entries: Vec<IconEntry>,
     construction: Vec<(Entity, [Entity; 10])>,
+    cluster_grid: ScreenRectGrid,
+    placed_grid: ScreenRectGrid,
 }
 
 pub fn setup(commands: &mut Commands, camera: Entity, font: &TextFont) {
@@ -27,6 +29,8 @@ pub fn setup(commands: &mut Commands, camera: Entity, font: &TextFont) {
         font: font.clone(),
         entries: Vec::new(),
         construction: Vec::new(),
+        cluster_grid: ScreenRectGrid::default(),
+        placed_grid: ScreenRectGrid::default(),
     });
 }
 
@@ -170,6 +174,90 @@ fn spawn_icon(commands: &mut Commands, camera: Entity, font: &TextFont) -> IconE
         accent,
         measured: None,
     }
+}
+
+/// Lightweight 2D screen-space spatial index eliminating `O(N^2)` linear
+/// scans during icon clustering and greedy label deconfliction.
+#[derive(Default)]
+struct ScreenRectGrid {
+    cells: std::collections::BTreeMap<(i32, i32), Vec<usize>>,
+}
+
+impl ScreenRectGrid {
+    const CELL_W: f32 = 128.0;
+    const CELL_H: f32 = 32.0;
+
+    /// Clear every cell bucket while retaining allocated `Vec` capacities so
+    /// steady-state frames do not churn heap allocations.
+    fn clear_reuse(&mut self) {
+        if self.cells.len() > 4096 {
+            self.cells.clear();
+        } else {
+            for bucket in self.cells.values_mut() {
+                bucket.clear();
+            }
+        }
+    }
+
+    fn span(rect: [f32; 4], pad: f32) -> (i32, i32, i32, i32) {
+        let x0 = ((rect[0] - pad) / Self::CELL_W).floor() as i32;
+        let x1 = ((rect[2] + pad) / Self::CELL_W).floor() as i32;
+        let y0 = ((rect[1] - pad) / Self::CELL_H).floor() as i32;
+        let y1 = ((rect[3] + pad) / Self::CELL_H).floor() as i32;
+        (x0, x1, y0, y1)
+    }
+
+    fn insert(&mut self, idx: usize, rect: [f32; 4], pad: f32) {
+        let (x0, x1, y0, y1) = Self::span(rect, pad);
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                let bucket = self.cells.entry((cx, cy)).or_default();
+                if !bucket.contains(&idx) {
+                    bucket.push(idx);
+                }
+            }
+        }
+    }
+
+    fn for_each_in(&self, rect: [f32; 4], pad: f32, mut f: impl FnMut(usize)) {
+        let (x0, x1, y0, y1) = Self::span(rect, pad);
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                if let Some(bucket) = self.cells.get(&(cx, cy)) {
+                    for &idx in bucket {
+                        f(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn single_badge_width(base_code: &str, id: usize, selected: bool) -> f32 {
+    let id_digits = (id + 1).ilog10().max(1) + 1;
+    estimate_badge_width(base_code)
+        + if selected {
+            (1 + id_digits) as f32 * 6.8
+        } else {
+            0.0
+        }
+}
+
+fn cluster_rect(cl: &Cluster) -> [f32; 4] {
+    let cl_w = if cl.count == 1 {
+        single_badge_width(cl.label, cl.id, cl.selected)
+    } else {
+        // Same kind and selection as the candidate. Count the space,
+        // multiplication sign and digits without allocating a label.
+        let chars = cl.label.chars().count() + 3 + cl.count.ilog10() as usize;
+        (chars as f32 * 6.8 + 10.).max(30.)
+    };
+    [
+        cl.pixel.x - cl_w * 0.5,
+        cl.pixel.y - 20.0,
+        cl.pixel.x + cl_w * 0.5,
+        cl.pixel.y - 20.0 + BADGE_HEIGHT,
+    ]
 }
 
 fn filled_segments(delivered: u64, required: u64) -> usize {
@@ -450,6 +538,7 @@ pub fn update(
         std::iter::repeat_with(|| None).take(icons.entries.len()).collect();
     if visible {
         let mut clusters: Vec<Cluster> = Vec::new();
+        icons.cluster_grid.clear_reuse();
         for id in 0..icons.entries.len() {
             let Some((kind, allied, pixel, alpha)) = scene
                 .sim
@@ -485,9 +574,7 @@ pub fn update(
             let selected = edit.selected_units.contains(&id)
                 || (edit.selected_units.is_empty() && edit.controlled == Some(id));
             let base_code = badge_label(&scene.sim, id, kind, selected);
-            let id_digits = (id + 1).ilog10().max(1) + 1;
-            let single_w = estimate_badge_width(base_code)
-                + if selected { (1 + id_digits) as f32 * 6.8 } else { 0.0 };
+            let single_w = single_badge_width(base_code, id, selected);
             let cand_rect = [
                 pixel.x - single_w * 0.5,
                 pixel.y - 20.0,
@@ -500,30 +587,34 @@ pub fn update(
             {
                 continue;
             }
-            if let Some(lead) = clusters.iter_mut().find(|cl| {
-                if cl.kind != kind || cl.allied != allied || cl.selected != selected || cl.label != base_code {
-                    return false;
+            let mut best_lead: Option<usize> = None;
+            icons.cluster_grid.for_each_in(cand_rect, DECONFLICT_GAP, |cl_idx| {
+                if best_lead.is_some_and(|best| cl_idx >= best) {
+                    return;
                 }
-                let cl_w = if cl.count == 1 {
-                    single_w
-                } else {
-                    // Same kind and selection as the candidate. Count the space,
-                    // multiplication sign and digits without allocating a label.
-                    let chars = base_code.chars().count() + 3 + cl.count.ilog10() as usize;
-                    (chars as f32 * 6.8 + 10.).max(30.)
-                };
-                let cl_rect = [
-                    cl.pixel.x - cl_w * 0.5,
-                    cl.pixel.y - 20.0,
-                    cl.pixel.x + cl_w * 0.5,
-                    cl.pixel.y - 20.0 + BADGE_HEIGHT,
-                ];
-                rects_overlap_with_gap(cl_rect, cand_rect, DECONFLICT_GAP)
-            }) {
+                let cl = &clusters[cl_idx];
+                if cl.kind != kind
+                    || cl.allied != allied
+                    || cl.selected != selected
+                    || cl.label != base_code
+                {
+                    return;
+                }
+                let cl_rect = cluster_rect(cl);
+                if rects_overlap_with_gap(cl_rect, cand_rect, DECONFLICT_GAP) {
+                    best_lead = Some(cl_idx);
+                }
+            });
+            if let Some(lead_idx) = best_lead {
+                let lead = &mut clusters[lead_idx];
                 lead.count += 1;
                 lead.selected |= selected;
+                // Re-index if cluster width grew across a cell boundary (`×2`, `×10`, ...).
+                let grown_rect = cluster_rect(lead);
+                icons.cluster_grid.insert(lead_idx, grown_rect, DECONFLICT_GAP);
                 continue;
             }
+            let cl_idx = clusters.len();
             clusters.push(Cluster {
                 id,
                 label: base_code,
@@ -534,6 +625,7 @@ pub fn update(
                 alpha,
                 count: 1,
             });
+            icons.cluster_grid.insert(cl_idx, cand_rect, DECONFLICT_GAP);
         }
 
         clusters.sort_by_key(|cl| {
@@ -547,6 +639,7 @@ pub fn update(
         let has_selection = edit.controlled.is_some() || !edit.selected_units.is_empty();
         let cursor = windows.single().ok().and_then(Window::cursor_position).map(|p| p / ui_scale);
         let mut placed: Vec<[f32; 4]> = Vec::with_capacity(clusters.len());
+        icons.placed_grid.clear_reuse();
         let dense = clusters.len() > 8;
         let mut named = [[false; RangeUnitKind::ALL.len()]; 2];
         for cl in clusters {
@@ -580,9 +673,12 @@ pub fn update(
             {
                 continue;
             }
-            let overlaps = placed
-                .iter()
-                .any(|&other| rects_overlap_with_gap(rect, other, DECONFLICT_GAP));
+            let mut overlaps = false;
+            icons.placed_grid.for_each_in(rect, DECONFLICT_GAP, |p_idx| {
+                if !overlaps && rects_overlap_with_gap(rect, placed[p_idx], DECONFLICT_GAP) {
+                    overlaps = true;
+                }
+            });
             let hovered = cursor.is_some_and(|p|
                 p.x >= rect[0] - 3. && p.x <= rect[2] + 3.
                     && p.y >= rect[1] - 3. && p.y <= cl.pixel.y + 5.);
@@ -590,7 +686,9 @@ pub fn update(
             let mode = if overlaps || quiet {
                 BadgeMode::Pip
             } else {
+                let p_idx = placed.len();
                 placed.push(rect);
+                icons.placed_grid.insert(p_idx, rect, DECONFLICT_GAP);
                 if !abbreviated { named[key.0][key.1] = true; }
                 BadgeMode::Full { shown, width }
             };
@@ -1123,5 +1221,59 @@ mod tests {
             assert_eq!(badge_label(&sim, id, kind, false), badge_name(kind, false));
             assert_eq!(badge_label(&sim, id, kind, true), badge_name(kind, true));
         }
+    }
+
+    #[test]
+    fn screen_rect_grid_matches_naive_overlap_on_dense_500_badge_field() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((seed >> 33) as f32) / ((1u64 << 31) as f32)
+        };
+        let mut placed: Vec<[f32; 4]> = Vec::new();
+        let mut grid = ScreenRectGrid::default();
+        for _ in 0..500 {
+            let x = next() * 1920.0;
+            let y = next() * 1080.0;
+            let w = 36.0 + next() * 72.0;
+            let rect = [x - w * 0.5, y - 20.0, x + w * 0.5, y - 20.0 + BADGE_HEIGHT];
+            let naive = placed
+                .iter()
+                .any(|&other| rects_overlap_with_gap(rect, other, DECONFLICT_GAP));
+            let mut indexed = false;
+            grid.for_each_in(rect, DECONFLICT_GAP, |i| {
+                if !indexed && rects_overlap_with_gap(rect, placed[i], DECONFLICT_GAP) {
+                    indexed = true;
+                }
+            });
+            assert_eq!(indexed, naive);
+            if !indexed {
+                let idx = placed.len();
+                placed.push(rect);
+                grid.insert(idx, rect, DECONFLICT_GAP);
+            }
+        }
+        assert!(placed.len() > 100);
+
+        // Ensure >512 cells (typical 1080p/1440p/4K viewports span 600..2200 cells) retain
+        // allocated Vec capacities across frames instead of dropping the map every frame,
+        // while pathological >4096-cell grids still clear cleanly.
+        for cy in 0..36 {
+            for cx in 0..24 {
+                grid.insert(0, [cx as f32 * 128.0 + 4.0, cy as f32 * 32.0 + 4.0, cx as f32 * 128.0 + 20.0, cy as f32 * 32.0 + 20.0], 0.0);
+            }
+        }
+        let retained_cells = grid.cells.len();
+        assert!(retained_cells > 800 && retained_cells <= 4096);
+        grid.clear_reuse();
+        assert_eq!(grid.cells.len(), retained_cells);
+        assert!(grid.cells.values().all(|v| v.is_empty() && v.capacity() >= 1));
+
+        for k in 0..4200 {
+            grid.cells.entry((k, 999)).or_default().push(0);
+        }
+        assert!(grid.cells.len() > 4096);
+        grid.clear_reuse();
+        assert!(grid.cells.is_empty());
     }
 }

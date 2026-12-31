@@ -223,12 +223,56 @@ pub(super) fn hg_phase_norm(cos_theta: f32, g: f32) -> f32 {
     (1.0 - g2) / (denom * denom.sqrt())
 }
 
-#[derive(Resource, Clone, Copy, Default, ExtractResource)]
+#[derive(Resource, Clone, Copy, ExtractResource)]
 pub(super) struct VolumetricMistContext {
     pub mood: Mood,
     pub generation: u64,
     pub ground_y: f32,
     pub world_size: [u32; 3],
+    pub density_enabled: bool,
+}
+
+impl Default for VolumetricMistContext {
+    fn default() -> Self {
+        Self {
+            mood: Mood::default(),
+            generation: 0,
+            ground_y: 0.0,
+            world_size: [0; 3],
+            density_enabled: mist_density_enabled(),
+        }
+    }
+}
+
+fn mist_density_enabled() -> bool {
+    // Allow optical/capture runs (RTS_MIST=0 / RTS_MIST_DENSITY=0) to disable
+    // volumetric mist density while keeping the shared local-exposure pass active.
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("RTS_MIST").as_deref() != Ok("0")
+            && std::env::var("RTS_MIST_DENSITY").as_deref() != Ok("0")
+    })
+}
+
+pub(super) fn resolve_pass_activity(
+    mood: Mood,
+    params: &GasParams,
+    is_ortho: bool,
+    ortho_span_dm: f32,
+    density_enabled: bool,
+) -> (MistProfile, f32, bool) {
+    let prof = mist_profile(mood, params, is_ortho, ortho_span_dm);
+    let mist_active = density_enabled && prof.enabled;
+    // Local exposure runs whenever the modern tier-2 optical path is active,
+    // even if mist density itself is disabled (`mist_cfg.z == 0.0`).
+    let exposure_active = mood != Mood::Legacy
+        && (params.look.y as u32) == 0
+        && params.world_quality.x >= 0.5
+        && params.world_quality.z > 1.5
+        && params.terrain_wrap.w >= -0.5;
+    let pass_active = mist_active || exposure_active;
+    let mist_cfg_z = if mist_active { 1.0 } else { 0.0 };
+    (prof, mist_cfg_z, pass_active)
 }
 
 fn sync_mist_context(
@@ -654,7 +698,13 @@ fn prepare_volumetric_mist(
         } else {
             0.0
         };
-        let prof = mist_profile(mist_ctx.mood, params, is_ortho, ortho_span);
+        let (prof, mist_cfg_z, pass_active) = resolve_pass_activity(
+            mist_ctx.mood,
+            params,
+            is_ortho,
+            ortho_span,
+            mist_ctx.density_enabled,
+        );
         let dims = camera
             .physical_target_size
             .or(camera.physical_viewport_size)
@@ -675,7 +725,7 @@ fn prepare_volumetric_mist(
         let (history_valid, prev_clip, frame_idx) = if let Some(mut v) = existing {
             v.resize_if_needed(&device, full_size);
             v.upsample_pipe = upsample_pipe;
-            v.enabled = prof.enabled;
+            v.enabled = pass_active;
             let prev_clip_mat = prev_view
                 .map(|p| p.clip_from_view)
                 .or(v.prev_clip_from_view);
@@ -729,7 +779,7 @@ fn prepare_volumetric_mist(
                 mist_cfg: Vec4::new(
                     prof.base_density,
                     prof.max_opacity,
-                    if prof.enabled { 1.0 } else { 0.0 },
+                    mist_cfg_z,
                     1.0,
                 ),
                 scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
@@ -745,7 +795,7 @@ fn prepare_volumetric_mist(
         };
 
         let mut created = ViewVolumetricMist::new(&device, full_size, upsample_pipe);
-        created.enabled = prof.enabled;
+        created.enabled = pass_active;
         created.prev_scene_sig = Some(scene_sig);
         created.prev_sampled_clip_from_world = sampled_clip_from_world;
         created.prev_clip_from_view = Some(view.clip_from_view);
@@ -774,7 +824,7 @@ fn prepare_volumetric_mist(
             mist_cfg: Vec4::new(
                 prof.base_density,
                 prof.max_opacity,
-                if prof.enabled { 1.0 } else { 0.0 },
+                mist_cfg_z,
                 1.0,
             ),
             scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
@@ -1204,6 +1254,37 @@ mod tests {
     }
 
     #[test]
+    fn exposure_only_pass_stays_active_with_zero_mist_density_when_density_disabled() {
+        let mut p = GasParams::default();
+        Mood::Golden.for_site(render::look::scene(), &mut p, true);
+        p.world_quality = Vec4::new(1.0, 0.0, 2.0, 0.0);
+
+        // Density enabled + tier-2 quality: both mist and exposure active.
+        let (_, cfg_z_full, pass_full) = resolve_pass_activity(Mood::Golden, &p, false, 0.0, true);
+        assert!(pass_full && cfg_z_full == 1.0);
+
+        // Density disabled + tier-2 quality: pass remains enabled for local exposure with mist_cfg.z == 0.0!
+        let (_, cfg_z_exp_only, pass_exp_only) =
+            resolve_pass_activity(Mood::Golden, &p, false, 0.0, false);
+        assert!(
+            pass_exp_only && cfg_z_exp_only == 0.0,
+            "exposure-only path must keep pass active with mist_cfg.z == 0.0"
+        );
+
+        // Density disabled + tier-1 quality (no tier-2 exposure): entire pass disables cleanly.
+        p.world_quality.z = 1.0;
+        let (_, cfg_z_tier1_off, pass_tier1_off) =
+            resolve_pass_activity(Mood::Golden, &p, false, 0.0, false);
+        assert!(!pass_tier1_off && cfg_z_tier1_off == 0.0);
+
+        // Legacy mood with density disabled and tier-2 quality: entire pass disables cleanly.
+        p.world_quality.z = 2.0;
+        let (_, cfg_z_legacy, pass_legacy) =
+            resolve_pass_activity(Mood::Legacy, &p, false, 0.0, false);
+        assert!(!pass_legacy && cfg_z_legacy == 0.0);
+    }
+
+    #[test]
     fn valley_height_attenuation_and_cloud_sync_scale_cleanly_across_moods_and_ortho_zoom() {
         let mut p = GasParams::default();
         Mood::Golden.for_site(render::look::scene(), &mut p, true);
@@ -1475,7 +1556,7 @@ mod tests {
             "all lanes have to participate in the exposure reduction"
         );
         assert!(src.contains("@workgroup_size(8, 8, 1)"));
-        assert_eq!(src.matches("return exposure_meter(").count(), 2);
+        assert_eq!(src.matches("return exposure_meter(").count(), 3);
     }
 
     #[test]

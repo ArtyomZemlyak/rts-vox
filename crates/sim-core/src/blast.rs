@@ -8185,9 +8185,7 @@ impl BlastRange {
                 let time = if self.config.delivery == modding::explosion::Delivery::Laser {
                     Fx::ZERO
                 } else {
-                    dx.mul(dx)
-                        .add(dz.mul(dz))
-                        .sqrt()
+                    Fx::hypot(dx, dz)
                         .div(Fx::from_int(self.config.shell_speed))
                         .max(Fx::from_ratio(1, 1000))
                 };
@@ -11237,6 +11235,7 @@ impl BlastRange {
                     7 if unit.kind == RangeUnitKind::ArtilleryTurretT3 => {
                         Some(battle::Weapon::Siege)
                     }
+                    10 if unit.kind == RangeUnitKind::Tank => Some(battle::Weapon::Flame),
                     _ => return None,
                 };
                 if !matches!(
@@ -11838,7 +11837,7 @@ impl BlastRange {
         let to = self.units[id].motion.pos;
         let dx = to[0].sub(from[0]);
         let dz = to[2].sub(from[2]);
-        let distance = dx.mul(dx).add(dz.mul(dz)).sqrt();
+        let distance = Fx::hypot(dx, dz);
         if distance <= Fx::from_int(reach) {
             if !self.manual_route && self.gun.motion.destination.is_some() {
                 self.gun.motion.stop();
@@ -13294,21 +13293,18 @@ impl BlastRange {
                                     task_detail(id, "route_end");
                                     None
                                 } else {
-                                    let mut others = Vec::with_capacity(positions.len() + 1);
-                                    others.extend(
-                                        positions
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(i, _)| {
-                                                *i != id && Some(*i) != launch_owners[id]
-                                            })
-                                            .map(|(_, p)| *p)
-                                            .chain(gun_obstacle),
-                                    );
-                                    let prepared = u.motion.prepare_local_hunt_tasks(
+                                    let others = positions
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(i, _)| {
+                                            *i != id && Some(*i) != launch_owners[id]
+                                        })
+                                        .map(|(_, p)| *p)
+                                        .chain(gun_obstacle);
+                                    let prepared = u.motion.prepare_local_hunt_tasks_iter(
                                         world,
                                         &u.body,
-                                        &others,
+                                        others,
                                         rubble,
                                         &changed,
                                         |stage| task_detail(id, stage),

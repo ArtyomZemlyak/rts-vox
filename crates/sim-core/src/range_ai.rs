@@ -72,6 +72,31 @@ pub trait Policy {
 mod support_tests {
     use super::*;
 
+    #[test]
+    fn field_roster_excludes_dead_and_disarmed_units() {
+        let mk = |id, allied, alive, armed, kind| UnitObservation {
+            id,
+            allied,
+            alive,
+            armed,
+            mobile: true,
+            can_reposition: true,
+            kind,
+            position: [500, 500],
+            ordered_target: None,
+            attack_ranges: [500; RangeUnitKind::COUNT],
+        };
+        let units = vec![
+            mk(0, true, true, true, RangeUnitKind::Tank),
+            mk(1, true, false, true, RangeUnitKind::NimbusT4), // dead wreck
+            mk(2, true, true, false, RangeUnitKind::Strider), // disarmed hull
+            mk(3, false, true, true, RangeUnitKind::Tank),
+            mk(4, false, true, true, RangeUnitKind::Crawler), // non-combatant
+        ];
+        assert_eq!(crate::battle_ai_ml::count_mobile_field_roster(&units, true), 1);
+        assert_eq!(crate::battle_ai_ml::count_mobile_field_roster(&units, false), 1);
+    }
+
     /// Audit 199: the T2 artillery turret at (4400, 4900) chose the enemy
     /// base 6 km away and stood idle beside a tank 112 m off, inside its
     /// 160 m reach but outside the L1 siege radius. An emplacement now
@@ -504,14 +529,7 @@ impl Rules<'_> {
         let field_strength =
             |units: &[&UnitObservation]| units.iter().filter(|u| u.mobile && u.armed).count();
         let field_roster = |side: bool| {
-            observation
-                .units
-                .iter()
-                .filter(|u| {
-                    u.allied == side
-                        && crate::battle_ai_ml::is_mobile_field_combatant(u.kind)
-                })
-                .count()
+            crate::battle_ai_ml::count_mobile_field_roster(&observation.units, side)
         };
         let allied_field = field_strength(&allies);
         let enemy_field = field_strength(&targets);

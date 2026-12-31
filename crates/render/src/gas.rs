@@ -376,6 +376,11 @@ pub struct GasInput {
     /// extraction uploads words and does not copy this CPU work cache.
     pub terrain_column_top: Vec<u16>,
     pub terrain_revision: u64,
+    /// Bumped only on static terrain edits / window shifts / rebuilds (not dynamic
+    /// unit occupancy), so temporal path-lighting does not hard-reset every tick a unit moves.
+    pub static_terrain_revision: u64,
+    /// Bumped when moving-unit voxel occupancy updates the shared GPU terrain buffer.
+    pub occupancy_revision: u64,
     pub distant_uploads: distant::Uploads,
     pub distant_edits: std::collections::BTreeSet<[u32; 2]>,
     pub terrain_dirty: Vec<std::ops::Range<usize>>,
@@ -458,6 +463,8 @@ impl Default for GasInput {
             sky_mask: default(),
             terrain_column_top: Vec::new(),
             terrain_revision: 0,
+            static_terrain_revision: 0,
+            occupancy_revision: 0,
             distant_uploads: default(),
             distant_edits: default(),
             terrain_dirty: vec![],
@@ -568,6 +575,8 @@ impl ExtractResource for GasInput {
             patches: merged,
             patch_words,
             terrain_revision: source.terrain_revision,
+            static_terrain_revision: source.static_terrain_revision,
+            occupancy_revision: source.occupancy_revision,
             distant_uploads: source.distant_uploads.unacknowledged_since(distant_ack),
             distant_edits: default(),
             terrain_dirty: Vec::new(),
@@ -675,6 +684,18 @@ impl GasInput {
     }
 
     pub fn publish_terrain(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {
+        self.push_terrain_spans(spans);
+        self.static_terrain_revision += 1;
+    }
+
+    /// Publish dynamic unit-occupancy stamps to the GPU terrain volume without
+    /// invalidating static terrain revisions tracked by temporal path lighting.
+    pub fn publish_occupancy(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {
+        self.push_terrain_spans(spans);
+        self.occupancy_revision += 1;
+    }
+
+    fn push_terrain_spans(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {
         if !self.terrain_revisions.is_empty() && !self.revisions_synced() {
             self.terrain_revisions.clear();
         }
@@ -690,6 +711,7 @@ impl GasInput {
         self.mask_dirty_cursor = 0;
         self.compacted_dirty_cursor = 0;
         self.terrain_revision += 1;
+        self.static_terrain_revision += 1;
         self.terrain_revisions.clear();
         self.terrain_revisions.push((self.terrain_revision, 1));
     }

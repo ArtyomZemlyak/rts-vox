@@ -259,6 +259,81 @@ fn production_between_capture_and_publication_keeps_new_actor_occupancy() {
 }
 
 #[test]
+fn unit_hull_only_edits_publish_occupancy_without_bumping_static_terrain_revision() {
+    let layout =
+        RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+    let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+    let focus = sim.units[0].at;
+    let window = TerrainWindow::around(sim.size(), focus, TERRAIN_WINDOW, WINDOW_STEP);
+    let mut gas = GasInput::default();
+    gas.terrain_words = Arc::new(vec![0; window.words()]);
+    write_window(&sim, &mut gas, window, None);
+    gas.terrain_dirty.clear();
+
+    let starts: Vec<_> = sim.units.iter().map(|u| u.removed.len()).collect();
+    // Remove solid unit-hull voxels without touching static world/surface edits.
+    {
+        let u = &mut sim.units[0];
+        let mut removed_any = false;
+        'find: for y in 0..usize::from(u.body.vol.ny) {
+            for z in 0..usize::from(u.body.vol.nz) {
+                for x in 0..usize::from(u.body.vol.nx) {
+                    if u.body.vol.get(x, y, z) {
+                        assert!(u.body.remove(x, y, z));
+                        u.removed.push([x as u8, y as u8, z as u8]);
+                        removed_any = true;
+                        if u.removed.len() >= starts[0] + 16 {
+                            break 'find;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(removed_any);
+    }
+    assert!(sim.world.edits().is_empty() && sim.surface_changed.is_empty());
+
+    let prev_static = gas.static_terrain_revision;
+    let prev_occ = gas.occupancy_revision;
+    let prev_rev = gas.terrain_revision;
+    apply_terrain(&sim, &mut gas, &starts);
+    assert_eq!(
+        gas.static_terrain_revision, prev_static,
+        "unit-hull-only removal must not hard-reset path-lighting static_terrain_revision"
+    );
+    assert_eq!(
+        gas.occupancy_revision,
+        prev_occ + 1,
+        "unit-hull-only removal must bump occupancy_revision for (3, 3) path-lighting history cap"
+    );
+    assert_eq!(gas.terrain_revision, prev_rev + 1);
+
+    // Mixed static + unit batch must still publish as static terrain.
+    let starts_mixed: Vec<_> = sim.units.iter().map(|u| u.removed.len()).collect();
+    {
+        let u = &mut sim.units[0];
+        'find2: for y in 0..usize::from(u.body.vol.ny) {
+            for z in 0..usize::from(u.body.vol.nz) {
+                for x in 0..usize::from(u.body.vol.nx) {
+                    if u.body.vol.get(x, y, z) {
+                        u.body.remove(x, y, z);
+                        u.removed.push([x as u8, y as u8, z as u8]);
+                        break 'find2;
+                    }
+                }
+            }
+        }
+    }
+    sim.surface_changed.push(focus);
+    apply_terrain(&sim, &mut gas, &starts_mixed);
+    assert_eq!(
+        gas.static_terrain_revision,
+        prev_static + 1,
+        "mixed static + unit batch must bump static_terrain_revision"
+    );
+}
+
+#[test]
 #[ignore = "isolated terrain-publication CPU benchmark"]
 fn bench_crater_publication() {
     let (sim, input, starts) = crater();

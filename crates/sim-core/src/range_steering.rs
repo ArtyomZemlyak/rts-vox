@@ -886,7 +886,7 @@ fn near_preview_leg(p: [Fx; 2], a: [Fx; 2], b: [Fx; 2], radius: Fx) -> bool {
     };
     let dx = v[0].sub(d[0].mul(t));
     let dz = v[1].sub(d[1].mul(t));
-    dx.mul(dx).add(dz.mul(dz)) <= radius.mul(radius)
+    Fx::dist_sq_wide(dx, dz) <= radius.sq_u128()
 }
 
 /// The swept circle of our hull versus the neighbour's oriented rectangle.

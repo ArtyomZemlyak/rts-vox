@@ -536,6 +536,16 @@ pub(crate) fn is_long_range_kind(kind: RangeUnitKind) -> i8 {
     }
 }
 
+/// Count live, armed mobile field combatants on `side` for tie-breaking
+/// outnumbered / rear-guard decisions across both Rules and ML tactical AI.
+#[inline]
+pub(crate) fn count_mobile_field_roster(units: &[UnitObservation], side: bool) -> usize {
+    units
+        .iter()
+        .filter(|u| u.allied == side && u.alive && u.armed && is_mobile_field_combatant(u.kind))
+        .count()
+}
+
 #[inline]
 pub(crate) fn is_mobile_field_combatant(kind: RangeUnitKind) -> bool {
     match kind {
@@ -1258,13 +1268,7 @@ pub(crate) fn decide_tactical_ml_traced_with_meta(
 
     let field_strength =
         |units: &[&UnitObservation]| units.iter().filter(|u| u.mobile && u.armed).count();
-    let field_roster = |side: bool| {
-        observation
-            .units
-            .iter()
-            .filter(|u| u.allied == side && is_mobile_field_combatant(u.kind))
-            .count()
-    };
+    let field_roster = |side: bool| count_mobile_field_roster(&observation.units, side);
     let allied_field = field_strength(&allies);
     let enemy_field = field_strength(&targets);
     let army_outnumbered = allied_field < enemy_field

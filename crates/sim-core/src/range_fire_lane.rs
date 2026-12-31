@@ -56,7 +56,7 @@ pub(super) enum Lane {
 pub(super) struct Gun<'a> {
     weapon: Weapon,
     config: &'a ExplosionConfig,
-    reach_sq: Fx,
+    reach_sq: u128,
     flight: Fx,
 }
 
@@ -83,7 +83,7 @@ impl<'a> Gun<'a> {
         Some(Self {
             weapon,
             config,
-            reach_sq: reach.mul(reach),
+            reach_sq: reach.sq_u128(),
             flight: reach.add(reach),
         })
     }
@@ -96,7 +96,7 @@ impl<'a> Gun<'a> {
         id: usize,
         actor: &Actor,
         other: usize,
-        distance: Fx,
+        distance_sq: u128,
         cache: &mut [Option<CachedTargetAim>],
         alternative: bool,
     ) -> Lane {
@@ -110,7 +110,7 @@ impl<'a> Gun<'a> {
                 .unwrap_or(from)
         });
         let mut p = aim_point_cached(&r.units, cache, other, eye);
-        let time = distance.sqrt().div(Fx::from_int(self.config.shell_speed));
+        let time = Fx::sqrt_wide(distance_sq).div(Fx::from_int(self.config.shell_speed));
         let v = victim.motion.velocity();
         p[0] += v.x.mul(time).to_int_trunc();
         p[2] += v.z.mul(time).to_int_trunc();
@@ -127,7 +127,7 @@ impl<'a> Gun<'a> {
         self.trace(r, id, muzzle, p, alternative)
     }
 
-    pub(super) fn in_range(self, d: Fx) -> bool {
+    pub(super) fn in_range(self, d: u128) -> bool {
         d <= self.reach_sq
     }
 
@@ -330,6 +330,7 @@ pub(super) fn guard_mobile(
             Weapon::Kinetic
                 | Weapon::Energy
                 | Weapon::MachineGun
+                | Weapon::Flame
                 | Weapon::Annihilation
                 | Weapon::Blast
         )
@@ -399,9 +400,9 @@ pub(super) fn obstructed(r: &BlastRange, rounds: &[Round], gravity: i32) -> bool
 pub(super) fn alternate(
     previous: Option<usize>,
     blocked: usize,
-    mut candidates: Vec<(Fx, usize)>,
-    mut open: impl FnMut(usize, Fx) -> bool,
-) -> Option<(usize, Fx)> {
+    mut candidates: Vec<(u128, usize)>,
+    mut open: impl FnMut(usize, u128) -> bool,
+) -> Option<(usize, u128)> {
     candidates.sort_unstable_by_key(|&(d, i)| (Some(i) != previous, d, i));
     candidates
         .into_iter()
@@ -456,10 +457,10 @@ mod tests {
     fn stable_fallback_rechecks_a_closed_lane_without_retrying_the_primary() {
         let choices = || {
             vec![
-                (Fx::ONE, 3),
-                (Fx::ONE, 2),
-                (Fx::ZERO, 1),
-                (Fx::from_int(9), 4),
+                (Fx::ONE.sq_u128(), 3),
+                (Fx::ONE.sq_u128(), 2),
+                (Fx::ZERO.sq_u128(), 1),
+                (Fx::from_int(9).sq_u128(), 4),
             ]
         };
         assert_eq!(

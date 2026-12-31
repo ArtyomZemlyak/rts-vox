@@ -1442,6 +1442,7 @@ pub fn build_with_icons(
                         ("Бронебойный", Some(BattleWeapon::Kinetic)),
                         ("Энергия", Some(BattleWeapon::Energy)),
                         ("Аннигиляция", Some(BattleWeapon::Annihilation)),
+                        ("Огнемёт", Some(BattleWeapon::Flame)),
                     ] {
                         button(p, font, name, Action::BattleWeapon(w));
                     }
@@ -1759,6 +1760,7 @@ fn weapon_name(w: BattleWeapon) -> &'static str {
         BattleWeapon::Canister => "Картечь",
         BattleWeapon::Siege => "Осадный фугас T3",
         BattleWeapon::Nuclear => "Ядерная ракета · ручной запуск",
+        BattleWeapon::Flame => "Огнемёт",
     }
 }
 
@@ -2292,6 +2294,15 @@ pub fn refresh(
             Some(battle && display_pages > 1)
         } else if loadout.is_some() {
             Some(battle && loadout_count > 0)
+        } else if matches!(action, Some(Action::BattleWeapon(Some(BattleWeapon::Flame)))) {
+            Some(
+                battle
+                    && selected_ids.iter().any(|&id| {
+                        view.units
+                            .get(id)
+                            .is_some_and(|u| u.kind == RangeUnitKind::Tank && u.status.alive)
+                    }),
+            )
         } else if solo.is_some() {
             Some(!battle)
         } else if matches!(action, Some(Action::FreeRange)) {

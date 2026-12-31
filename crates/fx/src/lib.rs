@@ -137,6 +137,40 @@ impl Fx {
         Fx((((self.0 as u64) << 8).isqrt() << 12) as i64)
     }
 
+    /// Квадрат модуля в точном `u128` (Q64.64): никогда не переполняется,
+    /// даже на диагоналях карт 4+ км (`dx > MAX_SAFE_COORD`).
+    #[inline]
+    pub const fn sq_u128(self) -> u128 {
+        let a = self.0.unsigned_abs() as u128;
+        a.wrapping_mul(a)
+    }
+
+    /// Точный квадрат плоского расстояния `dx^2 + dz^2` в `u128` (Q64.64).
+    /// Безопасен для любых координат `Fx` без переполнения Q32.32.
+    #[inline]
+    pub const fn dist_sq_wide(dx: Fx, dz: Fx) -> u128 {
+        dx.sq_u128().wrapping_add(dz.sq_u128())
+    }
+
+    /// Точный квадратный корень из Q64.64 (`u128`), возвращающий Q32.32 `Fx`
+    /// с насыщением к `Fx::MAX`. Парный к `dist_sq_wide` / `sq_u128`.
+    #[inline]
+    pub fn sqrt_wide(sq: u128) -> Fx {
+        let root = sq.isqrt();
+        Fx(if root > i64::MAX as u128 {
+            i64::MAX
+        } else {
+            root as i64
+        })
+    }
+
+    /// Переполнение-безопасная длина вектора `(dx, dz)` в Q32.32:
+    /// `floor(sqrt(dx_raw^2 + dz_raw^2))` через `u128::isqrt`.
+    #[inline]
+    pub fn hypot(dx: Fx, dz: Fx) -> Fx {
+        Self::sqrt_wide(Self::dist_sq_wide(dx, dz))
+    }
+
     #[inline]
     pub const fn abs(self) -> Fx {
         Fx(self.0.wrapping_abs())
@@ -350,5 +384,24 @@ mod tests {
         let m = Fx::MAX_SAFE_COORD as i64;
         assert!(m * m < (1i64 << 31));
         assert!((m + 1) * (m + 1) >= (1i64 << 31));
+    }
+
+    #[test]
+    fn wide_distance_handles_4km_diagonals_without_overflow() {
+        // 4 km = 40_000 world units (0.1 m/voxel): dx^2 + dz^2 = 3.2e9 > i32::MAX.
+        // Narrow Q32.32 dx.mul(dx).add(dz.mul(dz)) wraps negative, while wide u128 stays exact.
+        let d = Fx::from_int(40_000);
+        let narrow = d.mul(d).add(d.mul(d));
+        assert!(narrow < Fx::ZERO, "narrow Q32.32 overflows on 4 km diagonal");
+        let wide = Fx::dist_sq_wide(d, d);
+        assert!(wide > Fx::from_int(56_568).sq_u128());
+        assert!(wide < Fx::from_int(56_569).sq_u128());
+        let h = Fx::hypot(d, d.neg());
+        assert_eq!(h.to_int_trunc(), 56_568);
+        assert_eq!(Fx::hypot(Fx::from_int(3), Fx::from_int(4)), Fx::from_int(5));
+        assert_eq!(Fx::hypot(Fx::ZERO, Fx::ZERO), Fx::ZERO);
+        // Extremal saturation boundary never panics.
+        let huge = Fx::hypot(Fx::MIN, Fx::MIN);
+        assert_eq!(huge, Fx::MAX);
     }
 }
