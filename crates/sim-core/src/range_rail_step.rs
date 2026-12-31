@@ -1983,6 +1983,7 @@ impl BlastRange {
                 if any_alive {
                     rails.trains[tid] = Some(train);
                 } else {
+                    rails.release_train_everywhere(train.id);
                     need_unit_map_rebuild = true;
                 }
                 continue;
@@ -2040,17 +2041,10 @@ impl BlastRange {
                 }
             }
 
-            // Retire 100%-destroyed consists cleanly so they release edge reservations,
-            // crossings, junctions, and `max_trains` slots (`NEW-P0-1`).
+            // Retire 100%-destroyed consists cleanly so they release ALL edge reservations
+            // (current, trail, and signal lookahead), crossings, junctions, and slots (`NEW-P0-1`).
             if live_cars == 0 {
-                if let Some(Some(edge)) = rails.edges.get_mut(usize::from(train.edge)) {
-                    edge.release_train(train.id);
-                }
-                for &(pe, _, _) in &train.trail {
-                    if let Some(Some(edge)) = rails.edges.get_mut(usize::from(pe)) {
-                        edge.release_train(train.id);
-                    }
-                }
+                rails.release_train_everywhere(train.id);
                 need_unit_map_rebuild = true;
                 continue;
             }
@@ -2063,14 +2057,7 @@ impl BlastRange {
             if cur_state == SectionState::Broken {
                 if train.vel.abs() > Fx::from_int(rails.tuning.derail_threshold_cells_s) {
                     // High-speed derailment: release rail constraints, clear mounts, & impart dir-signed scatter!
-                    if let Some(Some(edge)) = rails.edges.get_mut(usize::from(train.edge)) {
-                        edge.release_train(train.id);
-                    }
-                    for &(pe, _, _) in &train.trail {
-                        if let Some(Some(edge)) = rails.edges.get_mut(usize::from(pe)) {
-                            edge.release_train(train.id);
-                        }
-                    }
+                    rails.release_train_everywhere(train.id);
                     let lut_sample = rails.sample_edge_center(train.edge, train.s);
                     let dir_sign = Fx::from_int(if train.dir >= 0 { 1 } else { -1 });
                     for (ci, car) in train.cars.iter_mut().enumerate() {
@@ -2149,62 +2136,15 @@ impl BlastRange {
                                 advance_stop = true;
                             }
                         }
+                        WaitMode::Pass if train.state == TrainState::Idle => {
+                            advance_stop = true;
+                        }
                         _ => {}
                     }
                 }
                 if advance_stop {
-                    let next_cursor = (train.stop_cursor + 1) % train.schedule.len();
-                    let next_stop = train.schedule[next_cursor];
-                    let new_route = if next_stop.edge == train.edge {
-                        let want_dir = if next_stop.s >= train.s { 1i8 } else { -1i8 };
-                        rails.plan_route(
-                            train.id,
-                            train.edge,
-                            want_dir,
-                            next_stop.edge,
-                            train.lanes,
-                            train.allied,
-                        )
-                    } else {
-                        rails
-                            .plan_route(
-                                train.id,
-                                train.edge,
-                                train.dir,
-                                next_stop.edge,
-                                train.lanes,
-                                train.allied,
-                            )
-                            .or_else(|| {
-                                rails.plan_route(
-                                    train.id,
-                                    train.edge,
-                                    -train.dir,
-                                    next_stop.edge,
-                                    train.lanes,
-                                    train.allied,
-                                )
-                            })
-                    };
-                    if let Some(new_route) = new_route {
-                        let need_reverse = new_route[0].dir != train.dir;
-                        let mut reversed_ok = true;
-                        if need_reverse {
-                            // Physically reverse consist in place via shared helper (`P1-02`).
-                            rails.trains[tid] = Some(train);
-                            reversed_ok = rails.reverse_consist_in_place(tid as u16);
-                            train = rails.trains[tid].take().unwrap();
-                        }
-                        if reversed_ok {
-                            train.dwell_ticks = 0;
-                            train.stop_cursor = next_cursor;
-                            train.dir = new_route[0].dir;
-                            train.route = new_route;
-                            train.route_cursor = 0;
-                            train.target_vel = Fx::from_int(rails.tuning.speed_cap(train.lanes));
-                            train.state = TrainState::Moving;
-                        }
-                    }
+                    let (updated, _) = advance_train_to_next_stop(&mut rails, tid, train);
+                    train = updated;
                 }
             }
 
@@ -2229,7 +2169,17 @@ impl BlastRange {
                         if dist <= Fx::from_int(6) && dist >= Fx::from_int(-6) {
                             if stop.wait_mode == WaitMode::Pass {
                                 if train.schedule.len() > 1 {
-                                    train.stop_cursor = (train.stop_cursor + 1) % train.schedule.len();
+                                    let (updated, advanced) =
+                                        advance_train_to_next_stop(&mut rails, tid, train);
+                                    train = updated;
+                                    if advanced {
+                                        want_vel = train.target_vel;
+                                        if cur_state == SectionState::Damaged {
+                                            want_vel = want_vel.min(Fx::from_int(
+                                                rails.tuning.speed_cap(train.lanes) / 2,
+                                            ));
+                                        }
+                                    }
                                 }
                             } else {
                                 want_vel = Fx::ZERO;
@@ -2362,7 +2312,9 @@ impl BlastRange {
                                 .and_then(|e| e.as_ref())
                                 .map_or(Fx::ZERO, |e| e.total_len);
                             train.trail.push((train.edge, train.dir, train.lane_offset));
-                            if train.trail.len() > 8 {
+                            // `step_signals` trims trail by physical `consist_len + 64`; keep the
+                            // hard cap aligned with the 64-entry snapshot limit (64 * 32 = 2048 cells).
+                            if train.trail.len() > 64 {
                                 train.trail.remove(0);
                             }
                             if train.route.get(train.route_cursor + 1).is_some() {
@@ -2729,19 +2681,24 @@ impl BlastRange {
                     // segment so distant rear wagons cannot teleport ore, while a wagon coupled
                     // directly behind a locomotive stopped at `loader.s` engages the gantry.
                     let rx = i128::from(loader_pos[0].to_int_trunc() - cu.motion.pos[0].to_int_trunc());
+                    let ry = i128::from(loader_pos[1].to_int_trunc() - cu.motion.pos[1].to_int_trunc());
                     let rz = i128::from(loader_pos[2].to_int_trunc() - cu.motion.pos[2].to_int_trunc());
                     let fx_raw = i128::from(cu.pose.x.x.raw());
+                    let fy_raw = i128::from(cu.pose.x.y.raw());
                     let fz_raw = i128::from(cu.pose.x.z.raw());
                     let half_len = i128::from(car.length_cells / 2);
-                    let proj = ((rx * fx_raw + rz * fz_raw) >> fx::FRAC_BITS)
+                    let proj = ((rx * fx_raw + ry * fy_raw + rz * fz_raw) >> fx::FRAC_BITS)
                         .clamp(-half_len, half_len);
                     let cx = i128::from(cu.motion.pos[0].to_int_trunc())
                         + ((proj * fx_raw) >> fx::FRAC_BITS);
+                    let cy = i128::from(cu.motion.pos[1].to_int_trunc())
+                        + ((proj * fy_raw) >> fx::FRAC_BITS);
                     let cz = i128::from(cu.motion.pos[2].to_int_trunc())
                         + ((proj * fz_raw) >> fx::FRAC_BITS);
                     let dx = i128::from(loader_pos[0].to_int_trunc()) - cx;
+                    let dy = i128::from(loader_pos[1].to_int_trunc()) - cy;
                     let dz = i128::from(loader_pos[2].to_int_trunc()) - cz;
-                    if dx * dx + dz * dz > i128::from(reach_sq) {
+                    if dx * dx + dy * dy + dz * dz > i128::from(reach_sq) {
                         continue;
                     }
                     match loader.mode {
@@ -3045,7 +3002,10 @@ impl BlastRange {
             let Some((lanes_w, len_slots, side_locos, length)) = ord.delivery_form(dep_lanes, slot_len)
                 else { continue };
             let mut net = self.rails.take().expect("network has a depot");
-            let delivered = if let Some(tid) = ord.target_train {
+            let delivered = if !net.edge_passable(edge) {
+                self.rails = Some(net);
+                false
+            } else if let Some(tid) = ord.target_train {
                 // A targeted order must never silently turn into a separate train.
                 let at_bay = net.target_at_bay(tid, allied, edge, s);
                 let cap = net.tuning.wagon_tank_iu;
@@ -3742,17 +3702,27 @@ impl BlastRange {
                 ..
             } => {
                 if pr.is_some_and(|p| {
-                    p.sections
-                        .iter()
-                        .any(|s| s.edge == target_edge && s.allied)
-                        && p.trains.iter().any(|t| {
-                            t.id == train
-                                && t.allied
-                                && !matches!(
-                                    t.state,
-                                    TrainState::Derailing | TrainState::DerailSettled
-                                )
-                        })
+                    let Some(t) = p.trains.iter().find(|t| {
+                        t.id == train
+                            && t.allied
+                            && !matches!(
+                                t.state,
+                                TrainState::Derailing | TrainState::DerailSettled
+                            )
+                    }) else {
+                        return false;
+                    };
+                    let mut has_target = false;
+                    for s in p.sections.iter().filter(|s| s.edge == target_edge) {
+                        has_target = true;
+                        if !s.allied
+                            || s.lanes < t.lanes
+                            || !matches!(s.state, SectionState::Operational | SectionState::Damaged)
+                        {
+                            return false;
+                        }
+                    }
+                    has_target
                 }) {
                     Outcome::Applied
                 } else {
@@ -3875,6 +3845,10 @@ impl BlastRange {
                         s.edge == edge
                             && s.allied
                             && matches!(s.state, SectionState::Damaged | SectionState::Broken)
+                    }) && !p.trains.iter().any(|t| {
+                        t.edge == edge
+                            && !matches!(t.state, TrainState::DerailSettled)
+                            && (!t.stopped || matches!(t.state, TrainState::Derailing))
                     })
                 }) {
                     Outcome::Applied
@@ -3885,7 +3859,10 @@ impl BlastRange {
             Command::DemolishRail { edge } => {
                 if pr.is_some_and(|p| {
                     p.sections.iter().any(|s| s.edge == edge && s.allied)
-                        && !p.trains.iter().any(|t| t.edge == edge)
+                        && !p.depots.iter().any(|d| d.edge == edge)
+                        && !p.trains.iter().any(|t| {
+                            t.edge == edge && !matches!(t.state, TrainState::DerailSettled)
+                        })
                 }) {
                     Outcome::Applied
                 } else {
@@ -3906,6 +3883,74 @@ impl BlastRange {
                 Some((owner, allied, s.at, s.radius, s.charge, s.down, s.hits))
             })
             .collect()
+    }
+}
+
+/// Plan and commit the transition from a train's current stop to the next
+/// scheduled stop, handling same-edge reversals and cross-edge replanning.
+fn advance_train_to_next_stop(
+    rails: &mut RailNetwork,
+    tid: usize,
+    mut train: Train,
+) -> (Train, bool) {
+    if train.schedule.len() <= 1 {
+        return (train, false);
+    }
+    let next_cursor = (train.stop_cursor + 1) % train.schedule.len();
+    let next_stop = train.schedule[next_cursor];
+    let new_route = if next_stop.edge == train.edge {
+        let want_dir = if next_stop.s >= train.s { 1i8 } else { -1i8 };
+        rails.plan_route(
+            train.id,
+            train.edge,
+            want_dir,
+            next_stop.edge,
+            train.lanes,
+            train.allied,
+        )
+    } else {
+        rails
+            .plan_route(
+                train.id,
+                train.edge,
+                train.dir,
+                next_stop.edge,
+                train.lanes,
+                train.allied,
+            )
+            .or_else(|| {
+                rails.plan_route(
+                    train.id,
+                    train.edge,
+                    -train.dir,
+                    next_stop.edge,
+                    train.lanes,
+                    train.allied,
+                )
+            })
+    };
+    let Some(new_route) = new_route else {
+        return (train, false);
+    };
+    let need_reverse = new_route[0].dir != train.dir;
+    let mut reversed_ok = true;
+    if need_reverse {
+        // Physically reverse consist in place via shared helper (`P1-02`).
+        rails.trains[tid] = Some(train);
+        reversed_ok = rails.reverse_consist_in_place(tid as u16);
+        train = rails.trains[tid].take().unwrap();
+    }
+    if reversed_ok {
+        train.dwell_ticks = 0;
+        train.stop_cursor = next_cursor;
+        train.dir = new_route[0].dir;
+        train.route = new_route;
+        train.route_cursor = 0;
+        train.target_vel = Fx::from_int(rails.tuning.speed_cap(train.lanes));
+        train.state = TrainState::Moving;
+        (train, true)
+    } else {
+        (train, false)
     }
 }
 

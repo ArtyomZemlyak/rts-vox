@@ -230,11 +230,7 @@ pub(super) fn pack(
         nx,
         nz,
         edge: heights,
-        uplands: if std::env::var("RTS_RIM_UPLANDS").as_deref() == Ok("1") {
-            uplands(cols, nx, nz, datum)
-        } else {
-            std::array::from_fn(|_| Vec::new())
-        },
+        uplands: uplands(cols, nx, nz, datum),
         datum,
         seed: (key ^ (key >> 32)) as u32,
         scale: (size.min_element() * 0.82).clamp(380., 3600.),

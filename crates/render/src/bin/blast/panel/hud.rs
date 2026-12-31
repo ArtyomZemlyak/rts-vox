@@ -3480,12 +3480,17 @@ pub(crate) mod tests {
             let before = sim.tank_held(0).unwrap();
             assert_eq!(sim.frontier().unwrap().1.player.ore, 0);
             sim.step();
+            let rate = u128::from(sim.economic_rules().commander_matter_per_second);
+            let hz = u128::from(modding::clock::HZ);
+            let t = u128::from(sim.tick);
+            let passive = (((t + 1) * rate / hz) - (t * rate / hz)) as u64;
             let moved = sim.tank_held(0).unwrap().checked_sub(before).unwrap();
-            assert!(moved > 0);
+            let cut = moved.checked_sub(passive).unwrap();
+            assert!(cut > 0);
             assert!(sim.matter.economy.ledger.balanced());
             let score = sim.frontier().unwrap().1;
             assert_eq!(score.player.fabricated, 0);
-            assert_eq!(score.player.ore, if material == MAT_ORE_FERRITE { moved } else { 0 });
+            assert_eq!(score.player.ore, if material == MAT_ORE_FERRITE { cut } else { 0 });
         }
     }
 

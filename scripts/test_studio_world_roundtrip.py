@@ -97,6 +97,51 @@ class Roundtrip(unittest.TestCase):
         cli.write(replacement, cli.encoded(cli.maps.wrap(project, [])))
         self.assertEqual(cli.identify(replacement, project), [])
 
+    def test_relief_context_reopens_without_joining_the_editable_source(self):
+        self.plan["commands"][1].update(x=180,z=392)
+        self.publish()
+        calls = []
+        def native(_checker, path, flag, output):
+            self.assertEqual(path.read_bytes(), self.raw)
+            calls.append(flag)
+            if flag == "--preview-relief":
+                raw = bytearray([80, 0, 7] * 1024)
+                raw[3 * 537:3 * 538] = bytes([160, 0, 6])
+                output.write_bytes(raw)
+                return
+            self.assertEqual(flag, "--describe-land")
+            field = dict(size=[32, 32], origin=[0, 0], cell=16,
+                         heights=[80]*1024, materials=[0]*1024)
+            data = dict(schema="range-land/1", size=[512, 512, 512], level=80,
+                        field=field, blockLimit=1024, waterLimit=1024, waterCells=0,
+                        blocks=[dict(min=[32,80,32], max=[36,94,36], material=5)],
+                        mounds=[dict(min=[336,80,192], max=[480,160,336])], reliefPitch=16)
+            cli.write(output, cli.encoded(data))
+
+        with patch.object(cli, "run", side_effect=native):
+            _, original = cli.source(self.base, None, self.recipe, view=True)
+            _, reopened = cli.source(self.scene, None, view=True)
+            _, build = cli.source(self.scene, None)
+        self.assertEqual(calls, ["--describe-land", "--preview-relief"] * 2 + ["--describe-land"])
+        self.assertEqual(original[0]["reliefView"], reopened[0]["reliefView"])
+        self.assertNotIn("reliefView", build[0])
+        self.assertEqual(original[0]["source"], build[0]["source"])
+        self.assertEqual(reopened[0]["commands"], self.plan["commands"])
+        self.assertEqual(cli.maps.wrap(reopened[0], reopened[0]["commands"]), self.plan)
+        before = cli.maps.compile_plan(self.plan, *build)
+        after = cli.maps.compile_plan(self.plan, *reopened)
+        self.assertEqual(before[:2], after[:2])
+        self.assertEqual(before[2].tolist(), after[2].tolist())
+
+    def test_context_missing_on_legacy_checker_and_unnecessary_on_blank_maps(self):
+        data = dict(field=dict(size=[32,32], cell=16, origin=[0,0]), size=[512,512,512])
+        self.assertIsNone(cli.relief_context(data, None, None, None))
+        data["field"]["size"] = [16,16]
+        self.assertEqual(cli.relief_context(data, None, None, None), {"missing":"checker"})
+        data["reliefPitch"] = 16
+        data["size"][0] = 519
+        self.assertEqual(cli.relief_context(data, None, None, None), {"missing":"grid"})
+
     def test_alpine_exterior_reopens_independently_of_brush_history(self):
         surface = self.folder / "surface"
         surface.mkdir()

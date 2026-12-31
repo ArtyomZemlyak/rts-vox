@@ -1621,7 +1621,7 @@ void main(){
     }
     return -1;
   }
-  root.StudioWorldView={create};
+  root.StudioWorldView={create,sample};
   if(typeof module==="object"&&module.exports)
     module.exports={camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,treeKey,meshData,decodePixel,
       editAt,forestBatch,treeRuns,cluster,roadField,sun,shoreField,colors,extinction,

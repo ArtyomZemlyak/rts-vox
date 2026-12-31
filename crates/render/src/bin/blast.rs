@@ -5539,7 +5539,7 @@ fn capture(
     effects: Res<fire::Effects>,
     mut witness: Local<fire::timeline::Showcase>,
     mut scene: ResMut<Scene>,
-    gas: Res<GasInput>,
+    (gas, far): (Res<GasInput>, Res<overview::Distant>),
     streaming: Res<streaming::Streaming>,
     laboratory: Option<Res<laboratory::Laboratory>>,
     mut exit: MessageWriter<AppExit>,
@@ -5556,7 +5556,7 @@ fn capture(
     // Paused captures must wait for that publication instead of saving sky.
     if scene.out.is_some() && scene.paused
         && (scene.sim.size()[0] > TERRAIN_WINDOW[0] || scene.sim.size()[2] > TERRAIN_WINDOW[2])
-        && gas.params.distant.w < 0.5 {
+        && (gas.params.distant.w < 0.5 || !far.capture_ready(scene.sim.size(), scene.generation)) {
         return;
     }
     if !gas.ready.load(Ordering::Relaxed) || streaming.loading() {

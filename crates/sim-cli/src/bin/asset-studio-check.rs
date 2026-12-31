@@ -243,6 +243,37 @@ fn read_land(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
+// Editor context only. Keep authored heights in the same coordinate frame
+// as --describe-land, before any subsoil lift made on entering the game.
+// Props, foundations and trunks have their own meshes in the editor.
+#[cfg(feature = "foundry")]
+fn relief_view(mut world: RangeLayout) -> Vec<[u16; 4]> {
+    world.blocks.clear();
+    world.units.clear();
+    world.unit_yaws.clear();
+    world.forest_regions = Some(Vec::new());
+    sim_core::blast::RangeTerrain::survey_layout(world)
+}
+
+#[cfg(feature = "foundry")]
+fn write_relief(input: &Path, out: &Path) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+    let world = RangeLayout::from_ron(&read_land(input)?)?;
+    let pitch = modding::ground_survey::PITCH;
+    let [w, _, d] = world.size;
+    if w % pitch != 0 || d % pitch != 0 || w > 16384 || d > 16384 {
+        return Err("expected a survey-aligned Studio map".into());
+    }
+    let samples = relief_view(world);
+    let file = std::fs::File::create_new(out).map_err(|e| e.to_string())?;
+    let mut file = BufWriter::new(file);
+    for [h, material, _, _] in samples {
+        let [lo, hi] = h.to_le_bytes();
+        file.write_all(&[lo, hi, material.min(255) as u8]).map_err(|e| e.to_string())?;
+    }
+    file.flush().map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "foundry")]
 fn exchange(input: &Path, edit: Option<&Path>, out: &Path, spawn: Option<[i32; 2]>) -> Result<(), String> {
     use modding::map_studio::exchange;
@@ -284,6 +315,9 @@ fn main() -> ExitCode {
         [input, flag, out] if flag == "--describe-land" && save.is_none() =>
             exchange(Path::new(input), None, Path::new(out), None),
         #[cfg(feature = "foundry")]
+        [input, flag, out] if flag == "--preview-relief" && save.is_none() =>
+            write_relief(Path::new(input), Path::new(out)),
+        #[cfg(feature = "foundry")]
         [input, flag, edits, out] if flag == "--apply-land" && save.is_none() =>
             exchange(Path::new(input), Some(Path::new(edits)), Path::new(out), None),
         #[cfg(feature = "foundry")]
@@ -323,7 +357,7 @@ fn main() -> ExitCode {
             _ => Err("expected integer coordinates after --clear".into()),
         },
         _ => Err(
-            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --check-spawn X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --zone-count | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
+            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --check-spawn X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --zone-count | SCENE.ron --describe-land OUT.json | SCENE.ron --preview-relief OUT.bin | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
                 .into(),
         ),
     };
@@ -339,6 +373,31 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn studio_relief_samples_the_native_massif_beyond_the_editable_grid() {
+        use modding::range::{RangeMound, Rockbed};
+        let mut layout = modding::map_studio::exchange::blank(512, 80).unwrap();
+        let field = layout.heightfield.as_mut().unwrap();
+        field.size = [16, 16];
+        field.heights.truncate(256);
+        field.materials.truncate(256);
+        assert!(field.height(408, 264).is_none());
+        layout.mounds.push(RangeMound { min: [336, 80, 192], max: [480, 160, 336] });
+        layout.rock_mounds = vec![0];
+        layout.rockbed = Some(Rockbed { massifs: true, ..Rockbed::new(4101) });
+        layout.validate().unwrap();
+        let preview = relief_view(layout.clone());
+        assert_eq!(preview.len(), 32 * 32);
+        assert_eq!(preview[16 * 32 + 25][..2], [160, 6]);
+        for (x, z) in [(360, 232), (408, 264), (424, 296)] {
+            let h = layout.mound_height(0, x, z).unwrap();
+            let index = (z / 16 * 32 + x / 16) as usize;
+            assert_eq!(i32::from(preview[index][0]), h);
+        }
+        assert_eq!(preview[0][0], 80);
+    }
 
     #[cfg(feature = "foundry")]
     #[test]

@@ -109,7 +109,33 @@ def upland_tool():
     return studio_upland
 
 
-def source(scene, checker, owners=None, *, base=None, upland=None):
+def relief_context(data, checker, base, path):
+    """One native read per editor document. Never serialize into a plan or map."""
+    field = data["field"]
+    w, _, d = data["size"]
+    ox, oz = field["origin"]
+    nx, nz = field["size"]
+    cell = field["cell"]
+    partial = ox or oz or nx*cell < w or nz*cell < d
+    if not partial and not any(data.get(k) for k in ("mounds", "peaks", "ridges", "canyons", "ramps")):
+        return None
+    pitch = data.get("reliefPitch")
+    if pitch is None:
+        return {"missing": "checker"}
+    if type(pitch) is not int or pitch != world_build.ws.PITCH:
+        raise ValueError("Incompatible terrain preview pitch")
+    step = min(cell, pitch)
+    if (max(w, d) > 16384 or w % pitch or d % pitch or w % step or d % step or
+            (w // step)*(d // step) > 2_000_000):
+        return {"missing": "grid"}
+    # The native helper returns unlifted soil, without building/ore boxes.
+    run(checker, base, "--preview-relief", path)
+    if path.stat().st_size != 3*(w//pitch)*(d//pitch):
+        raise ValueError("Invalid terrain preview sample count")
+    return {"pitch": pitch, "data": base64.b64encode(path.read_bytes()).decode("ascii")}
+
+
+def source(scene, checker, owners=None, *, base=None, upland=None, view=False):
     """A package reopens its original grid plus the entire editable plan."""
     history = profile = None
     folder = scene.parent
@@ -153,6 +179,7 @@ def source(scene, checker, owners=None, *, base=None, upland=None):
         out = tmp / "land.json"
         run(checker, base, "--describe-land", out)
         data = json.loads(out.read_bytes())
+        context = relief_context(data, checker, base, tmp / "relief.bin") if view else None
     if owners is None and scene.name.casefold() == "scene.ron":
         # Discover owners against the *resolved base*, including --base
         # recovery. Keep the same precedence as a directly opened kit.
@@ -197,6 +224,8 @@ def source(scene, checker, owners=None, *, base=None, upland=None):
             project["spawn"] = read_spawn(folder)
     if profile is not None or upland is not None:
         layers = upland_tool().layers_for(layers, profile, upland)
+    if context is not None:
+        layers[0]["reliefView"] = context
     return raw, layers
 
 
@@ -326,7 +355,7 @@ def document(project):
     def read(name):
         return (UI / name).read_text(encoding="utf8")
     js = "\n".join(read(name+".js") for name in (
-        "../studio_editor/layout", "../studio_editor/recipes", "land", "sites", "transfer", "view", "ui", "bridge"))
+        "../studio_editor/layout", "../studio_editor/recipes", "land", "sites", "transfer", "view", "relief_view", "ui", "bridge"))
     if "</script" in js.lower():
         raise ValueError("Unexpected script terminator in editor source")
     text = encoded(project).replace("<", r"\u003c")
@@ -783,7 +812,7 @@ def main(argv=None):
             record = verify(out, checker, sampler)
         else:
             raw, layers = source(args.scene.resolve(strict=True), checker, args.owners,
-                                 base=args.base, upland=args.upland)
+                                 base=args.base, upland=args.upland, view=args.action == "editor")
             if "upland" in layers[0]:
                 recipe, stats = layers[0]["upland"], layers[0]["uplandStats"]
                 print(f"upland seed={recipe['seed']} changed={stats['changed']} "

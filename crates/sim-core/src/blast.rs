@@ -11518,6 +11518,7 @@ impl BlastRange {
             ) {
                 return None;
             }
+            sr.network.rebuild_derived_caches();
             r.dynamic_spans = sr.dynamic_spans;
             for (owner, allied, at, radius, charge, down, hits) in sr.owned_shields {
                 if charge > r.shield_tuning.capacity || down > r.shield_tuning.overload_ticks {

@@ -192,14 +192,19 @@ use sim_core::blast::BlastRange;
 // Local detours can take a single checked corner. On the classic map,
 // tank 14 now aims at [3383, 2536] on tick 1 instead of [3383, 2423].
 // ADR-933 changes external impulse response. Body catalogues differ even
-// at tick zero. Both keep the full worker matrix and 300+300 replay below.
+// at tick zero. Subsequent combat firing/fire-lane fixes (f4ab48f0 discrete
+// commander energy cycle; d7780149/8e343b9f/67314220/a65c771a/8aecd0c9/2722533b
+// direct fire-lane, friendly-fire and launch-corridor guards) intentionally
+// update the 600-tick battle outcome from 6e359b498a9daacd / c89631df5e7191d4
+// to 435c4b0f7c02eb15 (Classic) and c2341fb166a73cfc (Foundry). Both keep
+// the full 1/2/4/8 worker matrix and 300+300 snapshot replay below.
 #[cfg(not(feature = "foundry"))]
-const GOLDEN_600: u64 = 0x6e35_9b49_8a9d_aacd;
+const GOLDEN_600: u64 = 0x435c_4b0f_7c02_eb15;
 #[cfg(feature = "foundry")]
 // The interim 62bb_5345_7170_b9b2 run used stale planner scratch.
 // Restoring tick 93 used to change Strider 19's first corner at tick 94.
 // ADR-937 uses the persisted blockage state in both paths.
-const GOLDEN_600: u64 = 0xc896_31df_5e71_91d4;
+const GOLDEN_600: u64 = 0xc234_1fb1_66a7_3cfc;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

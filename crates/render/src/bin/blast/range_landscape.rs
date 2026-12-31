@@ -69,7 +69,7 @@ impl Library {
             wall::shape(&mut entries);
         }
         strata::tint(&mut entries, DIFFUSE);
-        if std::env::var("RTS_RIM_NORMALS").as_deref() == Ok("1") {
+        if std::env::var("RTS_RIM_NORMALS").as_deref() != Ok("0") {
             scan_normals::prepare(&mut entries);
         }
         let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));

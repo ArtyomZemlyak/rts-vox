@@ -544,9 +544,7 @@ impl BlastRange {
             // Implicit profiles are frozen in the network at creation. An
             // explicitly authored profile is also part of the map contract.
             || seed.growth.is_some_and(|g| Some(g) != c.net.growth_profile())
-            || c.net
-                .field_reach()
-                .is_some_and(|reach| seed.surveyed || reach != seed.reach)
+            || c.net.field_reach() != expected.net.field_reach()
             || c.scan >= grid(seed).pow(2)
             || c.faces
                 .iter()
@@ -656,7 +654,15 @@ impl BlastRange {
                 .as_ref()
                 .and_then(|m| m.haul())
                 .map(|h| h.store(seed.allied))
-                .unwrap_or(self.matter.economy.banks[0].stock);
+                .unwrap_or_else(|| {
+                    let slot = usize::from(!seed.allied);
+                    self.matter
+                        .economy
+                        .banks
+                        .get(slot)
+                        .unwrap_or(&self.matter.economy.banks[0])
+                        .stock
+                });
             let moved = self.matter.economy.ledger.transfer(c.pipe, dest, amount);
             if moved > 0 {
                 let accepted = c.net.accept(moved);

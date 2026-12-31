@@ -79,6 +79,7 @@ pub fn describe_with_tank(
         "colony": world.colony.as_ref().map(|c| c.root),
         "authored": world.authored_surface,
         "procedural": world.procedural_relief,
+        "reliefPitch": crate::ground_survey::PITCH,
         "mounds": world.mounds,
         "peaks": world.peaks,
         "ridges": world.ridges,

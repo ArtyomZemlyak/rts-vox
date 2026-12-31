@@ -573,13 +573,13 @@ fn mycelium_fusion_uses_real_adjacent_nodes_and_does_not_move_cargo() {
     let w = world(&[]);
     let mut n = elbow(&w);
     let ground = Surface::new(&w, None, &n);
-    let mut slots = Vacancies::for_pass(&n);
     let old = n.nodes.len();
     let id = n.packets[0].id as usize;
     let before = n.field.as_ref().unwrap().costs[id];
     let cargo = n.cargo().next();
     let mut used = 0;
     loop {
+        let mut slots = Vacancies::for_pass(&n);
         assert_eq!(n.fuse_bend(ground, &mut slots, n.cfg.growth_budget), 1);
         used += 1;
         n.turn += 1;

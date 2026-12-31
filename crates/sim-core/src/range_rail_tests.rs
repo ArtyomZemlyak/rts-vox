@@ -4833,3 +4833,256 @@ fn rail_traction_counts_every_motor_and_recovers_without_redispatch() {
     r.step_rails(&mut [], &mut Vec::new());
     assert!(r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().vel > Fx::ZERO);
 }
+
+#[test]
+fn rail_pass_through_stop_replans_and_reverses_instead_of_stalling() {
+    let mut r = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    let edge = r
+        .add_prebuilt_rail_for_test(&[[64, 16, 256], [960, 16, 256]], 1, true)
+        .unwrap();
+    let tid = r
+        .spawn_rail_train_at(true, 1, edge, Fx::from_int(200), 1, &[(RangeUnitKind::RailLoco, 1, 2)])
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::AppendRailStop {
+            train: tid,
+            edge,
+            s: 520,
+            action: 3, // WaitMode::Pass
+        }),
+        Outcome::Applied
+    );
+    let mut reversed = false;
+    for _ in 0..400 {
+        r.step_rails(&mut [], &mut Vec::new());
+        let t = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap();
+        if t.dir < 0 {
+            reversed = true;
+            break;
+        }
+    }
+    assert!(reversed, "PassThrough stop must replan and reverse toward the return stop");
+    let mut returned = false;
+    for _ in 0..400 {
+        r.step_rails(&mut [], &mut Vec::new());
+        let t = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap();
+        if t.dir < 0 && t.s <= Fx::from_int(240) {
+            returned = true;
+            break;
+        }
+    }
+    assert!(returned, "train must actually travel back to the return stop after PassThrough");
+}
+
+#[test]
+fn rail_stationary_train_on_broken_track_allows_repair_and_recovers() {
+    use super::rail::{SectionState, TrainState};
+    let mut r = flat_rail_range([640, 128, 512], vec![], vec![]);
+    let edge = r
+        .add_prebuilt_rail_for_test(&[[64, 16, 256], [560, 16, 256]], 1, true)
+        .unwrap();
+    let tid = r
+        .spawn_rail_train_at(true, 1, edge, Fx::from_int(240), 1, &[(RangeUnitKind::RailLoco, 1, 2)])
+        .unwrap();
+    // Break the section under the stopped train.
+    {
+        let net = r.rails.as_mut().unwrap();
+        for sid in net.edges[usize::from(edge)].as_ref().unwrap().sections.clone() {
+            net.sections[sid as usize].as_mut().unwrap().state = SectionState::Broken;
+        }
+    }
+    r.step_rails(&mut [], &mut Vec::new());
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().state,
+        TrainState::Idle
+    );
+    assert_eq!(
+        r.execute_command(Command::RepairRail { edge }),
+        Outcome::Applied,
+        "stopped train on broken track must not permanently deadlock repair"
+    );
+}
+
+#[test]
+fn rail_demolition_preserves_selected_switch_branch() {
+    let mut r = flat_rail_range([1024, 128, 1024], vec![], vec![]);
+    let e0 = r
+        .add_prebuilt_rail_for_test(&[[512, 16, 512], [128, 16, 512]], 1, true)
+        .unwrap();
+    let e1 = r
+        .add_prebuilt_rail_for_test(&[[512, 16, 512], [896, 16, 512]], 1, true)
+        .unwrap();
+    let e2 = r
+        .add_prebuilt_rail_for_test(&[[512, 16, 512], [512, 16, 128]], 1, true)
+        .unwrap();
+    let _e3 = r
+        .add_prebuilt_rail_for_test(&[[512, 16, 512], [512, 16, 896]], 1, true)
+        .unwrap();
+    let hub = r
+        .rails
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .enumerate()
+        .find_map(|(i, n)| n.as_ref().filter(|n| n.edges.len() == 4).map(|_| i as u16))
+        .expect("4-way hub node");
+    {
+        let node = r.rails.as_mut().unwrap().nodes[usize::from(hub)].as_mut().unwrap();
+        let target_idx = node.edges.iter().position(|&e| e == e1).unwrap() as u8;
+        node.switch_target = target_idx;
+    }
+    assert_eq!(
+        r.execute_command(Command::DemolishRail { edge: e0 }),
+        Outcome::Applied
+    );
+    let node = r.rails.as_ref().unwrap().nodes[usize::from(hub)].as_ref().unwrap();
+    let selected = node.edges[usize::from(node.switch_target)];
+    assert_eq!(selected, e1, "demolishing an earlier edge must not silently shift switch_target");
+    assert!(node.edges.contains(&e2));
+}
+
+#[test]
+fn rail_untrusted_snapshot_rejects_huge_unit_id_without_oom() {
+    use fx::blob::{Blob, Scan};
+    use super::rail::{CarRole, SavedRailEnvelope, Train, TrainCar, TrainState};
+    let mut r = flat_rail_range([640, 128, 512], vec![], vec![]);
+    let edge = r
+        .add_prebuilt_rail_for_test(&[[64, 16, 256], [560, 16, 256]], 1, true)
+        .unwrap();
+    let mut net = r.rails.clone().unwrap();
+    net.trains.push(Some(Train {
+        id: 0,
+        allied: true,
+        lanes: 1,
+        lane_offset: 0,
+        cars: vec![TrainCar {
+            unit_id: u32::MAX as usize,
+            role: CarRole::Locomotive,
+            length_cells: 136,
+            side_locos: 1,
+            lanes_w: 1,
+            len_slots: 2,
+            offset_s: Fx::ZERO,
+            cargo: None,
+            mounted: Vec::new(),
+        }],
+        edge,
+        s: Fx::from_int(200),
+        dir: 1,
+        vel: Fx::ZERO,
+        target_vel: Fx::ZERO,
+        route: Vec::new(),
+        route_cursor: 0,
+        schedule: Vec::new(),
+        stop_cursor: 0,
+        dwell_ticks: 0,
+        state: TrainState::Idle,
+        brace_ticks: 0,
+        total_mass_tons: 60,
+        trail: Vec::new(),
+    }));
+    let mut blob = Blob::new();
+    net.save_envelope(&mut blob, &[], &[], &[]);
+    let mut scan = Scan::new(&blob.v);
+    assert_eq!(scan.u32(), super::rail::ENVELOPE_TAG);
+    assert!(
+        SavedRailEnvelope::read(&mut scan, modding::rail::RailTuning::stock()).is_none(),
+        "malformed u32::MAX unit_id must be rejected cleanly during decode before cache allocation"
+    );
+}
+
+#[test]
+fn rail_retired_train_releases_lookahead_reservation_for_snapshot_restore() {
+    let mut r = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    let e0 = r
+        .add_prebuilt_rail_for_test(&[[64, 16, 256], [480, 16, 256]], 1, true)
+        .unwrap();
+    let e1 = r
+        .add_prebuilt_rail_for_test(&[[480, 16, 256], [960, 16, 256]], 1, true)
+        .unwrap();
+    let tid = r
+        .spawn_rail_train_at(true, 1, e0, Fx::from_int(320), 1, &[(RangeUnitKind::RailLoco, 1, 2)])
+        .unwrap();
+    // Simulate a lookahead signal reservation on the next edge `e1` when the train dies on `e0`.
+    {
+        let net = r.rails.as_mut().unwrap();
+        let reserved = net.edges[usize::from(e1)]
+            .as_mut()
+            .unwrap()
+            .reserve_lanes(tid, 0, 1);
+        assert!(reserved);
+    }
+    let car_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id;
+    r.units[car_uid].status.alive = false;
+    r.step_rails(&mut [], &mut Vec::new());
+    let net = r.rails.as_ref().unwrap();
+    assert!(net.trains[usize::from(tid)].is_none());
+    assert!(
+        net.edges[usize::from(e1)]
+            .as_ref()
+            .unwrap()
+            .lane_reservations
+            .iter()
+            .all(|slot| *slot != Some(tid)),
+        "retiring a train must release lookahead reservations on all edges"
+    );
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let restored = BlastRange::restore(cfg, &r.snapshot())
+        .expect("snapshot after train retirement with lookahead reservation must restore cleanly");
+    assert_eq!(restored.state_hash(), r.state_hash());
+}
+
+#[test]
+fn rail_replica_rejects_narrow_and_broken_dispatch_and_depot_waits_on_broken_edge() {
+    use super::rail::SectionState;
+    let mut r = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    let wide = r
+        .add_prebuilt_rail_for_test(&[[64, 16, 256], [480, 16, 256]], 2, true)
+        .unwrap();
+    let narrow = r
+        .add_prebuilt_rail_for_test(&[[480, 16, 256], [960, 16, 256]], 1, true)
+        .unwrap();
+    let tid = r
+        .spawn_rail_train_at(true, 2, wide, Fx::from_int(380), 1, &[(RangeUnitKind::RailLoco, 2, 2)])
+        .unwrap();
+    let mut replica = r.build_replica().unwrap();
+    // 2-lane train cannot dispatch onto 1-lane edge on either authority or replica.
+    let cmd = Command::DispatchTrain { train: tid, target_edge: narrow, target_s: 160 };
+    assert_eq!(replica.execute_command(cmd.clone()), Outcome::Rejected);
+    assert_eq!(r.execute_command(cmd), Outcome::Rejected);
+    // Depot delivery on a Broken edge must wait instead of spawning rolling stock on broken track.
+    let depot = r
+        .place_sandbox_unit(RangeUnitKind::RailDepot, true, [180, 16, 256], 0)
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot,
+            kind: RangeUnitKind::RailWagon,
+            train: None,
+            lanes_w: 1,
+            len_slots: 2,
+        }),
+        Outcome::Queued
+    );
+    {
+        let net = r.rails.as_mut().unwrap();
+        for sid in net.edges[usize::from(wide)].as_ref().unwrap().sections.clone() {
+            net.sections[sid as usize].as_mut().unwrap().state = SectionState::Broken;
+        }
+        let d = net.depots.iter_mut().find(|d| d.unit_id == depot).unwrap();
+        d.queue[0].ticks_left = 1;
+    }
+    let trains_before = r.rails.as_ref().unwrap().trains.iter().flatten().count();
+    r.step_rail_depots();
+    let trains_after = r.rails.as_ref().unwrap().trains.iter().flatten().count();
+    assert_eq!(trains_after, trains_before, "depot must not spawn onto broken track");
+    assert_eq!(
+        r.rails.as_ref().unwrap().depots.iter().find(|d| d.unit_id == depot).unwrap().queue.len(),
+        1
+    );
+}

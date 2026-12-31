@@ -432,6 +432,14 @@
         (s.changed ? "Изменено узлов сетки "+s.changed+", углубление до "+metres(s.max_cut_dm)+" м. " :
          "На исходной сетке нет подходящих открытых склонов. ")+guide.textContent);
     }
+    if (p.reliefView) {
+      const guide=el("mountainGuide");
+      const note=p.reliefView.missing==="checker"
+        ? "Для показа скал и склонов за сеткой обновите asset-studio-check. Здесь видна только исходная сетка."
+        : p.reliefView.missing ? "Для этой сетки доступно только редактируемое поле."
+        : "Склоны вне сетки и на занятых участках показаны по пробам каждые "+metres(p.reliefView.pitch)+" м.";
+      write(guide,note+" Опоры и воксельные столкновения проверяйте после сборки командой из шага 3. "+guide.textContent);
+    }
     let previousPan=false, tankIssue="";
     const attached=() => !!draft || !!gesture || tank.picking;
     const modes = tools.map(([key,title],i)=>{

@@ -25,13 +25,14 @@ pub(crate) fn command_base(
     catalog: Option<&construction::Catalog>,
     planning: bool,
 ) -> Option<usize> {
+    if planning || catalog.is_some_and(|c| c.placing() || c.rail_tab()) {
+        return None;
+    }
     if let Some(id) = selected(scene, edit) {
         return Some(id);
     }
     let sim = &scene.sim;
-    if planning
-        || catalog.is_some_and(|c| c.placing() || c.rail_tab())
-        || dock::idle(
+    if dock::idle(
             sim.layout.as_ref(),
             sim.battle.phase,
             Some(panel),

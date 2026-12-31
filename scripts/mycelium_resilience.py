@@ -1,6 +1,14 @@
 """Measure alternate paths in a native foraging or contact recording.
 
 python scripts/mycelium_resilience.py out/terrace/10 --start 240 --stop 720
+python scripts/mycelium_resilience.py out/terrace/10 --extent --start 40 --stop 200 --step 40
+
+Extent counts overlapping 2x2 blocks of 2 m tiles in each radial band.
+Every tile needs a connected scout (even if shared with a carrier). Fresh
+blocks require such a birth in each tile over (tick-40, tick]. A far block
+also clears the eight neighbouring tiles and the tile of every reinforced
+channel (band >= 2), including channels just across a radial boundary.
+These are projected footprints, never evidence of a physical connection.
 
 Replay delta streams without changing the world. A cut removes a single live
 node and its incident links. The loss excludes the removed node, detached
@@ -16,6 +24,7 @@ from pathlib import Path
 SCOUT = 8
 FRONT = 1
 BANDS = ("inner", "middle", "outer")
+EXTENT = ("blocks", "fresh_blocks", "far_fresh_blocks")
 
 
 def severance(edges, carriers):
@@ -55,7 +64,12 @@ def severance(edges, carriers):
     return losses
 
 
-def sample(nodes, masks, crossings):
+def blocks(tiles):
+    return sum((x+1, z) in tiles and (x, z+1) in tiles and (x+1, z+1) in tiles
+               for x, z in tiles)
+
+
+def sample(nodes, masks, crossings, *, births=None, tick=0, bands=None):
     # nodes is the current connected component, in decimetres. Intersections
     # of two lines in a 2D projection are never interpreted as links.
     edges = {i: [] for i in nodes}
@@ -64,6 +78,9 @@ def sample(nodes, masks, crossings):
     scouts = [set() for _ in BANDS]
     occupied = [set() for _ in BANDS]
     tips = [0] * len(BANDS)
+    if births is not None:
+        fresh = [set() for _ in BANDS]
+        trunks = set()
     if nodes and (0 not in nodes or nodes[0][3] != -1):
         raise ValueError("invalid root")
     x0, _, z0, _ = nodes.get(0, (0, 0, 0, -1))
@@ -81,7 +98,11 @@ def sample(nodes, masks, crossings):
         tips[band] += bool(mask & FRONT)
         if mask & SCOUT:
             scouts[band].add(square)
+            if births is not None and births[i][1] > tick - 40:
+                fresh[band].add(square)
         else:
+            if births is not None and bands[i] >= 2:
+                trunks.add(square)
             occupied[band].add(square)
             carriers.add(i)
     for i, j in crossings:
@@ -110,6 +131,11 @@ def sample(nodes, masks, crossings):
     for k, name in enumerate(BANDS):
         result[name] = dict(search=len(scouts[k] - occupied[k]), tips=tips[k],
                             safe=safe[k], through=total[k])
+    if births is not None:
+        halo = {(x+dx, z+dz) for x, z in trunks for dx in (-1, 0, 1) for dz in (-1, 0, 1)}
+        for k, name in enumerate(BANDS):
+            result[name].update(blocks=blocks(scouts[k]), fresh_blocks=blocks(fresh[k]),
+                                far_fresh_blocks=blocks(fresh[k] - halo))
     return result
 
 
@@ -178,7 +204,11 @@ def detachment(folder, start, stop):
     return dict(ticks=count, peak=peak, first_peak=first, node_ticks=total)
 
 
-def snapshots(folder, start, stop, step):
+def snapshots(folder, start, stop, step, *, extent=False):
+    births = {} if extent else None
+    growth = (stream(folder, "growth", "tick id x y z parent r g b")
+              if extent and (folder / "growth.csv").exists() else None)
+    event = next(growth, None) if growth is not None else None
     nodes, masks, bands, lateral = {}, {}, {}, set()
     change = stream(folder, "nodes", "tick id x y z live connected parent strength")
     strand = stream(folder, "strands", "tick id mask band")
@@ -190,10 +220,19 @@ def snapshots(folder, start, stop, step):
             raise ValueError(f"missing tick {expected}")
         if stop is not None and t > stop:
             return
-        if t < start or (t - start) % step:
-            continue
         while a and a[0] <= t:
-            _, i, x, y, z, live, linked, parent, _ = a
+            when, i, x, y, z, live, linked, parent, _ = a
+            if extent:
+                # Same birth predicate as mycelium-basins.rs. Keep detached
+                # living slots so reattachment alone never resets their age.
+                if not live:
+                    births.pop(i, None)
+                elif i not in births or births[i][0] != (x, y, z):
+                    if growth is not None:
+                        if not event or event[:6] != (when, i, x, y, z, parent):
+                            raise ValueError(f"growth mismatch for slot {i} at tick {when}")
+                        event = next(growth, None)
+                    births[i] = ((x, y, z), when)
             if live and linked:
                 nodes[i] = x, y, z, parent
             else:
@@ -215,7 +254,11 @@ def snapshots(folder, start, stop, step):
             c = next(links, None)
         if len(nodes) != connected:
             raise ValueError(f"node count differs from tick {t}")
-        frame = sample(nodes, masks, lateral)
+        if event and event[0] <= t:
+            raise ValueError(f"unexpected growth at tick {event[0]}")
+        if t < start or (t - start) % step:
+            continue
+        frame = sample(nodes, masks, lateral, births=births, tick=t, bands=bands)
         for region, counts in surroundings(nodes, masks, bands).items():
             frame[region].update(counts)
         yield dict(tick=t, connected=connected, **frame)
@@ -234,6 +277,9 @@ def summarize(frames):
             mean_search=sums["search"] / count, mean_tips=sums["tips"] / count,
             cuts=total, safe=sums["safe"],
             safe_pct=100 * sums["safe"] / total if total else None)
+        if "blocks" in frames[0][region]:
+            for key in EXTENT:
+                result[region]["mean_" + key] = sum(f[region][key] for f in frames) / count
         if "channel" in frames[0][region]:
             fed = sum(f[region]["channel"] for f in frames)
             nearby = sum(f[region]["nearby"] for f in frames)
@@ -248,13 +294,15 @@ def main():
     parser.add_argument("--start", type=int, default=240)
     parser.add_argument("--stop", type=int)
     parser.add_argument("--step", type=int, default=60)
+    parser.add_argument("--extent", action="store_true",
+                        help="also count 2x2 scout blocks, fresh blocks and fresh blocks away from trunks")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if args.start < 0 or args.step <= 0 or (args.stop is not None and args.stop < args.start):
         parser.error("expected 0 <= start <= stop and step > 0")
     reports = []
     for folder in args.recordings:
-        frames = list(snapshots(folder, args.start, args.stop, args.step))
+        frames = list(snapshots(folder, args.start, args.stop, args.step, extent=args.extent))
         reports.append(dict(recording=str(folder), summary=summarize(frames), frames=frames,
                             detached=detachment(folder, args.start, args.stop)))
     if args.json:
@@ -271,9 +319,10 @@ def main():
         for name, row in report["summary"].items():
             pct = "n/a" if row["safe_pct"] is None else f"{row['safe_pct']:.1f}%"
             near = "n/a" if row["nearby_pct"] is None else f"{row['nearby_pct']:.1f}%"
+            extra = "".join(f" {k}={row['mean_' + k]:.1f}" for k in EXTENT) if args.extent else ""
             print(f"  {name:6} search={row['mean_search']:.1f} tips={row['mean_tips']:.1f}"
                   f" safe={row['safe']}/{row['cuts']} ({pct})"
-                  f" nearby={row['nearby']}/{row['channel']} ({near})")
+                  f" nearby={row['nearby']}/{row['channel']} ({near}){extra}")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ mod rock_caps;
 #[derive(Resource, Default)]
 pub struct Distant {
     key: Option<([u32; 3], u64)>,
+    ready_key: Option<([u32; 3], u64)>,
     job: Option<Job>,
     sun: sun::State,
     words: Vec<u32>,
@@ -24,6 +25,10 @@ pub struct Distant {
 impl Distant {
     pub(super) fn staging_started(&self) -> bool {
         self.upload != 0
+    }
+
+    pub(super) fn capture_ready(&self, size: [u32; 3], generation: u64) -> bool {
+        self.ready_key == Some((size, generation))
     }
 }
 
@@ -409,6 +414,7 @@ pub fn sync(
     }
     if far.upload == far.words.len() && far.dirty.is_empty() {
         gas.params.distant.w = 1.0;
+        far.ready_key = Some(key);
     }
     // Preserve the existing readiness threshold. A second ready state
     // enables the four-column cut lookup on maps with terrain edits.

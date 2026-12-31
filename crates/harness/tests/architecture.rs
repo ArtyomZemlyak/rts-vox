@@ -426,6 +426,8 @@ fn the_lint_sees_the_whole_production_file() {
 /// их только то, с какой стороны от знака стоит путь.
 fn assigned_path(line: &str) -> Option<&str> {
     let b = line.as_bytes();
+    let mut start = 0usize;
+    let mut depth = 0usize;
     let mut i = 0usize;
     while i < b.len() {
         match b[i] {
@@ -436,14 +438,23 @@ fn assigned_path(line: &str) -> Option<&str> {
                     i += if b[i] == b'\\' { 2 } else { 1 };
                 }
             }
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => depth = depth.saturating_sub(1),
             b'=' => {
                 // Не сравнение и не стрелка.
                 let prev = if i > 0 { b[i - 1] } else { b' ' };
                 let next = if i + 1 < b.len() { b[i + 1] } else { b' ' };
-                if matches!(next, b'=' | b'>') || matches!(prev, b'=' | b'!' | b'<' | b'>') {
+                if next == b'>' {
+                    // Всё до стрелки `match` верхнего уровня — образец и страж, не левая часть;
+                    // стрелки внутри вложенного `[...]`/`(...)`/`{...}` относятся к левой части.
+                    if depth == 0 {
+                        start = i + 2;
+                    }
+                    i += 1;
+                } else if next == b'=' || matches!(prev, b'=' | b'!' | b'<' | b'>') {
                     i += 1;
                 } else {
-                    return Some(&line[..i]);
+                    return Some(&line[start..i]);
                 }
             }
             _ => {}
@@ -724,6 +735,24 @@ fn the_lint_skips_only_cfg_test_declared_files() {
 fn assigned_path_ignores_match_arms() {
     assert!(assigned_path("Some(x) if scene.sim.units[i].alive =>").is_none());
     assert!(assigned_path("scene.sim.units[i].x = 1;").is_some());
+    assert!(
+        !assigned_path(r#"Ok("rail") if scene.sim.expedition().is_none() => c.category = 1,"#)
+            .expect("присваивание в теле ветки")
+            .contains(".sim."),
+        "чтение в страже match принято за запись"
+    );
+    assert!(
+        assigned_path(r#"Ok("rail") => scene.sim.attack = None,"#)
+            .expect("присваивание в теле ветки match не распознана")
+            .contains(".sim."),
+        "запись в теле ветки match не распознана"
+    );
+    assert!(
+        assigned_path("scene.sim.units[match i { _ => 0 }].status.alive = false;")
+            .expect("присваивание с вложенным match в индексе")
+            .contains(".sim."),
+        "вложенная стрелка match спрятала запись в симуляцию"
+    );
 }
 
 /// Единственный разрешённый хеш-словарь не отдаёт обход в хеш-порядке.

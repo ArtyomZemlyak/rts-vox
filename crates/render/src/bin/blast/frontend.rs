@@ -2777,7 +2777,11 @@ mod tests {
             assert_eq!(edit.pan, Vec2::ZERO);
             assert!(edit.pending.is_some());
             assert_eq!(edit.zone, 0);
-            assert_eq!(edit.initial_commander_focus.is_some(), map.colony.is_none());
+            assert_eq!(
+                edit.initial_commander_focus.is_some(),
+                player != Mycelium,
+                "visitor factions must start focused on their own commander, never the rival colony"
+            );
             if player == Mycelium {
                 assert!(edit.selected_units.is_empty() && edit.controlled.is_none());
             } else {

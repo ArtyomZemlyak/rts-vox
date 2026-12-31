@@ -367,6 +367,9 @@ pub struct GasInput {
     pub water_generation: Option<u64>,
     pub water_publication: WaterPublication,
     pub water_objects: water_rays::Scene,
+    /// True while a visible ray-traced reflector mesh is still loading and
+    /// assembly fell back to an empty list; holds paused capture receipts.
+    pub water_objects_pending: bool,
     pub water_waves: water_waves::Snapshot,
     pub sky_mask: sky_mask::Field,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
@@ -450,6 +453,7 @@ impl Default for GasInput {
             water_generation: None,
             water_publication: default(),
             water_objects: default(),
+            water_objects_pending: false,
             water_waves: default(),
             sky_mask: default(),
             terrain_column_top: Vec::new(),
@@ -555,6 +559,7 @@ impl ExtractResource for GasInput {
             water_generation: source.water_generation,
             water_publication: source.water_publication.clone(),
             water_objects: source.water_objects.clone(),
+            water_objects_pending: source.water_objects_pending,
             water_waves: source.water_waves.clone(),
             sky_mask: source.sky_mask.clone(),
             terrain_column_top: Vec::new(),
@@ -5095,8 +5100,11 @@ fn draw_water(
     // Later screenshots are ordered by the same queue. No CPU/GPU fence.
     if let WaterPublication::Optical(receipt) = &input.water_publication {
         // A temporary fallback keeps interactive frames moving, but
-        // must not release the first still while the requested variant builds.
-        if !water_rays::pipeline_pending(&cache, id.ray_water) {
+        // must not release the first still while the requested variant builds
+        // or while visible reflector meshes are still loading.
+        if !water_rays::pipeline_pending(&cache, id.ray_water)
+            && !(id.ray_water.is_some() && input.water_objects_pending)
+        {
             receipt.store(true, Ordering::Release);
         }
     }

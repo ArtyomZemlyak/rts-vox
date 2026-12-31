@@ -22,11 +22,12 @@ pub(super) fn nearest(
         let r = i64::from(radius).abs();
         for (i, sample) in line.iter().enumerate() {
             let dx = i64::from(sample.pos[0].to_int_trunc()) - i64::from(pos[0]);
+            let dy = i64::from(sample.pos[1].to_int_trunc()) - i64::from(pos[1]);
             let dz = i64::from(sample.pos[2].to_int_trunc()) - i64::from(pos[2]);
-            if dx.abs() > r || dz.abs() > r {
+            if dx.abs() > r || dy.abs() > r || dz.abs() > r {
                 continue;
             }
-            let d2 = (dx * dx).saturating_add(dz * dz);
+            let d2 = (dx * dx).saturating_add(dy * dy).saturating_add(dz * dz);
             if d2 <= r * r && best.is_none_or(|(d, _, _)| d2 < d) {
                 let station = Fx::from_int((i as i32).saturating_mul(CHORD_STEP_CELLS));
                 best = Some((d2, id, station.min(end)));

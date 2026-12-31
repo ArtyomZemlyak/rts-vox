@@ -83,15 +83,18 @@
     const canvas=document.getElementById("world");
     const input=unpack(p);
     const initial=resolve(p,input,[]);
+    // Only the renderer sees the extended grid. All brush coordinates, site
+    // checks, spawns and serialized commands still use the source field.
     p.heights=initial.heights;
-    const view=host.StudioWorldView.create(canvas,p);
+    const layer=host.StudioReliefView.prepare(p,initial,bytes);
+    const view=host.StudioWorldView.create(canvas,layer.project);
     let current=initial;
     const bridge={
       ...view,
       set(commands,check) {
         const next=commands.length ? resolve(p,input,commands) : initial;
         check?.(next);
-        view.draw(next);
+        view.draw(layer.display(next));
         current=next;
       },
       spawnIssue(x,z) { return spawnIssue(p,current,x,z); },

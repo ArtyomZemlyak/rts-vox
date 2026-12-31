@@ -6,7 +6,7 @@ use modding::range_colony::Attack;
 use sim_core::blast::colony::{AttackKind, ColonyView};
 
 pub(super) fn available(layout: &RangeLayout) -> bool {
-    layout.battle && layout.colony.is_some() && layout.zones.is_empty()
+    layout.battle && layout.colony.is_some_and(|s| s.allied) && layout.zones.is_empty()
 }
 
 /// The CLI normally uses a zone's gun and target to relocate the scenario.
@@ -602,5 +602,13 @@ mod tests {
             edit.frame_pan(1, 1, base, [640, 224, 640]),
             Vec3::new(360., 48., 400.)
         );
+    }
+
+    #[test]
+    fn enemy_colony_does_not_enable_colony_camera_or_leak_vein_orbits() {
+        let mut layout = map();
+        assert!(available(&layout));
+        layout.colony.as_mut().unwrap().allied = false;
+        assert!(!available(&layout));
     }
 }

@@ -28,7 +28,7 @@ use modding::{
     rail::{
         RailTuning, MAX_RAIL_EDGES, MAX_RAIL_LANES, MAX_RAIL_NODES, MAX_RAIL_SECTIONS, MAX_TRAINS,
     },
-    range::{RangeBlock, RangeUnitKind},
+    range::{RangeBlock, RangeUnitKind, MAX_RANGE_UNITS},
 };
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::cmp::Reverse;
@@ -572,6 +572,24 @@ pub struct RailNode {
     pub edges: Vec<u16>,
     /// Selected branch index for manual switch routing (`0..edges.len()`).
     pub switch_target: u8,
+}
+
+impl RailNode {
+    /// Keep `switch_target` pointing to the same physical branch across
+    /// adjacency insertions, edge splits, and demolitions.
+    fn remap_switch_target(&mut self, prev: Option<u16>, replaced: Option<(u16, u16)>) {
+        if self.edges.is_empty() {
+            self.switch_target = 0;
+            return;
+        }
+        let wanted = prev.map(|e| match replaced {
+            Some((old, new)) if e == old => new,
+            _ => e,
+        });
+        self.switch_target = wanted
+            .and_then(|e| self.edges.iter().position(|&x| x == e))
+            .unwrap_or(0) as u8;
+    }
 }
 
 /// Track edge connecting two nodes via a smooth chain of `TrackCurve`s.
@@ -1132,6 +1150,14 @@ impl RailNetwork {
         Some(idx)
     }
 
+    /// Release all lane reservations held by `train_id` across the entire network,
+    /// including any lookahead reservations acquired by `step_signals`.
+    pub fn release_train_everywhere(&mut self, train_id: u16) {
+        for edge in self.edges.iter_mut().flatten() {
+            edge.release_train(train_id);
+        }
+    }
+
     /// Lightweight O(cars) rebuild of unit<->train lookup maps without re-baking track LUTs
     /// or spatial chunk indices (used on dispatch, coupling, mounting, and train retirement).
     pub fn rebuild_train_unit_maps(&mut self) {
@@ -1498,6 +1524,7 @@ impl RailNetwork {
             eb.sections = secs_b;
         }
         if let Some(Some(nb)) = self.nodes.get_mut(usize::from(old_b)) {
+            let prev = nb.edges.get(usize::from(nb.switch_target)).copied();
             for e in &mut nb.edges {
                 if *e == old_eid {
                     *e = new_eid;
@@ -1505,6 +1532,7 @@ impl RailNetwork {
             }
             nb.edges.sort_unstable();
             nb.edges.dedup();
+            nb.remap_switch_target(prev, Some((old_eid, new_eid)));
         }
         if let Some(Some(nm)) = self.nodes.get_mut(usize::from(mid_node)) {
             nm.edges = vec![old_eid, new_eid];
@@ -1711,14 +1739,18 @@ impl RailNetwork {
             edge.sections = section_ids;
         }
         if let Some(Some(na)) = self.nodes.get_mut(usize::from(node_a)) {
+            let prev = na.edges.get(usize::from(na.switch_target)).copied();
             na.edges.push(edge_id);
             na.edges.sort_unstable();
             na.edges.dedup();
+            na.remap_switch_target(prev, None);
         }
         if let Some(Some(nb)) = self.nodes.get_mut(usize::from(node_b)) {
+            let prev = nb.edges.get(usize::from(nb.switch_target)).copied();
             nb.edges.push(edge_id);
             nb.edges.sort_unstable();
             nb.edges.dedup();
+            nb.remap_switch_target(prev, None);
         }
 
         self.rebuild_derived_caches();
@@ -2475,9 +2507,11 @@ impl RailNetwork {
         if edge.allied != allied {
             return false;
         }
-        // Refuse repairing under an occupying live train.
+        // Refuse repairing under a moving or derailing train; allow repairing
+        // under stopped trains so a consist halted on broken track can recover.
         let occupied = self.trains.iter().flatten().any(|t| {
             !matches!(t.state, TrainState::DerailSettled)
+                && (t.vel != Fx::ZERO || matches!(t.state, TrainState::Derailing))
                 && (t.edge == edge_id || t.trail.iter().any(|&(pe, _, _)| pe == edge_id))
         });
         if occupied {
@@ -2544,11 +2578,12 @@ impl RailNetwork {
         for nid in [node_a, node_b] {
             let mut drop_node = false;
             if let Some(Some(n)) = self.nodes.get_mut(usize::from(nid)) {
+                let prev = n.edges.get(usize::from(n.switch_target)).copied();
                 n.edges.retain(|&e| e != edge_id);
                 if n.edges.is_empty() {
                     drop_node = true;
-                } else if usize::from(n.switch_target) >= n.edges.len() {
-                    n.switch_target = 0;
+                } else {
+                    n.remap_switch_target(prev, None);
                 }
             }
             if drop_node {
@@ -4975,6 +5010,7 @@ impl SavedRailEnvelope {
                         let cargo = (cargo_raw != u32::MAX).then_some(cargo_raw);
                         let n_mnt = s.u32() as usize;
                         if !s.ok()
+                            || unit_id >= MAX_RANGE_UNITS
                             || length_cells <= 0
                             || length_cells > 1024
                             || lanes_w == 0
@@ -4996,6 +5032,9 @@ impl SavedRailEnvelope {
                             let local_offset = [Fx(s.i64()), Fx(s.i64()), Fx(s.i64())];
                             let yaw_offset = s.i32();
                             let bolted = s.u8() != 0;
+                            if !s.ok() || m_uid >= MAX_RANGE_UNITS {
+                                return None;
+                            }
                             mounted.push(MountedBuilding {
                                 unit_id: m_uid,
                                 local_offset,
@@ -5111,6 +5150,7 @@ impl SavedRailEnvelope {
             let allied = s.u8() != 0;
             let nq = s.u32() as usize;
             if !s.ok()
+                || unit_id >= MAX_RANGE_UNITS
                 || usize::from(edge) >= n_edges
                 || lanes == 0
                 || lanes > MAX_RAIL_LANES
@@ -5183,7 +5223,7 @@ impl SavedRailEnvelope {
             let allied = s.u8() != 0;
             let mode = LoaderMode::from_u8(s.u8())?;
             let buffer = s.u32();
-            if !s.ok() || usize::from(edge) >= n_edges {
+            if !s.ok() || unit_id >= MAX_RANGE_UNITS || usize::from(edge) >= n_edges {
                 return None;
             }
             net.loaders.push(RailLoaderState {
@@ -5227,7 +5267,7 @@ impl SavedRailEnvelope {
             let charge = s.u32();
             let down = s.u32();
             let hits = s.u32();
-            if !s.ok() || !(16..=512).contains(&radius) {
+            if !s.ok() || owner >= MAX_RANGE_UNITS || !(16..=512).contains(&radius) {
                 return None;
             }
             owned_shields.push((owner, allied, at, radius, charge, down, hits));
@@ -5244,7 +5284,13 @@ impl SavedRailEnvelope {
                 let uid = s.u32() as usize;
                 let lanes_w = s.u8();
                 let len_slots = s.u8();
-                if !s.ok() || lanes_w == 0 || lanes_w > MAX_RAIL_LANES || len_slots == 0 || len_slots > 4 {
+                if !s.ok()
+                    || uid >= MAX_RANGE_UNITS
+                    || lanes_w == 0
+                    || lanes_w > MAX_RAIL_LANES
+                    || len_slots == 0
+                    || len_slots > 4
+                {
                     return None;
                 }
                 custom_bodies.push((uid, lanes_w, len_slots));
@@ -5254,7 +5300,8 @@ impl SavedRailEnvelope {
         if !s.ok() {
             return None;
         }
-        net.rebuild_derived_caches();
+        // Derived spatial & unit lookup caches are rebuilt by the caller ONLY
+        // after `validate_against` verifies every ID against the restored roster.
         Some(Self {
             network: net,
             dynamic_spans,

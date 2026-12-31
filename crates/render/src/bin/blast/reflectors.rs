@@ -483,6 +483,7 @@ pub(super) fn publish(
         cache.regions.clear();
         cache.shapes.clear();
         cache.rejected = None;
+        gas.water_objects_pending = false;
         gas.water_objects.set(Vec::new());
         return;
     }
@@ -672,6 +673,7 @@ pub(super) fn publish(
         );
         cache.overview_seen = true;
     }
+    gas.water_objects_pending = cache.blocked == Some("missing_mesh");
     if opaque && list.is_empty() && cache.blocked.is_none() {
         gas.water_objects.terrain_only();
     } else {

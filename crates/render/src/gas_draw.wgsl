@@ -2940,6 +2940,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let fan=max(shoulder,max(talus,max(rolling*(1.0-rock)*0.72,bank*(.56+.31*broken))));
     let deposited=max(powder,max(shore, max(wash, watercourse*0.44)));
     let gravel=(1.-road_cut)*max(stones_below,saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus)));
+    var sorting=.5;
     if gravel>0.012 {
         let sc=1.0/33.0;
         let aggregate=sample_pbr_layer_broken(4u,xy*sc,derivs.dpos_dx.xz*sc,derivs.dpos_dy.xz*sc,swale,footprint);
@@ -2957,6 +2958,9 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let channel=vec2(dot(xy,vec2(.694,.72)),dot(xy,vec2(-.72,.694)));
             let bed=noise2_grad(channel*vec2(.0082,.023)
                 +vec2(4.6-.7*swale,1.15*valley+.8*swale+.16*(broken-.5)));
+            // Do not step at the two early-outs on a road cut or a
+            // survey with only a narrow strip of sediment.
+            sorting=mix(.5,bed.x,smoothstep(.003,.2,stones_below)*smoothstep(.012,.265,gravel));
             let size=.54*bed.x+.26*swale+.2*valley;
             let coat=smoothstep(.22,.74,.98-size+.09*(.5-broken)+.18*(.52-chips));
             let oxide=mix(vec3(.089,.053,.031),vec3(.183,.128,.081),stain);
@@ -3014,9 +3018,16 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let pebbles=bar_pebbles(rot_anti_tile(bent)*.049,
             rot_anti_tile(jac*derivs.dpos_dx.xz)*.049,rot_anti_tile(jac*derivs.dpos_dy.xz)*.049);
         let pebbles_slope=transpose(jac)*inv_rot_anti_tile(pebbles.normal_xy*vec2(1.,-1.));
-        let bar=smoothstep(.13,.76,.53*swale+.47*broken+.41*rolling+.20*(valley-.5));
-        let stones=smoothstep(.36,.74,pebbles.height+.56*(bar-.38)+ragged*.36);
-        let part=bank_strip*stones*(1.-drive)*(1.-wall);
+        // Gravel bars follow the same bent coordinates as the scans.
+        // The long fraction shares the old channel with the iron fines.
+        // The shorter strands shear and widen along it. A single soft
+        // exposure threshold still resolves the height of individual chips.
+        let strand=noise2_grad(vec2(dot(bent,vec2(.851,.526))*.022+.73*sorting,
+                                    dot(bent,vec2(-.526,.851))*.047+.39*valley-.22*swale)).x;
+        let bed_load=.44*(swale-.5)+.52*(sorting-.5)+.13*(valley-.5)
+            +.55*(strand-.5)+.08*(grain-.5)+.26*rolling;
+        let stones=smoothstep(.155,.845,.59+bed_load+1.15*(pebbles.height-.5));
+        let part=bank_strip*smoothstep(.04,.12,bank_strip)*stones*(1.-drive)*(1.-wall);
         let cobble=mix(vec3(1.04,.96,.93),vec3(1.24,1.31,1.35),stones_below);
         s.albedo=mix(s.albedo,pebbles.albedo*cobble,part);
         s.normal=safe_direction(s.normal+vec3(pebbles_slope.x,0.,pebbles_slope.y)*part*.93);
